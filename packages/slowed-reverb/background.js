@@ -409,7 +409,7 @@ async function setStoredSiteSettings(siteKey, patch) {
   return serializeSettingsWrite(async () => {
     const all = await readWritableContainer(SITE_SETTINGS_KEY);
     const current = all[siteKey];
-    const settings = normalizeSettings({ ...current, ...patch });
+    const settings = normalizeSettings({ ...(current || {}), ...patch });
     await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { ...all, [siteKey]: settings } });
     return settings;
   });
