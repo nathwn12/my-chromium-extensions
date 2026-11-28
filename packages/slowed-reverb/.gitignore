@@ -1,12 +1,17 @@
-/qa
+# QA scripts are tracked source; no generated output lives under qa/
 /node_modules
 *.json
+!/manifest.json
+!/package.json
 /.dev
 /.prod
 *.md
 !README.md
 !CHANGELOG.md
 !AGENTS.md
+!PRIVACY_POLICY.md
+!STORE_SUBMISSION.md
+!docs/RESEARCH.md
 *.zip
 /.agnes/
 /output/

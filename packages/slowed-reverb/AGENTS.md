@@ -73,7 +73,7 @@ node --check <file>.js                # syntax check per script (no build step e
 
 ## .gitignore quirks
 
-- Ignores `*.md`, `*.json`, `*.zip`, `/qa`, `/.agnes/`, `/output/`, `/user-data/`, `/.dev`, `/.prod`. Do not commit these file types.
-- `/qa` ignored means the QA scripts themselves are **untracked local-only** — edits there never show in `git status`.
-- Already-tracked `.md` exceptions stay in git: `README.md`, `PRIVACY_POLICY.md`, `STORE_SUBMISSION.md`.
-- **`package.json` IS tracked** — its changes appear in `git status`. The lockfile is the workspace's single `bun.lock` at the repo root; this package has none of its own. `AGENTS.md` is tracked too (the `.gitignore` carries `!AGENTS.md`), so the `*.md` rule does not hide it.
+- Ignores `*.md`, `*.json`, `*.zip`, `/.agnes/`, `/output/`, `/user-data/`, `/.dev`, `/.prod`. Tracked source files are carved out by explicit exceptions; an ignored type is not automatically local-only.
+- `qa/` holds tracked source scripts (fixture driver, proof and offline harness modules). It is no longer ignored; there is no generated output under `qa/`.
+- Tracked `.md` exceptions: `README.md`, `CHANGELOG.md`, `AGENTS.md`, `PRIVACY_POLICY.md`, `STORE_SUBMISSION.md`, `docs/RESEARCH.md`. The untracked, ignored `docs/DELETION_LOG.md` stays local.
+- **`manifest.json` and `package.json` are tracked** — changes appear in `git status`. The lockfile is the workspace's single `bun.lock` at the repo root; this package has none of its own.
