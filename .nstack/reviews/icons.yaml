@@ -1,0 +1,2 @@
+patch_id: 305c1e8a3eeace5e01be31f26aa466bfc73abbda
+verdict: SHIP - cold review ses_de4a10cb9ffeJKY3WFNuGDXo5W: dimensions, padding and manifest wiring verified; root README count drift fixed (four->five)

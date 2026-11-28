@@ -1,0 +1,8 @@
+# handoff - parked seam
+seam: PR-48-merge
+state: open; every CI check pass; MERGEABLE; head bc0a7b7 on branch icons-og-life-and-ui-kit
+next: owner merge click on https://github.com/nathwn12/my-chromium-extensions/pull/48 (repo CI deliberately keeps non-docs PRs unmerged)
+open-decisions: squash-merge style matches repo history (#NN titles)
+undo: close the PR, or git revert 75af43b bc0a7b7 after merge
+evidence: .nstack/ledger.yaml icons-og-life-landing; .nstack/reviews/{icons,ui-kit}.yaml; .nstack/downstream/gate.txt PASS
+
