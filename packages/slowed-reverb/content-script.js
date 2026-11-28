@@ -202,7 +202,7 @@
       }
 
       if (message?.type === 'APPLY_LIVE_SETTINGS') {
-        state.settings = normalizeSettings({ ...state.settings, ...(message.settings || {}) });
+        state.settings = normalizeSettings({ ...state.settings, ...message.settings });
         if (state.settings.reverbIntensity > 0) {
           state.lastNonzeroIntensity = state.settings.reverbIntensity;
         }

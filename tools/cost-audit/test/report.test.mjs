@@ -17,7 +17,7 @@ function zeroFootprint() {
 
 function extensionsAll(values = {}) {
   const out = {};
-  for (const ext of EXTENSIONS) out[ext.package] = { ...zeroFootprint(), ...(values[ext.package] ?? {}) };
+  for (const ext of EXTENSIONS) out[ext.package] = { ...zeroFootprint(), ...values[ext.package] };
   return out;
 }
 

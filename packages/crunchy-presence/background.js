@@ -588,7 +588,7 @@ export const STATUS_DEFAULT = Object.freeze({
 });
 
 export function bridgeStatusOf(current, message, retries = 0) {
-  const base = { ...STATUS_DEFAULT, ...(current || {}) };
+  const base = { ...STATUS_DEFAULT, ...current };
   if (!message || message.t !== "status") return base;
 
   if (message.state === "connected") {

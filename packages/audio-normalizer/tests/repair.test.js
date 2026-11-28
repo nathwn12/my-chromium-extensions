@@ -12,7 +12,7 @@ function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringi
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function createStore(initial = {}) {
-  let store = clone(initial);
+  const store = clone(initial);
   const listeners = [];
   let getCalls = 0;
   const setCalls = [];
@@ -70,7 +70,7 @@ async function loadContent(href, storage) {
         sendMessage: async (msg) => {
           if (msg && msg.type === 'CONTROL_HOOK') {
             const actionType = { start: 'START', stop: 'STOP', setGain: 'SET_GAIN', status: 'STATUS_REQUEST' }[msg.action] || msg.action;
-            postedToPage.push({ type: actionType, via: 'worker', ...(msg.payload || {}) });
+            postedToPage.push({ type: actionType, via: 'worker', ...msg.payload });
             return { ok: true, alive: true, active: true, gainDb: (msg.payload && msg.payload.gainDb) || 0, error: '' };
           }
           return { ok: true };
@@ -341,9 +341,9 @@ test('item8: unused tabs permission gone from manifest and policy', () => {
 
 test('item9: page-hook not web-accessible, worklet is', () => {
   const manifest = JSON.parse(read('manifest.json'));
-  const resources = manifest.web_accessible_resources.flatMap((e) => e.resources);
-  assert.ok(!resources.includes('page-hook.js'), 'hook injected via scripting only');
-  assert.ok(resources.includes('audio/normalizer-worklet.js'), 'worklet stays reachable');
+  const resources = new Set(manifest.web_accessible_resources.flatMap((e) => e.resources));
+  assert.ok(!resources.has('page-hook.js'), 'hook injected via scripting only');
+  assert.ok(resources.has('audio/normalizer-worklet.js'), 'worklet stays reachable');
 });
 
 test('item10: reset zeroes gain, per-site opt-in copy', () => {
@@ -600,9 +600,9 @@ test('item12: GET_DOCUMENT_STATUS answers from memory without storage reads', as
   const src = read('content-script.js');
   const fnStart = src.indexOf('async function getDocumentStatus');
   assert.ok(fnStart >= 0, 'getDocumentStatus exists');
-  const fnBody = src.slice(fnStart, src.indexOf('async function ensureFreshPopupStatus'));
-  assert.ok(!fnBody.includes('getEffectiveDocumentState'), 'no storage-backed state read per poll');
-  assert.ok(!fnBody.includes('readStoredConfig'), 'no storage read per poll');
+  const fnBody = new Set(src.slice(fnStart, src.indexOf('async function ensureFreshPopupStatus')));
+  assert.ok(!fnBody.has('getEffectiveDocumentState'), 'no storage-backed state read per poll');
+  assert.ok(!fnBody.has('readStoredConfig'), 'no storage read per poll');
   const storage = createStore({
     'site:example.com': { enabled: true, gainDb: 2, seq: 1, mirror: true },
   });

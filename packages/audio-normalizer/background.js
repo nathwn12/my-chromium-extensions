@@ -431,7 +431,7 @@ function collectLegacyEnabledSiteKeys(all, records) {
     if (k) candidates.add(k);
   }
   for (const [raw, value] of Object.entries(activeSites)) {
-    if (!Boolean(value)) continue;
+    if (!value) continue;
     const k = backgroundShared.getSiteKey(raw);
     if (k) candidates.add(k);
   }
@@ -1169,7 +1169,7 @@ chrome.runtime.onStartup.addListener(async () => {
         if (k) candidates.add(k);
       }
       for (const [raw, v] of Object.entries(activeSites)) {
-        if (!Boolean(v)) continue;
+        if (!v) continue;
         const k = backgroundShared.getSiteKey(raw);
         if (k) candidates.add(k);
       }

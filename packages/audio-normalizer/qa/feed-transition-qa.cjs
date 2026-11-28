@@ -216,7 +216,7 @@ function main() {
   push('NEG no-reset', fmt(n250.v - GB) + ' dB (must FAIL 1.5)', '>1.500', negDev > 1.5, negDev > 1.5 ? 'control valid' : 'HARNESS BROKEN');
 
   let badG = rA.badGain + rB.badGain + rMain.badGain + rSame.badGain + rQuiet.badGain + rNeg.badGain;
-  let badO = rA.badOut + rB.badOut + rMain.badOut + rSame.badOut + rQuiet.badOut + rNeg.badOut;
+  const badO = rA.badOut + rB.badOut + rMain.badOut + rSame.badOut + rQuiet.badOut + rNeg.badOut;
   for (const r of [rA, rB, rMain, rSame, rQuiet, rNeg]) {
     for (const t of r.trace) if (!Number.isFinite(t)) badG++;
   }

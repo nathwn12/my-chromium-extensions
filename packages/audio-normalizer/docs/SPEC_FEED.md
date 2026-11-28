@@ -140,7 +140,7 @@ worklet latency `https://www.w3.org/TR/webaudio-1.1/`; boundary events
 (secondary); tabCapture
 `https://developer.chrome.com/docs/extensions/reference/api/tabCapture`
 and `https://developer.chrome.com/docs/extensions/how-to/web-platform/screen-capture`;
-400 ms / 3 s windows
+400 ms / 3 s Windows
 `https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1770-4-201510-S!!PDF-E.pdf`
 and `https://tech.ebu.ch/docs/tech/tech3341.pdf`; muted autoplay
 `https://developer.chrome.com/blog/autoplay/`. TikTok's loudness target:

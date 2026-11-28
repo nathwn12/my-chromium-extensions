@@ -327,12 +327,12 @@ test("text is stripped, collapsed, de-noised and capped at 256", () => {
   const long = musicWatch({ title: "x".repeat(300) });
   assert.equal(read(long.doc, long.navigator, long.location).title.length, 256);
 
-  const sufixed = makePage({
+  const suffixed = makePage({
     href: MUSIC_WATCH,
     title: "Some Song - YouTube Music",
     children: [video({ duration: 1 })]
   });
-  assert.equal(read(sufixed.doc, sufixed.navigator, sufixed.location).title, "Some Song");
+  assert.equal(read(suffixed.doc, suffixed.navigator, suffixed.location).title, "Some Song");
 });
 
 test("trackUrl is rebuilt from the player-bar title link, not the address bar", () => {

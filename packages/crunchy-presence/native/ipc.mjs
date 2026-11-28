@@ -145,7 +145,7 @@ export class DiscordPipeClient {
     this.pipes = options.pipes ?? DISCORD_PIPES;
     this.connectImpl = options.connectImpl ?? ((path) => net.connect(path));
     this.timers = options.timers ?? defaultTimers;
-    this.logger = { ...defaultLogger, ...(options.logger ?? {}) };
+    this.logger = { ...defaultLogger, ...options.logger };
     this.pid = options.pid ?? process.pid;
 
     // Backstop guard only: the extension already coalesces to 4 ordinary

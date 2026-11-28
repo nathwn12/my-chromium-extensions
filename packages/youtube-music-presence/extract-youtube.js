@@ -30,11 +30,11 @@
 
   /** Every tunable selector, regex and cap lives here. */
   /** The selected media element's source, kept local to this content script. */
-  var chosenSource = null;
+  let chosenSource = null;
   /** Whether that element's playhead agreed with the displayed clock. */
-  var chosenClockAgrees = false;
+  let chosenClockAgrees = false;
 
-  var RULES = {
+  const RULES = {
     maxChars: 256,
     maxUrlChars: 1024,
 
@@ -94,20 +94,20 @@
 
   function clean(value) {
     if (typeof value !== "string") return null;
-    var text = stripInvisible(value).replace(/\s+/g, " ").trim();
+    const text = stripInvisible(value).replace(/\s+/g, " ").trim();
     if (!text) return null;
     return text.length > RULES.maxChars ? text.slice(0, RULES.maxChars) : text;
   }
 
   /** document.title keeps the site suffix; the media title never does. */
   function cleanDocumentTitle(value) {
-    var text = clean(value);
+    let text = clean(value);
     if (!text) return null;
-    var changed = true;
+    let changed = true;
     while (changed) {
       changed = false;
-      for (var i = 0; i < RULES.noise.suffixes.length; i += 1) {
-        var suffix = RULES.noise.suffixes[i];
+      for (let i = 0; i < RULES.noise.suffixes.length; i += 1) {
+        const suffix = RULES.noise.suffixes[i];
         if (text.length > suffix.length && text.slice(-suffix.length).toLowerCase() === suffix.toLowerCase()) {
           text = text.slice(0, -suffix.length).trim();
           changed = true;
@@ -120,9 +120,9 @@
   /** Only absolute https URLs leave this file. */
   function httpsUrl(value) {
     if (typeof value !== "string") return null;
-    var text = value.trim();
+    const text = value.trim();
     if (!text) return null;
-    var url = null;
+    let url = null;
     if (/^https:\/\//i.test(text)) url = text;
     else if (text.slice(0, 2) === "//") url = "https:" + text;
     if (!url) return null;
@@ -131,7 +131,7 @@
 
   function finite(value) {
     if (value === null || value === undefined || value === "") return null;
-    var n = typeof value === "number" ? value : Number(value);
+    const n = typeof value === "number" ? value : Number(value);
     if (!Number.isFinite(n) || n < 0) return null;
     return n;
   }
@@ -144,9 +144,9 @@
   function textOf(node) {
     if (!node) return null;
     try {
-      var raw = node.textContent;
+      const raw = node.textContent;
       if (typeof raw !== "string") return null;
-      var text = raw.replace(/\s+/g, " ").trim();
+      const text = raw.replace(/\s+/g, " ").trim();
       return text || null;
     } catch (_) {
       return null;
@@ -174,10 +174,10 @@
   function queryAll(doc, selector) {
     if (!doc || typeof doc.querySelectorAll !== "function") return [];
     try {
-      var list = doc.querySelectorAll(selector);
+      const list = doc.querySelectorAll(selector);
       if (!list) return [];
-      var out = [];
-      for (var i = 0; i < list.length; i += 1) out.push(list[i]);
+      const out = [];
+      for (let i = 0; i < list.length; i += 1) out.push(list[i]);
       return out;
     } catch (_) {
       return [];
@@ -185,9 +185,9 @@
   }
 
   function firstMatch(doc, selectors) {
-    var list = Array.isArray(selectors) ? selectors : [selectors];
-    for (var i = 0; i < list.length; i += 1) {
-      var hit = queryOne(doc, list[i]);
+    const list = Array.isArray(selectors) ? selectors : [selectors];
+    for (let i = 0; i < list.length; i += 1) {
+      const hit = queryOne(doc, list[i]);
       if (hit) return hit;
     }
     return null;
@@ -195,11 +195,11 @@
 
   /** Every anchor matched by any selector, in document order, deduplicated. */
   function collectAnchors(doc, selectors) {
-    var list = Array.isArray(selectors) ? selectors : [selectors];
-    var out = [];
-    for (var s = 0; s < list.length; s += 1) {
-      var hits = queryAll(doc, list[s]);
-      for (var i = 0; i < hits.length; i += 1) {
+    const list = Array.isArray(selectors) ? selectors : [selectors];
+    const out = [];
+    for (let s = 0; s < list.length; s += 1) {
+      const hits = queryAll(doc, list[s]);
+      for (let i = 0; i < hits.length; i += 1) {
         if (out.indexOf(hits[i]) === -1) out.push(hits[i]);
       }
     }
@@ -211,7 +211,7 @@
     try {
       if (!loc) return null;
       if (typeof loc === "string") return loc.trim() || null;
-      var href = loc.href;
+      const href = loc.href;
       return typeof href === "string" && href.trim() ? href.trim() : null;
     } catch (_) {
       return null;
@@ -220,13 +220,13 @@
 
   function parseHref(href) {
     if (typeof href !== "string") return null;
-    var m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)/i.exec(href);
+    const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]+)/i.exec(href);
     if (!m) return null;
     return { protocol: m[1].toLowerCase() + ":", host: m[2].toLowerCase().split(":")[0] };
   }
 
   function sourceForHref(href) {
-    var parts = parseHref(href);
+    const parts = parseHref(href);
     if (!parts || parts.protocol !== "https:") return null;
     if (RULES.hosts["youtube-music"].indexOf(parts.host) !== -1) return "youtube-music";
     return null;
@@ -234,9 +234,9 @@
 
   function mediaIdFrom(href) {
     if (typeof href !== "string") return null;
-    var query = /[?&]v=([A-Za-z0-9_-]{11})(?:[&#]|$)/.exec(href);
+    const query = /[?&]v=([A-Za-z0-9_-]{11})(?:[&#]|$)/.exec(href);
     if (query) return query[1];
-    var path = /\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/.exec(href);
+    const path = /\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/.exec(href);
     if (path) return path[1];
     return null;
   }
@@ -250,22 +250,22 @@
    */
   function absoluteUrl(href, base) {
     if (typeof href !== "string") return null;
-    var raw = stripInvisible(href).trim();
+    const raw = stripInvisible(href).trim();
     if (!raw) return null;
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
       return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : null;
     }
-    var baseMatch = /^([a-z][a-z0-9+.-]*:)\/\/([^/?#]+)([^?#]*)/i.exec(
+    const baseMatch = /^([a-z][a-z0-9+.-]*:)\/\/([^/?#]+)([^?#]*)/i.exec(
       typeof base === "string" ? stripInvisible(base).trim() : ""
     );
     if (!baseMatch) return null;
     if (raw.slice(0, 2) === "//") return baseMatch[1] + raw;
     if (raw.charAt(0) === ".") return null;
-    var origin = baseMatch[1] + "//" + baseMatch[2];
-    var basePath = baseMatch[3] || "/";
+    const origin = baseMatch[1] + "//" + baseMatch[2];
+    const basePath = baseMatch[3] || "/";
     if (raw.charAt(0) === "/") return origin + raw;
     if (raw.charAt(0) === "?" || raw.charAt(0) === "#") return origin + basePath + raw;
-    var dir = basePath.slice(0, basePath.lastIndexOf("/") + 1) || "/";
+    const dir = basePath.slice(0, basePath.lastIndexOf("/") + 1) || "/";
     return origin + dir + raw;
   }
 
@@ -275,40 +275,40 @@
    */
   function pathOf(href) {
     if (typeof href !== "string") return null;
-    var m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(stripInvisible(href).trim());
+    const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(stripInvisible(href).trim());
     if (!m) return null;
     return m[1] || "/";
   }
 
   function pathStartsWith(href, prefix) {
-    var path = pathOf(href);
+    const path = pathOf(href);
     return path !== null && path.slice(0, prefix.length) === prefix;
   }
 
   function pageUrlFor(href, source) {
     if (!href || !source) return null;
-    var parts = parseHref(href);
+    const parts = parseHref(href);
     if (!parts || parts.protocol !== "https:") return null;
     if ((RULES.hosts[source] || []).indexOf(parts.host) === -1) return null;
-    var url = stripInvisible(href).split("#")[0].trim();
+    const url = stripInvisible(href).split("#")[0].trim();
     return url.length > RULES.maxUrlChars ? url.slice(0, RULES.maxUrlChars) : url;
   }
 
 
   /** `M:SS / M:SS` as the player bar shows it for the title in the same bar. */
   function parseClock(value) {
-    var text = clean(value);
+    const text = clean(value);
     if (!text) return null;
-    var m = /^(\d{1,3}):([0-5]?\d)\s*\/\s*(\d{1,3}):([0-5]?\d)$/.exec(text);
+    const m = /^(\d{1,3}):([0-5]?\d)\s*\/\s*(\d{1,3}):([0-5]?\d)$/.exec(text);
     if (!m) return null;
-    var position = Number(m[1]) * 60 + Number(m[2]);
-    var duration = Number(m[3]) * 60 + Number(m[4]);
+    const position = Number(m[1]) * 60 + Number(m[2]);
+    const duration = Number(m[3]) * 60 + Number(m[4]);
     if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return null;
     return { position: Math.min(position, duration), duration: duration };
   }
 
   /** Two displayed clocks that disagree; not the same as no clock at all. */
-  var CLOCK_CONFLICT = { conflict: true };
+  const CLOCK_CONFLICT = { conflict: true };
 
   /**
    * A player-bar clock is evidence only when every displayed clock agrees.
@@ -318,18 +318,18 @@
    * fall through to the media element and stamp the stale pair it just caught.
    */
   function readMusicTime(doc) {
-    var found = null;
+    let found = null;
     function consider(nodes) {
-      for (var i = 0; i < nodes.length; i += 1) {
-        var clock = parseClock(textOf(nodes[i]));
+      for (let i = 0; i < nodes.length; i += 1) {
+        const clock = parseClock(textOf(nodes[i]));
         if (!clock) continue;
         if (found && (found.position !== clock.position || found.duration !== clock.duration)) return false;
         found = clock;
       }
       return true;
     }
-    var selectors = RULES.dom.musicTime;
-    for (var s = 0; s < selectors.length; s += 1) {
+    const selectors = RULES.dom.musicTime;
+    for (let s = 0; s < selectors.length; s += 1) {
       if (!consider(queryAll(doc, selectors[s]))) return CLOCK_CONFLICT;
     }
     if (!found && !consider(queryAll(doc, RULES.dom.musicTimeScan))) return CLOCK_CONFLICT;
@@ -346,8 +346,8 @@
   function readProgressBar(doc) {
     function pair(node, positionOf, maxOf) {
       if (!node) return null;
-      var position = positionOf(node);
-      var duration = maxOf(node);
+      const position = positionOf(node);
+      const duration = maxOf(node);
       if (position === null || duration === null || duration <= 0 || position > duration) return null;
       return { position: position, duration: duration };
     }
@@ -370,14 +370,14 @@
    */
   function playbackRateFrom(entries, pick, progress) {
     if (pick && typeof pick.rate === "number") return pick.rate;
-    var playing = [];
-    for (var i = 0; i < entries.length; i += 1) {
+    const playing = [];
+    for (let i = 0; i < entries.length; i += 1) {
       if (entries[i].paused === false && typeof entries[i].rate === "number") playing.push(entries[i]);
     }
     if (playing.length === 1) return playing[0].rate;
     if (progress) {
-      for (var j = 0; j < entries.length; j += 1) {
-        var entry = entries[j];
+      for (let j = 0; j < entries.length; j += 1) {
+        const entry = entries[j];
         if (typeof entry.rate === "number" && entry.duration !== null &&
             Math.abs(entry.duration - progress.duration) <= RULES.timing.toleranceSeconds) {
           return entry.rate;
@@ -390,7 +390,7 @@
   /** MediaSession playback is the page's own word, independent of a media element. */
   function readPlaybackState(nav) {
     try {
-      var value = nav && nav.mediaSession ? nav.mediaSession.playbackState : null;
+      const value = nav && nav.mediaSession ? nav.mediaSession.playbackState : null;
       return value === "playing" || value === "paused" ? value : null;
     } catch (_) {
       return null;
@@ -398,12 +398,12 @@
   }
 
   function readVideoEntries(doc) {
-    var els = queryAll(doc, RULES.dom.video);
-    var out = [];
-    for (var i = 0; i < els.length; i += 1) {
-      var el = els[i];
-      var duration = finite(el.duration);
-      var position = finite(el.currentTime);
+    const els = queryAll(doc, RULES.dom.video);
+    const out = [];
+    for (let i = 0; i < els.length; i += 1) {
+      const el = els[i];
+      const duration = finite(el.duration);
+      let position = finite(el.currentTime);
       if (duration !== null && duration > 0 && position !== null && position > duration) {
         position = duration;
       }
@@ -429,15 +429,15 @@
    */
   function chooseVideo(entries, musicTime) {
     if (!entries.length) return { entry: null, coherent: false, useClock: Boolean(musicTime) };
-    var timed = [];
-    for (var t = 0; t < entries.length; t += 1) {
+    const timed = [];
+    for (let t = 0; t < entries.length; t += 1) {
       if (entries[t].duration !== null) timed.push(entries[t]);
     }
     if (!timed.length) return { entry: entries[0], coherent: false, useClock: Boolean(musicTime) };
 
     if (musicTime) {
-      var matched = [];
-      for (var m = 0; m < timed.length; m += 1) {
+      const matched = [];
+      for (let m = 0; m < timed.length; m += 1) {
         if (Math.abs(timed[m].duration - musicTime.duration) <= RULES.timing.toleranceSeconds) {
           matched.push(timed[m]);
         }
@@ -445,14 +445,14 @@
       return matched.length === 1 ? { entry: matched[0], coherent: true } : { entry: null, coherent: false };
     }
 
-    var playing = [];
-    for (var p = 0; p < timed.length; p += 1) {
+    const playing = [];
+    for (let p = 0; p < timed.length; p += 1) {
       if (timed[p].paused === false) playing.push(timed[p]);
     }
     if (playing.length === 1) return { entry: playing[0], coherent: true };
     if (playing.length > 1) {
-      for (var q = 1; q < playing.length; q += 1) {
-        var sameElapsed = playing[q].elapsed === playing[0].elapsed ||
+      for (let q = 1; q < playing.length; q += 1) {
+        const sameElapsed = playing[q].elapsed === playing[0].elapsed ||
           (typeof playing[q].elapsed === "number" && typeof playing[0].elapsed === "number" &&
             Math.abs(playing[q].elapsed - playing[0].elapsed) <= RULES.timing.toleranceSeconds);
         if (Math.abs(playing[q].duration - playing[0].duration) > RULES.timing.toleranceSeconds || !sameElapsed) {
@@ -468,18 +468,18 @@
 
   function pickArtwork(artwork) {
     if (!artwork) return null;
-    var list = Array.isArray(artwork) ? artwork : [artwork];
-    var best = null;
-    var bestArea = -1;
-    for (var i = 0; i < list.length; i += 1) {
-      var entry = list[i];
-      var src = typeof entry === "string" ? entry : entry && entry.src;
-      var url = httpsUrl(src);
+    const list = Array.isArray(artwork) ? artwork : [artwork];
+    let best = null;
+    let bestArea = -1;
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      const src = typeof entry === "string" ? entry : entry && entry.src;
+      const url = httpsUrl(src);
       if (!url) continue;
-      var area = i; // document order is the tiebreak
-      var sizes = typeof entry === "object" && entry ? entry.sizes : null;
+      let area = i; // document order is the tiebreak
+      const sizes = typeof entry === "object" && entry ? entry.sizes : null;
       if (typeof sizes === "string") {
-        var m = /^(\d+)\s*x\s*(\d+)$/.exec(sizes.trim());
+        const m = /^(\d+)\s*x\s*(\d+)$/.exec(sizes.trim());
         if (m) area = Number(m[1]) * Number(m[2]);
       }
       if (area >= bestArea) {
@@ -492,9 +492,9 @@
 
   function readMediaSession(nav) {
     try {
-      var metadata = nav && nav.mediaSession ? nav.mediaSession.metadata : null;
+      const metadata = nav && nav.mediaSession ? nav.mediaSession.metadata : null;
       if (!metadata) return null;
-      var session = {
+      const session = {
         title: clean(metadata.title),
         artist: clean(metadata.artist),
         album: clean(metadata.album),
@@ -509,34 +509,34 @@
 
 
   function flattenJsonLd(data) {
-    var out = [];
+    let out = [];
     if (!data) return out;
     if (Array.isArray(data)) {
-      for (var i = 0; i < data.length; i += 1) out = out.concat(flattenJsonLd(data[i]));
+      for (let i = 0; i < data.length; i += 1) out = out.concat(flattenJsonLd(data[i]));
       return out;
     }
     if (typeof data !== "object") return out;
     if (Array.isArray(data["@graph"])) {
-      for (var g = 0; g < data["@graph"].length; g += 1) out = out.concat(flattenJsonLd(data["@graph"][g]));
+      for (let g = 0; g < data["@graph"].length; g += 1) out = out.concat(flattenJsonLd(data["@graph"][g]));
     }
     if (data["@type"]) out.push(data);
     return out;
   }
 
   function typeNames(item) {
-    var raw = item["@type"];
-    var list = Array.isArray(raw) ? raw : [raw];
-    var names = [];
-    for (var i = 0; i < list.length; i += 1) {
+    const raw = item["@type"];
+    const list = Array.isArray(raw) ? raw : [raw];
+    const names = [];
+    for (let i = 0; i < list.length; i += 1) {
       if (typeof list[i] === "string") names.push(list[i].toLowerCase());
     }
     return names;
   }
 
   function dig(item, path) {
-    var parts = path.split(".");
-    var cur = item;
-    for (var i = 0; i < parts.length; i += 1) {
+    const parts = path.split(".");
+    let cur = item;
+    for (let i = 0; i < parts.length; i += 1) {
       if (!cur || typeof cur !== "object") return null;
       cur = cur[parts[i]];
     }
@@ -548,8 +548,8 @@
     if (!value) return null;
     if (typeof value === "string") return clean(value);
     if (Array.isArray(value)) {
-      for (var i = 0; i < value.length; i += 1) {
-        var hit = authorName(value[i]);
+      for (let i = 0; i < value.length; i += 1) {
+        const hit = authorName(value[i]);
         if (hit) return hit;
       }
       return null;
@@ -562,15 +562,15 @@
     if (!value) return null;
     if (typeof value === "string") return httpsUrl(value);
     if (Array.isArray(value)) {
-      var best = null;
-      var bestArea = -1;
-      for (var i = 0; i < value.length; i += 1) {
-        var entry = value[i];
-        var url = figureUrl(entry);
+      let best = null;
+      let bestArea = -1;
+      for (let i = 0; i < value.length; i += 1) {
+        const entry = value[i];
+        const url = figureUrl(entry);
         if (!url) continue;
-        var area = i;
-        var width = typeof entry === "object" && entry ? Number(entry.width) : Number.NaN;
-        var height = typeof entry === "object" && entry ? Number(entry.height) : Number.NaN;
+        let area = i;
+        const width = typeof entry === "object" && entry ? Number(entry.width) : Number.NaN;
+        const height = typeof entry === "object" && entry ? Number(entry.height) : Number.NaN;
         if (Number.isFinite(width) && Number.isFinite(height)) area = width * height;
         if (area >= bestArea) {
           bestArea = area;
@@ -585,11 +585,11 @@
 
   function isoDuration(value) {
     if (typeof value !== "string") return null;
-    var m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(
+    const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(
       value.trim()
     );
     if (!m) return null;
-    var seconds =
+    const seconds =
       Number(m[1] || 0) * 86400 +
       Number(m[2] || 0) * 3600 +
       Number(m[3] || 0) * 60 +
@@ -599,10 +599,10 @@
   }
 
   function readJsonLd(doc) {
-    var nodes = queryAll(doc, RULES.dom.jsonLd);
-    var found = null;
-    for (var n = 0; n < nodes.length; n += 1) {
-      var raw = textOf(nodes[n]);
+    const nodes = queryAll(doc, RULES.dom.jsonLd);
+    let found = null;
+    for (let n = 0; n < nodes.length; n += 1) {
+      const raw = textOf(nodes[n]);
       if (!raw) continue;
       var data;
       try {
@@ -610,12 +610,12 @@
       } catch (_) {
         continue; // malformed JSON-LD is never fatal
       }
-      var items = flattenJsonLd(data);
-      for (var i = 0; i < items.length; i += 1) {
-        var item = items[i];
-        var names = typeNames(item);
-        var wanted = false;
-        for (var t = 0; t < names.length; t += 1) {
+      const items = flattenJsonLd(data);
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const names = typeNames(item);
+        let wanted = false;
+        for (let t = 0; t < names.length; t += 1) {
           if (RULES.jsonLd.types.indexOf(names[t]) !== -1) {
             wanted = true;
             break;
@@ -623,10 +623,10 @@
         }
         if (!wanted) continue;
 
-        var name = clean(dig(item, "name"));
-        var author = authorName(dig(item, "author"));
-        var artwork = figureUrl(dig(item, "thumbnailUrl")) || figureUrl(dig(item, "image"));
-        var duration = isoDuration(dig(item, "duration"));
+        const name = clean(dig(item, "name"));
+        const author = authorName(dig(item, "author"));
+        const artwork = figureUrl(dig(item, "thumbnailUrl")) || figureUrl(dig(item, "image"));
+        const duration = isoDuration(dig(item, "duration"));
         if (!name && !author && !artwork && duration === null) continue;
 
         if (!found) found = { name: null, author: null, artwork: null, duration: null };
@@ -649,33 +649,33 @@
   }
 
   function readMusicDom(doc, base) {
-    var byline = clean(textOf(queryOne(doc, RULES.dom.musicByline)));
-    var views = null;
+    const byline = clean(textOf(queryOne(doc, RULES.dom.musicByline)));
+    let views = null;
     if (byline) {
-      var parts = byline.split("•");
-      for (var i = 0; i < parts.length; i += 1) {
-        var segment = clean(parts[i]);
+      const parts = byline.split("•");
+      for (let i = 0; i < parts.length; i += 1) {
+        const segment = clean(parts[i]);
         if (segment && !views && isViewCount(segment)) views = segment;
       }
     }
 
-    var anchors = collectAnchors(doc, RULES.dom.musicBylineLinks);
-    var artistNames = [];
-    var artistUrl = null;
-    var artistSeen = false;
-    var albumAnchor = null;
-    var albumHref = null;
-    for (var a = 0; a < anchors.length; a += 1) {
-      var anchor = anchors[a];
-      var href = attrOf(anchor, "href");
-      var resolved = href ? absoluteUrl(href, base) : null;
+    const anchors = collectAnchors(doc, RULES.dom.musicBylineLinks);
+    const artistNames = [];
+    let artistUrl = null;
+    let artistSeen = false;
+    let albumAnchor = null;
+    let albumHref = null;
+    for (let a = 0; a < anchors.length; a += 1) {
+      const anchor = anchors[a];
+      const href = attrOf(anchor, "href");
+      const resolved = href ? absoluteUrl(href, base) : null;
       if (!resolved) continue;
       if (pathStartsWith(resolved, "/channel/")) {
         if (!artistSeen) {
           artistSeen = true;
           artistUrl = pageUrlFor(resolved, "youtube-music");
         }
-        var name = clean(textOf(anchor));
+        const name = clean(textOf(anchor));
         if (name) artistNames.push(name);
       }
       if (!albumAnchor && pathStartsWith(resolved, "/browse/MPRE")) {
@@ -684,9 +684,9 @@
       }
     }
     if (!albumAnchor) {
-      var fallbackAnchors = queryAll(doc, RULES.dom.musicAlbumLink);
-      for (var f = fallbackAnchors.length - 1; f >= 0; f -= 1) {
-        var fallbackHref = absoluteUrl(attrOf(fallbackAnchors[f], "href"), base);
+      const fallbackAnchors = queryAll(doc, RULES.dom.musicAlbumLink);
+      for (let f = fallbackAnchors.length - 1; f >= 0; f -= 1) {
+        const fallbackHref = absoluteUrl(attrOf(fallbackAnchors[f], "href"), base);
         if (fallbackHref && pathStartsWith(fallbackHref, "/browse/MPRE")) {
           albumAnchor = fallbackAnchors[f];
           albumHref = fallbackHref;
@@ -695,12 +695,12 @@
       }
     }
 
-    var trackId = null;
-    var titleLink = firstMatch(doc, RULES.dom.musicTitleLink);
+    let trackId = null;
+    const titleLink = firstMatch(doc, RULES.dom.musicTitleLink);
     if (titleLink) trackId = mediaIdFrom(attrOf(titleLink, "href"));
-    var fallbacks = RULES.dom.trackIdFallbacks;
-    for (var t = 0; t < fallbacks.length && !trackId; t += 1) {
-      var fallbackNode = queryOne(doc, fallbacks[t]);
+    const fallbacks = RULES.dom.trackIdFallbacks;
+    for (let t = 0; t < fallbacks.length && !trackId; t += 1) {
+      const fallbackNode = queryOne(doc, fallbacks[t]);
       trackId = fallbackNode ? mediaIdFrom(attrOf(fallbackNode, "href")) : null;
     }
     if (!trackId) trackId = mediaIdFrom(base);
@@ -737,25 +737,25 @@
   function readUnsafe(doc, nav, loc) {
     chosenSource = null;
     chosenClockAgrees = false;
-    var href = hrefOf(loc);
+    let href = hrefOf(loc);
     if (!href) href = hrefOf(doc && doc.location);
 
-    var source = sourceForHref(href);
+    const source = sourceForHref(href);
     if (!source) return null;
-    var requiresMediaId = RULES.eligibility.requiresMediaId.indexOf(source) !== -1;
-    var mediaId = mediaIdFrom(href);
+    const requiresMediaId = RULES.eligibility.requiresMediaId.indexOf(source) !== -1;
+    const mediaId = mediaIdFrom(href);
     if (requiresMediaId && !mediaId) return null;
 
-    var clock = readMusicTime(doc);
-    var clockConflict = clock === CLOCK_CONFLICT;
-    var musicTime = clockConflict ? null : clock;
-    var progress = readProgressBar(doc);
-    var playbackState = readPlaybackState(nav);
-    var videoEntries = readVideoEntries(doc);
-    var chosen = clockConflict
+    const clock = readMusicTime(doc);
+    const clockConflict = clock === CLOCK_CONFLICT;
+    const musicTime = clockConflict ? null : clock;
+    const progress = readProgressBar(doc);
+    const playbackState = readPlaybackState(nav);
+    const videoEntries = readVideoEntries(doc);
+    const chosen = clockConflict
       ? { entry: null, coherent: false, conflict: true }
       : chooseVideo(videoEntries, musicTime);
-    var pick = chosen.entry;
+    const pick = chosen.entry;
     chosenSource = chosen.coherent && pick ? pick.source : null;
     /**
      * Local ownership evidence only: the chosen element may match the clock's
@@ -766,24 +766,24 @@
       chosenClockAgrees =
         Math.abs(pick.elapsed - musicTime.position) <= RULES.timing.toleranceSeconds;
     }
-    var session = readMediaSession(nav);
-    var ld = readJsonLd(doc);
-    var dom = readMusicDom(doc, href);
-    var ogTitle = clean(attrOf(queryOne(doc, RULES.dom.ogTitle), "content"));
-    var documentTitle = safeDocumentTitle(doc);
+    const session = readMediaSession(nav);
+    const ld = readJsonLd(doc);
+    const dom = readMusicDom(doc, href);
+    const ogTitle = clean(attrOf(queryOne(doc, RULES.dom.ogTitle), "content"));
+    const documentTitle = safeDocumentTitle(doc);
 
-    var title = (session && session.title) || dom.title || (ld && ld.name) || ogTitle || documentTitle;
-    var channel = dom.channel || (session && session.artist) || (ld && ld.author);
-    var album = dom.album || (session && session.album);
-    var artwork = (session && session.artwork) || dom.artwork || (ld && ld.artwork);
+    const title = (session && session.title) || dom.title || (ld && ld.name) || ogTitle || documentTitle;
+    const channel = dom.channel || (session && session.artist) || (ld && ld.author);
+    const album = dom.album || (session && session.album);
+    const artwork = (session && session.artwork) || dom.artwork || (ld && ld.artwork);
 
     if (!title) return null;
 
-    var trackId = dom.trackId || mediaId;
-    var trackUrl = trackId ? "https://music.youtube.com/watch?v=" + trackId : null;
+    const trackId = dom.trackId || mediaId;
+    const trackUrl = trackId ? "https://music.youtube.com/watch?v=" + trackId : null;
 
-    var duration = null;
-    var position = null;
+    let duration = null;
+    let position = null;
     if (progress) {
       duration = progress.duration;
       position = progress.position;
@@ -798,7 +798,7 @@
     }
     if (duration !== null && position !== null && position > duration) position = duration;
 
-    var paused = chosen.coherent && pick ? pick.paused
+    const paused = chosen.coherent && pick ? pick.paused
       : playbackState === "playing" ? false
       : playbackState === "paused" ? true
       : true;

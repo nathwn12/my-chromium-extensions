@@ -92,8 +92,8 @@ function matchesCompound(node, compound) {
   if (compound.tag && node.tagName.toLowerCase() !== compound.tag) return false;
   if (compound.id && node.attrs.id !== compound.id) return false;
   if (compound.classes.length) {
-    const classes = String(node.attrs.class || "").split(/\s+/).filter(Boolean);
-    for (const name of compound.classes) if (!classes.includes(name)) return false;
+    const classes = new Set(String(node.attrs.class || "").split(/\s+/).filter(Boolean));
+    for (const name of compound.classes) if (!classes.has(name)) return false;
   }
   for (const attr of compound.attrs) {
     if (!(attr.name in node.attrs)) return false;

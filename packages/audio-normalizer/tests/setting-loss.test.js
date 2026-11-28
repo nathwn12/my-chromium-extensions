@@ -12,7 +12,7 @@ const sharedApi = require(path.join(ROOT, 'shared.js'));
 
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
 function createFakeStorage(initial = {}, opts = {}) {
-  let store = clone(initial);
+  const store = clone(initial);
   const listeners = [];
   const setCalls = [];
   const api = {
@@ -127,7 +127,7 @@ async function loadContentFrame(href, storage) {
         sendMessage: async (msg) => {
           if (msg && msg.type === 'CONTROL_HOOK') {
             const actionType = { start: 'START', stop: 'STOP', setGain: 'SET_GAIN', status: 'STATUS_REQUEST' }[msg.action] || msg.action;
-            postedToPage.push({ type: actionType, via: 'worker', ...(msg.payload || {}) });
+            postedToPage.push({ type: actionType, via: 'worker', ...msg.payload });
             return { ok: true, alive: true, active: true, gainDb: (msg.payload && msg.payload.gainDb) || 0, error: '' };
           }
           return { ok: true };

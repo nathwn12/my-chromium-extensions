@@ -4,11 +4,13 @@ Zero-dependency, network-free browser harness. It loads all four unpacked
 extensions into one throwaway profile and measures what each one does to a page,
 instead of asserting that it does nothing.
 
-    node tools/cost-audit/run.mjs --json tools/cost-audit/last-report.json
-    node tools/cost-audit/run.mjs --assert          # exit 1 on any violation
-    node tools/cost-audit/run.mjs --silent-check    # prove every launch is muted
-    node tools/cost-audit/run.mjs --package slowed-reverb   # one extension only
-    node --test tools/cost-audit/test/              # unit tests, no browser
+```sh
+node tools/cost-audit/run.mjs --json tools/cost-audit/last-report.json
+node tools/cost-audit/run.mjs --assert          # exit 1 on any violation
+node tools/cost-audit/run.mjs --silent-check    # prove every launch is muted
+node tools/cost-audit/run.mjs --package slowed-reverb   # one extension only
+node --test tools/cost-audit/test/              # unit tests, no browser
+```
 
 Exit codes: `0` clean (limits are printed, never counted as passes), `1` an
 assertion failed (only with `--assert`), `2` the harness could not run — no

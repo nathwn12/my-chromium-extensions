@@ -12,7 +12,7 @@ async function settle(ms = 40) { await new Promise((r) => setTimeout(r, ms)); }
 function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
 
 function createFakeStorage(initial = {}) {
-  let store = clone(initial);
+  const store = clone(initial);
   let listeners = [];
   const setCalls = [];
   return {

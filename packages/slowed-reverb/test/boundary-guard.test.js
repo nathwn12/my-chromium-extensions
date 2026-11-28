@@ -84,7 +84,7 @@ function createElement(tagName) {
         target: this,
         defaultPrevented: false,
         preventDefault() { this.defaultPrevented = true; },
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(listeners.get(type) || [])]) fn(event);
       return event;

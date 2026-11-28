@@ -113,9 +113,9 @@ export function createHost({
   }
 
   function overallState() {
-    const states = [...sources.values()].map((entry) => entry.state);
-    if (states.includes("error")) return "error";
-    if (states.includes("connected")) return "connected";
+    const states = new Set([...sources.values()].map((entry) => entry.state));
+    if (states.has("error")) return "error";
+    if (states.has("connected")) return "connected";
     return "waiting";
   }
 

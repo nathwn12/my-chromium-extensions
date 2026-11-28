@@ -1907,7 +1907,7 @@ function main() {
       verdict = 'FAIL';
       reason = `output shift ${fmt(tailShiftDb)} dB != trim ${spec.gainDb} dB (limit 0.75 dB — a doubled trim reads 2x)`;
     }
-    let peakTp = Number.isFinite(oracleOut.truePeakDbTp) ? oracleOut.truePeakDbTp : NaN;
+    const peakTp = Number.isFinite(oracleOut.truePeakDbTp) ? oracleOut.truePeakDbTp : NaN;
     let peakVerdict = null;
     let hardClipCount = null;
     let hardClipVerdict = null;
@@ -3180,10 +3180,10 @@ function runSelfTestOnly(ff) {
     check('high-tone-11k description states the honest fnorm 0.2297', htDesc.includes('0.2297'));
     check('high-tone-11k description disclaims worst-case status and drops the old 0.688 dB bound claim',
       htDesc.includes('NOT') && !htDesc.includes('0.688'));
-    const sweepNames = ADVERSARIAL_SWEEP.map((s) => s.name);
-    check('adversarial sweep contains the reported counterexample burst', sweepNames.includes('burst-brief-18f-0.8'));
-    check('adversarial sweep contains a full-scale alternating pattern', sweepNames.includes('full-alternating-1.0'));
-    check('adversarial sweep contains an fnorm-0.48 sine burst', sweepNames.includes('sine-23040-64f-0.8'));
+    const sweepNames = new Set(ADVERSARIAL_SWEEP.map((s) => s.name));
+    check('adversarial sweep contains the reported counterexample burst', sweepNames.has('burst-brief-18f-0.8'));
+    check('adversarial sweep contains a full-scale alternating pattern', sweepNames.has('full-alternating-1.0'));
+    check('adversarial sweep contains an fnorm-0.48 sine burst', sweepNames.has('sine-23040-64f-0.8'));
     check('adversarial sweep renders every signal once under the single ceiling (live verdict)',
       ADVERSARIAL_SWEEP.length >= 10);
     const reviewerPattern = [1, -1, 1, -1, 1, -1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, -1, 1];

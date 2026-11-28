@@ -105,7 +105,7 @@ for (const [source, toggle] of toggles) {
     const next = toggle.checked;
     try {
       const stored = (await chrome.storage.local.get([ENABLED_KEY])) || {};
-      const map = { ...(stored[ENABLED_KEY] || {}) };
+      const map = { ...stored[ENABLED_KEY] };
       map[source] = next;
       await chrome.storage.local.set({ [ENABLED_KEY]: map });
     } catch (_) {

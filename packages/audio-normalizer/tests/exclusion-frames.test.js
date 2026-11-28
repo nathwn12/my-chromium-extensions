@@ -31,7 +31,7 @@ async function documentStatus(frame) {
 }
 
 function createFakeStorage(initial = {}) {
-  let store = clone(initial);
+  const store = clone(initial);
   let listeners = [];
   return {
     _store: () => clone(store),

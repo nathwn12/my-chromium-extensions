@@ -32,7 +32,7 @@ test("sendActivity lets a null clear through while disabled", () => {
 test("ordinary cap is 4 per window and a clear bypasses uncounted", () => {
   const sent = [];
   const scheduled = [];
-  let now = 0;
+  const now = 0;
   const limiter = createCoalescingLimiter({
     send: (v) => sent.push(v),
     max: 4,

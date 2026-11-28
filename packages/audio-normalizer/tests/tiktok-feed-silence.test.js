@@ -147,7 +147,7 @@ function loadHook(opts = {}) {
   const start = (payload) => control('start', {
     gainDb: 0,
     workletUrl: 'chrome-extension://test-id/audio/normalizer-worklet.js',
-    ...(payload || {}),
+    ...payload,
   });
   const stop = () => control('stop', {});
   const WORKLET_URL = 'chrome-extension://test-id/audio/normalizer-worklet.js';

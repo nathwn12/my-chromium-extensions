@@ -233,11 +233,11 @@ const predicates = {
   },
   "CI web job runs the native host selftest and both e2e scripts": ({ ci }) => {
     if (typeof ci !== "string" || !ci.includes(`${WDR}:`)) return false;
-    const job = ci.slice(ci.indexOf(`${WDR}:`));
+    const job = new Set(ci.slice(ci.indexOf(`${WDR}:`)));
     return (
-      job.includes("node native/host.mjs --selftest") &&
-      job.includes("node scripts/e2e-arrpc.mjs") &&
-      job.includes("node scripts/e2e-ipc.mjs")
+      job.has("node native/host.mjs --selftest") &&
+      job.has("node scripts/e2e-arrpc.mjs") &&
+      job.has("node scripts/e2e-ipc.mjs")
     );
   },
   "release zips the package and attaches the zip": ({ release }) =>

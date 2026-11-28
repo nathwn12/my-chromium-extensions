@@ -189,7 +189,7 @@ export const STATUS_DEFAULT = Object.freeze({
 });
 
 export function bridgeStatusOf(current, message, retries = 0) {
-  const carried = { ...STATUS_DEFAULT, ...(current || {}) };
+  const carried = { ...STATUS_DEFAULT, ...current };
   if (!message || message.t !== "status") return carried;
   const base = {
     ...carried,

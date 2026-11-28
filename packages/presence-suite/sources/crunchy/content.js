@@ -56,7 +56,7 @@
   try {
     chrome.storage?.onChanged?.addListener?.((changes, area) => {
       if (area === "local" && changes && changes.enabled) {
-        var map = changes.enabled.newValue;
+        const map = changes.enabled.newValue;
         setEnabled(!map || map["crunchy"] !== false);
       }
     });
@@ -140,7 +140,7 @@
     lastInformative = true;
     lastVideo = document.querySelector("video");
     lastReportAt = Date.now();
-    var payload = Object.assign(
+    const payload = Object.assign(
       { visible: document.visibilityState !== "hidden" },
       state,
       isKeepalive ? { keepalive: true } : null

@@ -101,7 +101,7 @@ function createElement(tagName) {
         preventDefault() {
           this.defaultPrevented = true;
         },
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(listeners.get(type) || [])]) fn(event);
       return event;
@@ -160,7 +160,7 @@ function createDom() {
         preventDefault() {
           this.defaultPrevented = true;
         },
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(docListeners.get(type) || [])]) fn(event);
       return event;
@@ -200,7 +200,7 @@ function createDom() {
         altKey: false,
         deltaMode: 0,
         deltaY: 0,
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(winListeners.get(type) || [])]) fn(event);
       return event;

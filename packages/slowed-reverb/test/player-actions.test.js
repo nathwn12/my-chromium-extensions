@@ -140,7 +140,7 @@ function createDom() {
         preventDefault() {
           this.defaultPrevented = true;
         },
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(this.listeners.get(type) || [])]) fn(event);
       return event;
@@ -209,7 +209,7 @@ function createDom() {
         preventDefault() {
           this.defaultPrevented = true;
         },
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(docListeners.get(type) || [])]) fn(event);
       return event;
@@ -252,7 +252,7 @@ function createDom() {
         altKey: false,
         deltaMode: 0,
         deltaY: 0,
-        ...(props || {}),
+        ...props,
       };
       for (const fn of [...(winListeners.get(type) || [])]) fn(event);
       return event;
@@ -365,7 +365,7 @@ function createTimers() {
 }
 
 function createStorage(initial, options) {
-  const data = { playerActions: { sections: [] }, ...(initial || {}) };
+  const data = { playerActions: { sections: [] }, ...initial };
   const writes = [];
   let gate = null;
 
@@ -484,7 +484,7 @@ function createHarness(options) {
       return dom.win.listenerCount('wheel');
     },
     wheel(deltaY, props) {
-      return dom.win.dispatch('wheel', { deltaY, target: dom.bar, ...(props || {}) });
+      return dom.win.dispatch('wheel', { deltaY, target: dom.bar, ...props });
     },
     pushSong(id) {
       controller.setSongId(id);
@@ -581,7 +581,7 @@ const loop = (overrides) => ({
   active: true,
   startSeconds: null,
   endSeconds: null,
-  ...(overrides || {}),
+  ...overrides,
 });
 
 const sample = (overrides) => ({
@@ -589,7 +589,7 @@ const sample = (overrides) => ({
   duration: 0,
   paused: false,
   seeking: false,
-  ...(overrides || {}),
+  ...overrides,
 });
 
 const resolveCases = [
@@ -721,7 +721,7 @@ const entry = (overrides) => ({
   videoId: 'video-a',
   startSeconds: 10,
   endSeconds: 20,
-  ...(overrides || {}),
+  ...overrides,
 });
 
 const sanitizeCases = [
@@ -1055,7 +1055,7 @@ function wheelEvent(overrides) {
     altKey: false,
     deltaY: -100,
     deltaMode: 0,
-    ...(overrides || {}),
+    ...overrides,
   };
 }
 

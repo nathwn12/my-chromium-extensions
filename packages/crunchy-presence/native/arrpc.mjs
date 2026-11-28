@@ -54,7 +54,7 @@ export class ArRpcClient {
     this.ports = options.ports ?? ARRPC_PORTS;
     this.WebSocketImpl = options.WebSocketImpl ?? globalThis.WebSocket;
     this.timers = options.timers ?? defaultTimers;
-    this.logger = { ...defaultLogger, ...(options.logger ?? {}) };
+    this.logger = { ...defaultLogger, ...options.logger };
     this.pid = options.pid ?? process.pid;
 
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;

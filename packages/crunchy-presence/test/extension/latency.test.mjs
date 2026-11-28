@@ -138,7 +138,7 @@ test("watchdog checks for an existing alarm before creating", () => {
 test("limiter resetWindow releases a queued republish at once", () => {
   const sent = [];
   const scheduled = [];
-  let now = 0;
+  const now = 0;
   const limiter = createCoalescingLimiter({
     send: (v) => sent.push(v),
     max: 2,

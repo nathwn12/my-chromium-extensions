@@ -376,7 +376,7 @@ function createContentEnv(opts = {}) {
       return media;
     },
     fireDoc(type, target, props) {
-      for (const fn of docListeners[type] || []) fn({ target, ...(props || {}) });
+      for (const fn of docListeners[type] || []) fn({ target, ...props });
     },
     fireWin(type, event) {
       for (const fn of winListeners[type] || []) fn(event);

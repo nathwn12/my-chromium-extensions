@@ -16,7 +16,7 @@
       type,
       reason: String(reason || ''),
       href: location.href,
-      ...(extra || {}),
+      ...extra,
     }, '*');
   }
 

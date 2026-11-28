@@ -22,10 +22,10 @@
     return;
   }
 
-  var EXTRACT = globalThis.YoutubeExtract;
+  const EXTRACT = globalThis.YoutubeExtract;
   if (!EXTRACT || typeof EXTRACT.read !== "function") return;
 
-  var MEDIA_EVENTS = [
+  const MEDIA_EVENTS = [
     "loadedmetadata",
     "durationchange",
     "play",
@@ -36,29 +36,29 @@
     "ratechange",
     "emptied"
   ];
-  var POLL_MS = 1000;
-  var ENABLED_KEY = "enabled";
-  var DRIFT_SECONDS = 2.5;
-  var RATE_EPSILON = 0.01;
-  var SPA_SETTLE_MS = 250;
-  var FRESH_POSITION_SECONDS = 2;
+  const POLL_MS = 1000;
+  const ENABLED_KEY = "enabled";
+  const DRIFT_SECONDS = 2.5;
+  const RATE_EPSILON = 0.01;
+  const SPA_SETTLE_MS = 250;
+  const FRESH_POSITION_SECONDS = 2;
   /** A clock-only total under this many seconds cannot be a real new track. */
-  var MIN_HANDOVER_TOTAL_SECONDS = 10;
+  const MIN_HANDOVER_TOTAL_SECONDS = 10;
 
-  var lastHref = href();
-  var lastSource = null;
-  var lastTitle = null;
-  var lastSample = null;
-  var lastCredibleDuration = null;
-  var pendingTiming = null;
+  let lastHref = href();
+  let lastSource = null;
+  let lastTitle = null;
+  let lastSample = null;
+  let lastCredibleDuration = null;
+  let pendingTiming = null;
   /** Local-only baseline: the last published timed sample. */
-  var lastTimed = null;
-  var loopSeekEvent = false;
-  var reported = false;
-  var settleTimer = null;
-  var staleTimer = null;
-  var pollTimer = null;
-  var enabled = true;
+  let lastTimed = null;
+  let loopSeekEvent = false;
+  let reported = false;
+  let settleTimer = null;
+  let staleTimer = null;
+  let pollTimer = null;
+  let enabled = true;
 
   function href() {
     try {
@@ -120,7 +120,7 @@
    * how long the track really is.
    */
   function playheadInside(state, unit) {
-    var position = state.position;
+    const position = state.position;
     return typeof position === "number" && isFinite(position) && position >= 0 && position < unit;
   }
 
@@ -134,7 +134,7 @@
    */
   function ownsFreshTiming(state, unit, mediaSource) {
     if (unit === null || unit === lastCredibleDuration) return false;
-    var position = state.position;
+    const position = state.position;
     if (typeof position === "number" && isFinite(position) && position >= 0 && position <= FRESH_POSITION_SECONDS) return true;
     return Boolean(mediaSource) && (!lastSample || !lastSample.source || mediaSource !== lastSample.source);
   }
@@ -154,7 +154,7 @@
     if (identity !== pendingTiming.track || identity !== lastTimed.track) return false;
     if (unit === null || lastTimed.unit === null || unit !== lastTimed.unit) return false;
     if (!mediaSource || !lastTimed.source || mediaSource !== lastTimed.source) return false;
-    var position = state.position;
+    const position = state.position;
     if (typeof position !== "number" || !isFinite(position) || position < 0 || position > unit) return false;
     return position < lastTimed.position - 1;
   }
@@ -164,11 +164,11 @@
     if (!lastSample || state.title !== lastSample.title || state.paused !== lastSample.paused) return false;
     if (pendingTiming) {
       if (trackIdentity(state) !== pendingTiming.track) return false;
-      var duration = durationUnit(state.duration);
+      const duration = durationUnit(state.duration);
       return duration === null || duration === pendingTiming.duration;
     }
-    var hadPosition = lastSample.position !== null && lastSample.position !== undefined;
-    var hasPosition = state.position !== null && state.position !== undefined;
+    const hadPosition = lastSample.position !== null && lastSample.position !== undefined;
+    const hasPosition = state.position !== null && state.position !== undefined;
     if (hadPosition !== hasPosition) return false;
     return sampleIdentity(state) === lastSample.identity;
   }
@@ -211,7 +211,7 @@
       gone();
       return;
     }
-    var source = sourceNow();
+    const source = sourceNow();
     if (!source) {
       gone();
       return;
@@ -227,12 +227,12 @@
      * closed at the incoming total until a different owned total arrives. Wall
      * time alone never releases a hold.
      */
-    var rawDuration = state.duration;
-    var identity = trackIdentity(state);
-    var mediaSource = sourceEvidence();
-    var rawUnit = durationUnit(rawDuration);
-    var credible = rawUnit !== null ? rawUnit : lastCredibleDuration;
-    var owned = ownsFreshTiming(state, rawUnit, mediaSource);
+    const rawDuration = state.duration;
+    const identity = trackIdentity(state);
+    const mediaSource = sourceEvidence();
+    const rawUnit = durationUnit(rawDuration);
+    const credible = rawUnit !== null ? rawUnit : lastCredibleDuration;
+    const owned = ownsFreshTiming(state, rawUnit, mediaSource);
     if (!lastSample && pendingTiming && pendingTiming.track === null) {
       pendingTiming.track = identity;
     }
@@ -255,7 +255,7 @@
      * The same-track guard below cannot see this: the new identity is already
      * the published sample, and only `lastTimed` still names the old track.
      */
-    var clockOnlyHandover =
+    const clockOnlyHandover =
       Boolean(lastTimed) &&
       identity !== lastTimed.track &&
       !mediaSource &&
@@ -276,7 +276,7 @@
      * hold is armed here: a `pendingTiming` at the collapsed total would also
      * reject the real total when it returns (`sampleUnit === pendingTiming.duration`).
      */
-    var collapsedShrink =
+    const collapsedShrink =
       Boolean(lastSample) &&
       identity === lastSample.track &&
       lastCredibleDuration !== null &&
@@ -288,7 +288,7 @@
       state.position = null;
     }
     if (pendingTiming) {
-      var sampleUnit = durationUnit(state.duration);
+      const sampleUnit = durationUnit(state.duration);
       /**
        * Releasing a hold needs ownership, not just a changed total. A new
        * identity may reuse the previous media element, so a coherent total
@@ -298,14 +298,14 @@
        * last published timed sample, never the withheld one. Under that same
        * source a changed total is outgoing timing and stays held.
        */
-      var sameTrackHold = Boolean(lastTimed) && identity === lastTimed.track;
-      var baselineSource = sameTrackHold ? lastTimed.source : lastSample && lastSample.source;
-      var position = state.position;
-      var nearZero =
+      const sameTrackHold = Boolean(lastTimed) && identity === lastTimed.track;
+      const baselineSource = sameTrackHold ? lastTimed.source : lastSample && lastSample.source;
+      const position = state.position;
+      const nearZero =
         typeof position === "number" && isFinite(position) && position >= 0 &&
         position <= FRESH_POSITION_SECONDS;
-      var newSource = Boolean(mediaSource) && (!baselineSource || mediaSource !== baselineSource);
-      var newIdentityOwns = Boolean(mediaSource) && !sameTrackHold && clockAgreement();
+      const newSource = Boolean(mediaSource) && (!baselineSource || mediaSource !== baselineSource);
+      const newIdentityOwns = Boolean(mediaSource) && !sameTrackHold && clockAgreement();
       if (
         sampleUnit === null ||
         sampleUnit === pendingTiming.duration ||
@@ -364,7 +364,7 @@
     staleTimer = setTimeout(function () {
       staleTimer = null;
       if (!enabled) return;
-      var state = readState();
+      const state = readState();
       if (!state || !state.title) {
         gone();
         return;
@@ -376,7 +376,7 @@
 
   /** A new URL is a new page: a non-watch URL clears the tab immediately. */
   function checkUrl() {
-    var current = href();
+    const current = href();
     if (current === lastHref) return;
     lastHref = current;
     if (settleTimer !== null) {
@@ -403,10 +403,10 @@
   }
 
   function onMediaEvent(event) {
-    var target = event && event.target;
-    var tag = String(target && target.tagName || "").toUpperCase();
+    const target = event && event.target;
+    const tag = String(target && target.tagName || "").toUpperCase();
     if (tag !== "VIDEO" && tag !== "AUDIO") return;
-    var state = readState();
+    const state = readState();
     if (enabled && state && (!state.title || state.title === lastTitle)) armStaleReRead();
     loopSeekEvent = event && (event.type === "seeking" || event.type === "seeked");
     report(state);
@@ -426,19 +426,19 @@
    * is the baseline and the same jump cannot send twice.
    */
   function onTimeUpdate(event) {
-    var target = event && event.target;
-    var tag = String(target && target.tagName || "").toUpperCase();
+    const target = event && event.target;
+    const tag = String(target && target.tagName || "").toUpperCase();
     if (tag !== "VIDEO" && tag !== "AUDIO") return;
-    var baseline = null;
+    let baseline = null;
     if (lastTimed && typeof lastTimed.position === "number" && isFinite(lastTimed.position)) {
       baseline = lastTimed.position;
     } else if (lastSample && typeof lastSample.position === "number" && isFinite(lastSample.position)) {
       baseline = lastSample.position;
     }
     if (baseline === null) return;
-    var state = readState();
+    const state = readState();
     if (!enabled || !state || !state.title) return;
-    var position = state.position;
+    const position = state.position;
     if (typeof position !== "number" || !isFinite(position)) return;
     if (position >= baseline - 1) return;
     report(state);
@@ -457,15 +457,15 @@
    * on silence. A seek still moves the position, so it still reports.
    */
   function drifted(state) {
-    var last = lastSample;
+    const last = lastSample;
     if (!last || last.paused || state.paused) return false;
-    var live = state.position;
+    const live = state.position;
     if (typeof live !== "number" || typeof last.position !== "number") return false;
     if (!isFinite(live) || !isFinite(last.position)) return false;
     if (live === last.position) return false;
-    var rate = state.playbackRate;
+    let rate = state.playbackRate;
     if (!isFinite(rate) || rate <= 0) rate = 1;
-    var expected = last.position + ((Date.now() - last.at) / 1000) * rate;
+    const expected = last.position + ((Date.now() - last.at) / 1000) * rate;
     return Math.abs(live - expected) > DRIFT_SECONDS;
   }
 
@@ -478,12 +478,12 @@
    * reporting them would spend the worker's send budget for nothing.
    */
   function reanchorDue(state) {
-    var last = lastSample;
+    const last = lastSample;
     if (!last || last.paused || state.paused) return false;
     if (typeof state.position !== "number" || typeof last.position !== "number") return false;
     if (!isFinite(state.position) || !isFinite(last.position)) return false;
     if (state.position === last.position) return false;
-    var rate = state.playbackRate;
+    const rate = state.playbackRate;
     if (typeof rate !== "number" || !isFinite(rate)) return false;
     return Math.abs(rate - 1) > RATE_EPSILON;
   }
@@ -505,7 +505,7 @@
    * fills in without waiting for a tick or a media event.
    */
   function setEnabled(next) {
-    var value = next !== false;
+    const value = next !== false;
     if (value === enabled) return;
     enabled = value;
     if (!enabled) {
@@ -536,7 +536,7 @@
   function tick() {
     if (!enabled) return;
     checkUrl();
-    var state = readState();
+    const state = readState();
     if (!state || !state.title) {
       gone();
       return;
@@ -548,7 +548,7 @@
     if (drifted(state) || reanchorDue(state)) report(state);
   }
 
-  for (var i = 0; i < MEDIA_EVENTS.length; i += 1) {
+  for (let i = 0; i < MEDIA_EVENTS.length; i += 1) {
     document.addEventListener(MEDIA_EVENTS[i], onMediaEvent, true);
   }
 

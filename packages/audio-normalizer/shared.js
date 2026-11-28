@@ -100,7 +100,7 @@
     };
   }
 
-  var SITE_KEY_PREFIX = 'site:';
+  const SITE_KEY_PREFIX = 'site:';
 
   function siteStorageKey(siteKey) {
     const normalized = getSiteKey(siteKey);
