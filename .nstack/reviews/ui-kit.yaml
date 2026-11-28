@@ -1,0 +1,2 @@
+patch_id: 9a5c92e66de3f52452e718b8b3f4d656e610d68f
+verdict: SHIP - cold review ses_de4a10cb9ffeJKY3WFNuGDXo5W: all links in-package, vendored copies byte-identical, ui.test.mjs consistent; stale Tokens table removed and usage paths vendored per its findings

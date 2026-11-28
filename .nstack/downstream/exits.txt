@@ -1,0 +1,6 @@
+all-package-tests exit=0
+wiring-verify exit=0
+docs-lint exit=0
+installer-tests exit=0
+suite-host-selftest exit=0
+suite-standalone exit=0
