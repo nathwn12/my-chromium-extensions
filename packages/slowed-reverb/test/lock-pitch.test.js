@@ -83,7 +83,7 @@ test('settings: a missing flag migrates on a patch write without reordering or r
   };
   const siteKey = 'music.youtube.com';
   all[siteKey] = shared.normalizeSettings(({
-	...all[siteKey] || {},
+	...all[siteKey],
 	volume: 30
 }));
   assert.equal(all[siteKey].lockPitch, false, 'the absent flag is added as false');

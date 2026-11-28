@@ -1,0 +1,32 @@
+[
+  {
+    "name": "all-package-tests",
+    "command": "bun run test",
+    "status": "authorized"
+  },
+  {
+    "name": "wiring-verify",
+    "command": "node scripts/verify-integration.mjs",
+    "status": "authorized"
+  },
+  {
+    "name": "docs-lint",
+    "command": "bun run docs:lint",
+    "status": "authorized"
+  },
+  {
+    "name": "installer-tests",
+    "command": "node --test scripts/install-extension.test.mjs",
+    "status": "authorized"
+  },
+  {
+    "name": "suite-host-selftest",
+    "command": "node packages/presence-suite/native/host.mjs --selftest",
+    "status": "authorized"
+  },
+  {
+    "name": "suite-standalone",
+    "command": "$bad=@(); $bad+=@(Select-String -Path 'packages/presence-suite/*.js','packages/presence-suite/native/*.mjs','packages/presence-suite/sources/*/*.js' -Pattern '(\\.\\./)+(youtube-music-presence|crunchy-presence)|packages/(youtube-music-presence|crunchy-presence)' -ErrorAction SilentlyContinue); $bad+=@(Select-String -Path 'packages/youtube-music-presence/*.js','packages/crunchy-presence/*.js' -Pattern '(\\.\\./)+presence-suite|packages/presence-suite' -ErrorAction SilentlyContinue); $names=@((Get-Content packages/audio-normalizer/manifest.json -Raw | ConvertFrom-Json).name,(Get-Content packages/slowed-reverb/manifest.json -Raw | ConvertFrom-Json).name,(Get-Content packages/crunchy-presence/manifest.json -Raw | ConvertFrom-Json).name,(Get-Content packages/youtube-music-presence/manifest.json -Raw | ConvertFrom-Json).name,(Get-Content packages/presence-suite/manifest.json -Raw | ConvertFrom-Json).name); if(($names|Select-Object -Unique).Count -ne 5){$bad+='manifest names not distinct'}; if($bad.Count -gt 0){$bad; exit 1}; Write-Output 'suite standalone: no cross-package imports; 5 distinct manifests'; exit 0",
+    "status": "authorized"
+  }
+]
