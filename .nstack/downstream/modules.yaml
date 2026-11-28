@@ -1,0 +1,30 @@
+# Downstream module map for the icon + docs change.
+modules:
+  - name: ui-kit
+    path: packages/ui-kit
+    reason: tokens.css and README palette section changed; every extension consumes it
+    required: true
+  - name: audio-normalizer
+    path: packages/audio-normalizer
+    reason: icons and popup html/css changed; vendored ui-kit copy added
+    required: true
+  - name: slowed-reverb
+    path: packages/slowed-reverb
+    reason: icons and popup html/css changed; vendored ui-kit copy added
+    required: true
+  - name: crunchy-presence
+    path: packages/crunchy-presence
+    reason: icons and popup/options html/css changed; vendored ui-kit copy added
+    required: true
+  - name: youtube-music-presence
+    path: packages/youtube-music-presence
+    reason: icons and popup/options html/css changed; ui.test.mjs updated; vendored ui-kit added
+    required: true
+  - name: presence-suite
+    path: packages/presence-suite
+    reason: icons changed; standalone completeness target with own host and vendored ui-kit
+    required: true
+  - name: root-docs
+    path: README.md
+    reason: extension showcase embeds package icons
+    required: true
