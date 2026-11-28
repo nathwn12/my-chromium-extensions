@@ -1,4 +1,4 @@
-async page => {
+module.exports = async page => {
   const context = page.context();
   const fixtureHtml = `<!doctype html>
   <html>

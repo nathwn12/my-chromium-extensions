@@ -13,10 +13,8 @@ const INTENSITY = 0.5;
 const STEP_DELTA_FACTOR = 2; // step deltas must stay within 2x the steady-state max delta
 
 globalThis.sampleRate = SR;
-globalThis.AudioWorkletProcessor = class {
-  constructor() {
-    this.port = { onmessage: null, postMessage() {} };
-  }
+globalThis.AudioWorkletProcessor = function AudioWorkletProcessor() {
+  this.port = { onmessage: null, postMessage() {} };
 };
 
 let registeredName = null;

@@ -10,10 +10,8 @@ const PRE_DELAY = 0.5;
 const N = 40000;
 
 globalThis.sampleRate = SR;
-globalThis.AudioWorkletProcessor = class {
-  constructor() {
-    this.port = { onmessage: null, postMessage() {} };
-  }
+globalThis.AudioWorkletProcessor = function AudioWorkletProcessor() {
+  this.port = { onmessage: null, postMessage() {} };
 };
 let Processor = null;
 globalThis.registerProcessor = (name, cls) => {

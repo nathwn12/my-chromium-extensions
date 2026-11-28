@@ -19,10 +19,17 @@ Thumbs.db
 *.log
 *.json
 !package.json
+!/manifest.json
+!/tsconfig.json
 
-# Tracked acceptance harness; fixtures stay ignored
+# Tracked QA scripts (harnesses and proofs); generated fixtures/reports stay ignored
 !qa/
 qa/*
 !qa/loudness-verify.cjs
 !qa/feed-transition-qa.cjs
 !qa/program-boundary-qa.cjs
+!qa/hook-guard-silent.cjs
+!qa/reference-meter.cjs
+!qa/generate-icons.py
+!qa/worklet-silent-analysis.cjs
+!qa/proof-*.cjs

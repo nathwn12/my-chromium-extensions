@@ -946,7 +946,7 @@ function compareLufs(measured, expected) {
 
 function parseWorkletConstants(source) {
   const num = (name) => {
-    const m = new RegExp(`var ${name} = (-?\\d+(?:[.]\\d+)?);`).exec(source);
+    const m = new RegExp(`(?:const|var) ${name} = (-?\\d+(?:[.]\\d+)?);`).exec(source);
     if (!m) throw new Error(`HARNESS BROKEN: could not parse ${name} from worklet source`);
     return Number(m[1]);
   };
@@ -2406,19 +2406,19 @@ function main() {
     agcBallisticsRows.push({ clause: 'slew-and-step', maxPerQuantumDeltaDb: stepMaxDelta, recoverySeconds, recoveryToleranceDb: AGC_STEP_RECOVERY_TOL_DB, threshold: '<= ' + AGC_SLEW_MAX_DB_PER_QUANTUM + ' dB per quantum; recovery <= ' + AGC_STEP_RECOVERY_MAX_SECONDS + ' s', verdict: (slewOk && recoveryOk) ? 'PASS' : 'FAIL', note: '6 dB drop at 8 s, 6 dB rise at 16 s; gain read from the worklet meter surface' });
 
     const smoothNeedle = [
-      '      var agcNextDb = agcTargetDb + (this.currentAgcDb - agcTargetDb) * (agcTargetDb > this.currentAgcDb ? agcAttackCoeff : agcReleaseCoeff);',
-      '      var agcMoveDb = agcNextDb - this.currentAgcDb;',
+      '      const agcNextDb = agcTargetDb + (this.currentAgcDb - agcTargetDb) * (agcTargetDb > this.currentAgcDb ? agcAttackCoeff : agcReleaseCoeff);',
+      '      let agcMoveDb = agcNextDb - this.currentAgcDb;',
       '      if (agcMoveDb > agcSlewPerSampleDb) agcMoveDb = agcSlewPerSampleDb;',
       '      else if (agcMoveDb < -agcSlewPerSampleDb) agcMoveDb = -agcSlewPerSampleDb;',
       '      this.currentAgcDb += agcMoveDb;',
       '      if (this.currentAgcDb > agcCapMax) this.currentAgcDb = agcCapMax;',
       '      if (this.currentAgcDb < agcCapMin) this.currentAgcDb = agcCapMin;',
-      '      var agcLinSamp = dbToGain(this.currentAgcDb);'
+      '      const agcLinSamp = dbToGain(this.currentAgcDb);'
     ].join('\n');
     let snapMaxDelta = NaN, snapNote = '', snapVerdict = 'FAIL';
     try {
       if (!workletSource.includes(smoothNeedle)) throw new Error('AGC smoothing block not found in worklet source');
-      const snapProc = loadProcessor(workletSource.replace(smoothNeedle, '      this.currentAgcDb = agcTargetDb;\n      var agcLinSamp = dbToGain(this.currentAgcDb);'), SR);
+      const snapProc = loadProcessor(workletSource.replace(smoothNeedle, '      this.currentAgcDb = agcTargetDb;\n      const agcLinSamp = dbToGain(this.currentAgcDb);'), SR);
       const snapTrace = driveAgc(snapProc, stepSig);
       snapMaxDelta = finite(snapTrace) ? maxDeltaDb(snapTrace, 1, snapTrace.length) : NaN;
       snapVerdict = Number.isFinite(snapMaxDelta) && snapMaxDelta > AGC_SLEW_MAX_DB_PER_QUANTUM ? 'PASS' : 'FAIL';
@@ -2524,12 +2524,12 @@ function main() {
     {
       try {
         const liveSource = fs.readFileSync(WORKLET_PATH, 'utf8');
-        const GUARDneedle = 'var FAST_ONSET_SECONDS = 0.05;';
+        const GUARDneedle = 'const FAST_ONSET_SECONDS = 0.05;';
         if (!liveSource.includes(GUARDneedle)) {
           throw new Error(`guard-disabled variant failed: ${GUARDneedle} not found in ${WORKLET_PATH}`);
         }
-        const disabledSource = liveSource.replace(GUARDneedle, 'var FAST_ONSET_SECONDS = 2;');
-        if (!disabledSource.includes('var FAST_ONSET_SECONDS = 2;')) {
+        const disabledSource = liveSource.replace(GUARDneedle, 'const FAST_ONSET_SECONDS = 2;');
+        if (!disabledSource.includes('const FAST_ONSET_SECONDS = 2;')) {
           throw new Error('guard-disabled variant failed: replacement did not apply');
         }
         const tmpPath = path.join(os.tmpdir(), 'tan-onset-neg-worklet.js');
