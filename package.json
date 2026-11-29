@@ -9,6 +9,7 @@
     "node": "26"
   },
   "scripts": {
+    "check": "bun run test && bun run test:versions && bun run test:installer && bun run lint && bun run typecheck && bun run docs:lint",
     "test": "bun run --filter audio-normalizer --filter crunchy-presence --filter presence-suite --filter slowed-reverb --filter youtube-music-presence test",
     "test:versions": "node scripts/check-versions.mjs",
     "test:installer": "node --test scripts/install-extension.test.mjs",
