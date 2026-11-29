@@ -7,7 +7,7 @@ import {
   isPongOverdue,
   pickBestYoutubeTab,
 } from "../background.js";
-import { CLOCK_DETAILED, HOST_NAME, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY } from "../config.js";
+import { CLOCK_DETAILED, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY } from "../config.js";
 
 function fakeChrome() {
   const listeners = { message: [], alarm: [], removed: [], changed: [] };
@@ -176,31 +176,39 @@ function sendMusic(worker, state, url = WATCH) {
   );
 }
 
-test("minimal clock anchors to the first play, survives a loop and a pause, and resets on a new identity", async () => {
+test("minimal clock keeps one anchor across a loop, pause and song change while playback continues", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
   const activity = () => worker.status().activities[SOURCE_YOUTUBE_MUSIC];
+  const anchorMs = () => chrome.state.session[LISTEN_SESSION_KEY]?.anchorMs;
 
   sendMusic(worker, musicState());
   assert.deepEqual(activity().timestamps, { start: SEC });
   assert.equal("end" in activity().timestamps, false);
   assert.deepEqual(activity().buttons.map((button) => button.label), ["Listen on YouTube Music", "View album"]);
+  assert.equal(anchorMs(), BASE);
 
-  clock += 3_600_000; // one hour, one loop of the same identity
+  clock += 2_000; // a loop of the same identity, still inside the grace
   sendMusic(worker, musicState({ position: 0, at: clock }));
   assert.deepEqual(activity().timestamps, { start: SEC }, "the timer climbs past the loop instead of jumping");
+  assert.equal(anchorMs(), BASE, "the stored anchor is byte-identical");
 
   sendMusic(worker, musicState({ paused: true, position: 20, at: clock }));
-  assert.equal(activity(), null, "a paused tab publishes nothing");
+  assert.equal(activity().details, "Song", "the paused look keeps the last known track");
+  assert.equal("timestamps" in activity(), false, "no invented end or elapsed timer while paused");
+
+  clock += 2_000;
   sendMusic(worker, musicState({ position: 20, at: clock }));
   assert.deepEqual(activity().timestamps, { start: SEC }, "resume keeps the anchor");
+  assert.equal(anchorMs(), BASE);
 
   sendMusic(worker, musicState({
     mediaId: "bbbbbbbbbbb", trackUrl: OTHER, pageUrl: OTHER, position: 0, at: clock,
   }), OTHER);
-  assert.deepEqual(activity().timestamps, { start: Math.floor(clock / 1000) }, "a new song starts fresh");
+  assert.deepEqual(activity().timestamps, { start: SEC }, "a new song keeps the same listening session");
+  assert.equal(anchorMs(), BASE, "an identity change does not touch the stored anchor");
 });
 
 test("stored settings win, corrupt falls back to minimal, and a storage change switches live", async () => {
@@ -238,7 +246,13 @@ test("a playing tab with no track identity gets no minimal anchor; a paused tab 
     sendMusic(worker, musicState({
       mediaId: undefined, trackUrl: undefined, pageUrl: undefined, paused: true,
     }));
-    assert.equal(activity(), null, "paused publishes nothing in either mode");
+    const pausedCard = activity();
+    if (stored) {
+      assert.equal(pausedCard, null, "detailed mode keeps its paused-is-ineligible rule");
+    } else {
+      assert.ok(pausedCard, "minimal mode keeps the paused look");
+      assert.equal("timestamps" in pausedCard, false, "no timer in either mode while paused");
+    }
     sendMusic(worker, musicState({
       mediaId: undefined, trackUrl: undefined, pageUrl: undefined,
     }));

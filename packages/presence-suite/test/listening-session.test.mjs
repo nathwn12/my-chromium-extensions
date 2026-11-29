@@ -1,0 +1,287 @@
+// The minimal clock is one listening session, held in storage.session across
+// MV3 suspension. Every assertion reads the outgoing native-port payload or
+// the stored anchor; no browser, no network, no timers.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { createWorker, IDLE_CLEAR_MS, LISTEN_GRACE_MS } from "../background.js";
+import {
+  CLOCK_DETAILED,
+  LISTEN_SESSION_KEY,
+  SETTINGS_KEY,
+  SOURCE_YOUTUBE_MUSIC,
+} from "../config.js";
+
+const BASE = 1_700_000_000_000;
+const SEC = Math.floor(BASE / 1000);
+const WATCH = "https://music.youtube.com/watch?v=abc12345678";
+const OTHER = "https://music.youtube.com/watch?v=bbbbbbbbbbb";
+
+function fakeChrome(t = BASE) {
+  const clock = { t };
+  const state = { local: {}, session: {} };
+  const port = {
+    posts: [],
+    onMessage: { addListener() {}, removeListener() {} },
+    onDisconnect: { addListener() {}, removeListener() {} },
+    postMessage(message) { this.posts.push(message); },
+    disconnect() {},
+  };
+  const area = (name) => ({
+    async get(keys) {
+      if (keys == null) return { ...state[name] };
+      const list = Array.isArray(keys) ? keys : [keys];
+      const out = {};
+      for (const key of list) if (key in state[name]) out[key] = state[name][key];
+      return out;
+    },
+    async set(values) { Object.assign(state[name], values); },
+  });
+  const api = {
+    runtime: {
+      id: "extension-under-test",
+      lastError: undefined,
+      connectNative: () => port,
+      onMessage: { addListener() {} },
+    },
+    storage: {
+      local: area("local"),
+      session: area("session"),
+      onChanged: { addListener() {} },
+    },
+    alarms: { create() {}, get() { return null; }, onAlarm: { addListener() {} } },
+    tabs: { onRemoved: { addListener() {} } },
+  };
+  return { api, state, port, clock };
+}
+
+function musicState(extra = {}) {
+  return {
+    title: "Song", channel: "Artist", mediaId: "abc12345678",
+    trackUrl: WATCH, pageUrl: WATCH, albumUrl: "https://music.youtube.com/browse/MPREabc",
+    paused: false, duration: 100, position: 10, at: BASE,
+    ...extra,
+  };
+}
+
+function sendMusic(worker, state, url = WATCH) {
+  worker.handleState(
+    { t: "presence-state", source: SOURCE_YOUTUBE_MUSIC, state },
+    { id: "extension-under-test", frameId: 0, url, tab: { id: 7, url } }
+  );
+}
+
+async function workerAt(fx) {
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  await worker.start();
+  return worker;
+}
+
+const stored = (fx) => fx.state.session[LISTEN_SESSION_KEY];
+const activityOf = (fx) => fx.port.posts.filter((m) => m.t === "activity").at(-1)?.activity ?? null;
+const clearsOf = (fx) => fx.port.posts.filter((m) => m.t === "activity" && m.activity === null);
+
+test("song change two seconds later keeps the identical stored anchor", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  assert.equal(stored(fx).anchorMs, BASE);
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC });
+  assert.equal(Number.isInteger(activityOf(fx).timestamps.start), true, "integer seconds on the wire");
+
+  fx.clock.t = BASE + 2_000;
+  sendMusic(worker, musicState({
+    title: "Next Song", channel: "Next Artist", mediaId: "bbbbbbbbbbb",
+    trackUrl: OTHER, pageUrl: OTHER, position: 0, at: fx.clock.t,
+  }), OTHER);
+  assert.equal(stored(fx).anchorMs, BASE, "identity change does not re-anchor; exact equality");
+  assert.equal(activityOf(fx).timestamps.start, SEC, "the same whole-second stamp goes out");
+  assert.equal("end" in activityOf(fx).timestamps, false);
+});
+
+test("next, loop and repeat within the grace keep the exact anchor", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  for (const [offset, extra, url] of [
+    [1_000, { position: 0 }, WATCH],
+    [2_000, { position: 99 }, WATCH],
+    [3_000, { mediaId: "bbbbbbbbbbb", trackUrl: OTHER, pageUrl: OTHER, position: 0 }, OTHER],
+  ]) {
+    fx.clock.t = BASE + offset;
+    sendMusic(worker, musicState({ ...extra, at: fx.clock.t }), url);
+    assert.equal(stored(fx).anchorMs, BASE, "anchor after " + offset + " ms");
+    assert.equal(activityOf(fx).timestamps.start, SEC, "stamp after " + offset + " ms");
+  }
+});
+
+test("a 3 s gap keeps the anchor; an 11 s gap expires it to the new now", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+
+  fx.clock.t = BASE + 3_000;
+  sendMusic(worker, musicState({ position: 13, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, BASE, "a 3 s gap is inside the grace");
+
+  const gap = fakeChrome();
+  const gapWorker = await workerAt(gap);
+  sendMusic(gapWorker, musicState());
+  gap.clock.t = BASE + 11_000;
+  sendMusic(gapWorker, musicState({ position: 21, at: gap.clock.t }));
+  assert.equal(stored(gap).anchorMs, BASE + 11_000, "an 11 s gap re-anchors to the new now");
+  assert.equal(activityOf(gap).timestamps.start, Math.floor((BASE + 11_000) / 1000));
+  assert.equal(LISTEN_GRACE_MS, 10_000);
+});
+
+test("a paused sample drops timestamps at once and clears the anchor after the grace", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+
+  fx.clock.t = BASE + 1_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  const paused = activityOf(fx);
+  assert.equal(paused.details, "Song", "the last known track stays on the card");
+  assert.equal("timestamps" in paused, false, "no timestamps immediately on pause");
+  assert.equal(stored(fx).anchorMs, BASE, "the anchor survives inside the grace");
+  assert.equal(stored(fx).pausedAtMs, BASE + 1_000);
+
+  fx.clock.t = BASE + 11_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, null, "the grace clears the anchor");
+  assert.equal("timestamps" in activityOf(fx), false);
+
+  fx.clock.t = BASE + 12_000;
+  sendMusic(worker, musicState({ position: 20, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, BASE + 12_000, "the next play starts a fresh anchor");
+});
+
+test("a fresh worker resumes the anchor inside the grace and re-anchors past it", async () => {
+  const resume = fakeChrome();
+  sendMusic(await workerAt(resume), musicState());
+  resume.clock.t = BASE + 3_000;
+  const resumed = await workerAt(resume); // same storage, no in-memory anchor
+  sendMusic(resumed, musicState({ position: 13, at: resume.clock.t }));
+  assert.equal(stored(resume).anchorMs, BASE, "suspension inside the grace resumes the stored anchor");
+
+  const expired = fakeChrome();
+  sendMusic(await workerAt(expired), musicState());
+  expired.clock.t = BASE + 11_000;
+  const late = await workerAt(expired);
+  sendMusic(late, musicState({ position: 21, at: expired.clock.t }));
+  assert.equal(stored(expired).anchorMs, BASE + 11_000, "suspension past the grace re-anchors");
+});
+
+test("corrupt or missing stored sessions fall back to now without throwing", async () => {
+  for (const junk of ["junk", null, { anchorMs: "x", lastSeenMs: {}, pausedAtMs: [] }]) {
+    const fx = fakeChrome();
+    fx.state.session[LISTEN_SESSION_KEY] = junk;
+    const worker = await workerAt(fx);
+    sendMusic(worker, musicState());
+    assert.equal(stored(fx).anchorMs, BASE, "fell back to now for " + JSON.stringify(junk));
+  }
+  const partial = fakeChrome();
+  partial.state.session[LISTEN_SESSION_KEY] = { anchorMs: BASE - 5_000 };
+  const worker = await workerAt(partial);
+  sendMusic(worker, musicState());
+  assert.equal(stored(partial).anchorMs, BASE - 5_000, "a missing field does not discard the anchor");
+});
+
+test("paused past the grace but under five minutes keeps the card with no timestamps", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  fx.clock.t = BASE + 11_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, null);
+  assert.equal(stored(fx).pausedAtMs, BASE, "a late stop is backdated to the stored last-seen stamp");
+  assert.equal(activityOf(fx).details, "Song");
+  assert.equal("timestamps" in activityOf(fx), false);
+
+  fx.clock.t = BASE + 60_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  assert.equal(activityOf(fx).details, "Song", "the paused look remains inside the idle window");
+  assert.equal("timestamps" in activityOf(fx), false);
+  assert.equal(clearsOf(fx).length, 0, "no clear inside the idle window");
+  assert.equal(IDLE_CLEAR_MS, 300_000);
+});
+
+test("paused past five minutes posts a clear and the next play re-anchors", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  fx.clock.t = BASE + IDLE_CLEAR_MS + 1_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  assert.ok(clearsOf(fx).length >= 1, "the clear call reached the native port");
+  assert.equal(activityOf(fx), null, "no paused card after the idle window");
+  assert.equal(stored(fx).anchorMs, null);
+
+  fx.clock.t += 1_000;
+  sendMusic(worker, musicState({ position: 21, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, fx.clock.t, "the next play starts a fresh anchor");
+  assert.equal(activityOf(fx).timestamps.start, Math.floor(fx.clock.t / 1000));
+});
+
+test("paused keepalives do not restart the five-minute idle window", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  for (const offset of [1_000, 11_000, 120_000, 240_000, 299_000]) {
+    fx.clock.t = BASE + offset;
+    sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  }
+  assert.equal(stored(fx).pausedAtMs, BASE + 1_000, "the first pause still owns the window");
+  assert.equal(clearsOf(fx).length, 0);
+  fx.clock.t = BASE + 301_000;
+  sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  assert.ok(clearsOf(fx).length >= 1, "the clear still fires despite keepalives");
+});
+
+test("a worker waking after both windows posts a clear, not an intermediate paused card", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  const beforeWake = fx.port.posts.length;
+  fx.clock.t = BASE + IDLE_CLEAR_MS + 1_000;
+  const woken = await workerAt(fx);
+  sendMusic(woken, musicState({ paused: true, position: 20, at: fx.clock.t }));
+  const afterWake = fx.port.posts.slice(beforeWake).filter((m) => m.t === "activity");
+  assert.ok(afterWake.some((m) => m.activity === null), "the wake posts a clear");
+  assert.equal(afterWake.filter((m) => m.activity !== null).length, 0, "no paused publish on wake");
+  assert.equal(stored(fx).anchorMs, null);
+});
+
+test("detailed mode posts a byte-identical pair regardless of the listening session", async () => {
+  const fx = fakeChrome();
+  fx.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+  fx.state.session[LISTEN_SESSION_KEY] = {
+    anchorMs: BASE - 100_000, lastSeenMs: BASE - 100_000, pausedAtMs: null,
+  };
+  const worker = await workerAt(fx);
+  const detailed = {
+    name: "YouTube Music",
+    type: 2,
+    details: "A Song",
+    state: "An Artist",
+    status_display_type: 1,
+    assets: {
+      large_image: "https://lh3.googleusercontent.com/cover",
+      large_text: "An Album",
+    },
+    buttons: [
+      { label: "Listen on YouTube Music", url: WATCH },
+      { label: "View album", url: "https://music.youtube.com/browse/MPREabc" },
+    ],
+    timestamps: { start: SEC - 10, end: SEC + 197 },
+  };
+  const fixture = musicState({
+    title: "A Song", channel: "An Artist", album: "An Album",
+    artworkUrl: "https://lh3.googleusercontent.com/cover",
+    mediaId: "rate-track", duration: 207, position: 10, at: BASE,
+  });
+  sendMusic(worker, fixture);
+  assert.deepEqual(activityOf(fx), detailed, "the fixed detailed payload is exact");
+  sendMusic(worker, fixture);
+  assert.deepEqual(activityOf(fx), detailed, "a rebuild is byte-identical");
+});

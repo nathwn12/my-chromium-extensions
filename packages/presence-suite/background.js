@@ -22,6 +22,7 @@ import {
   DEFAULT_TRANSPORT,
   ENABLED_KEY,
   HOST_NAME,
+  LISTEN_SESSION_KEY,
   SETTINGS_KEY,
   SOURCES,
   SOURCE_CRUNCHY,
@@ -65,6 +66,10 @@ export const UPDATE_WINDOW_MS = 20000;
 export const MIN_GAP_MS = 1500;
 /** Playback rates off 1x are re-anchored on this cadence. */
 export const RATE_INTERVAL_MS = 2500;
+/** Minimal mode keeps one listening clock across songs; this is the stop grace. */
+export const LISTEN_GRACE_MS = 10_000;
+/** Past this idle window the last card is cleared, not left as a paused look. */
+export const IDLE_CLEAR_MS = 300_000;
 /**
  * A playhead this close to the start proves a fresh play. Mirrors the
  * content script's FRESH_POSITION_SECONDS hold-gate evidence.
@@ -232,6 +237,22 @@ export function sampleAt(entry, fallback = 0) {
   return fallback;
 }
 
+/**
+ * Read a stored listening session field by field. A junk record is dropped as
+ * a whole; a missing or junk individual field is tolerated, so a partial
+ * record still keeps whatever anchor or idle stamp it has.
+ */
+export function readListenSession(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const clean = (value) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  const anchorMs = clean(raw.anchorMs);
+  const lastSeenMs = clean(raw.lastSeenMs);
+  const pausedAtMs = clean(raw.pausedAtMs);
+  if (anchorMs === null && lastSeenMs === null && pausedAtMs === null) return null;
+  return { anchorMs, lastSeenMs, pausedAtMs };
+}
+
 /** Build the worker around a chrome-like API object. */
 export function createWorker({
   chrome: api,
@@ -242,8 +263,12 @@ export function createWorker({
   const tabs = new Map(SOURCES.map((source) => [source, new Map()]));
   const enabled = enabledMap(null);
   let settings = resolveSettings(null);
-  /** Minimal-clock anchors: one remembered first-play instant per identity. */
-  const minimalStarts = new Map();
+  /**
+   * storage.session[LISTEN_SESSION_KEY] is the authority for the minimal
+   * clock. This is its hydrated mirror for synchronous recompute: start reads
+   * it, every change writes through, and no timer is needed to expire it.
+   */
+  let listenSession = null;
   const desired = {};
   const lastSent = {};
   for (const source of SOURCES) {
@@ -279,6 +304,7 @@ export function createWorker({
   const lastTimed = new Map();
   let restored = false;
   let tabsReadable = true;
+  let lastIdleStage = null;
 
   function status() {
     const activities = {};
@@ -595,25 +621,79 @@ export function createWorker({
     return id ? source + "|" + id : null;
   }
 
+  function persistListenSession() {
+    if (!api.storage?.session) return;
+    try {
+      const write = api.storage.session.set({ [LISTEN_SESSION_KEY]: listenSession });
+      if (write && typeof write.catch === "function") write.catch(() => {});
+    } catch (_) {}
+  }
+
+  async function loadListenSession() {
+    try {
+      const stored = await api.storage.session.get(LISTEN_SESSION_KEY);
+      listenSession = readListenSession(stored ? stored[LISTEN_SESSION_KEY] : null);
+    } catch (_) {
+      listenSession = null;
+    }
+  }
+
   /**
-   * Minimal clock anchors to the first sample for this track identity, never
-   * to the position inside the current pass: a loop of the same song keeps
-   * climbing, a pause/resume keeps the anchor, and a different identity gets
-   * a fresh one. It uses the same identity as remembered totals. With no
-   * identity or no valid instant, no stamp is sent rather than a guess. The
-   * map is worker-local; a suspension ends this run's anchor series.
+   * One evaluation of the listening clock. `playing` is a live, valid playing
+   * sample or null. Every stage is derived from stored stamps against `at`:
+   * a worker waking inside the grace resumes the same anchor, and a worker
+   * waking past either window lands directly in that window. No timer runs
+   * while the worker is suspended.
+   */
+  function evaluateListenSession(playing, at) {
+    if (playing) {
+      const stored = listenSession;
+      const paused = stored && stored.pausedAtMs !== null;
+      const expired = Boolean(stored) && (
+        (paused && at - stored.pausedAtMs >= LISTEN_GRACE_MS) ||
+        (!paused && stored.lastSeenMs !== null && at - stored.lastSeenMs >= LISTEN_GRACE_MS)
+      );
+      listenSession = {
+        anchorMs: stored && !expired && stored.anchorMs !== null ? stored.anchorMs : at,
+        lastSeenMs: at,
+        pausedAtMs: null,
+      };
+      persistListenSession();
+      return "playing";
+    }
+    const stored = listenSession;
+    if (!stored) return "none";
+    const idleSince = stored.pausedAtMs !== null ? stored.pausedAtMs : stored.lastSeenMs;
+    if (idleSince === null) {
+      listenSession = { ...stored, pausedAtMs: at };
+      persistListenSession();
+      return "paused";
+    }
+    // Keep the first stop stamp: a paused keepalive must not restart the
+    // five-minute window. A late wake has no pause sample, so backdate to the
+    // stored last-seen stamp and measure from the real stop instead.
+    const stopAt = stored.pausedAtMs !== null ? stored.pausedAtMs : idleSince;
+    if (at - idleSince >= IDLE_CLEAR_MS || at - idleSince >= LISTEN_GRACE_MS) {
+      listenSession = { ...stored, anchorMs: null, pausedAtMs: stopAt };
+      persistListenSession();
+      return at - idleSince >= IDLE_CLEAR_MS ? "clear" : "paused";
+    }
+    if (stored.pausedAtMs === null) {
+      listenSession = { ...stored, pausedAtMs: at };
+      persistListenSession();
+    }
+    return "paused";
+  }
+
+  /**
+   * Minimal mode's stamp is the session's anchor in whole seconds, never a
+   * position rebuilt from the current pass. An identity change does not touch
+   * it; a sample with no stable identity still gets no invented anchor.
    */
   function minimalStartSeconds(source, state, anchorMs) {
-    const key = totalsKey(source, state);
-    if (!key) return undefined;
-    let seconds = minimalStarts.get(key);
-    if (!Number.isInteger(seconds) || seconds <= 0) {
-      const at = Number(anchorMs);
-      seconds = Number.isFinite(at) && at > 0 ? Math.floor(at / 1000) : 0;
-      if (seconds <= 0) return undefined;
-      minimalStarts.set(key, seconds);
-    }
-    return seconds;
+    if (!totalsKey(source, state)) return undefined;
+    const at = Number(anchorMs);
+    return Number.isFinite(at) && at > 0 ? Math.floor(at / 1000) : undefined;
   }
 
   /** One trailing argument for both pure builders; they read no storage. */
@@ -824,12 +904,12 @@ export function createWorker({
     return out;
   }
 
-  function youtubeActivity(entry, at) {
+  function youtubeActivity(entry, at, listenAnchorMs) {
     const { state, trusted } = withGuardedTotals(SOURCE_YOUTUBE_MUSIC, entry.state);
     const bias = rateBiasMs(state);
     const sampled = sampleAt(entry, entry.at);
     const anchor = sampled + bias;
-    const options = displayOptions(SOURCE_YOUTUBE_MUSIC, state, Math.min(sampled, at));
+    const options = displayOptions(SOURCE_YOUTUBE_MUSIC, state, listenAnchorMs);
     const activity = buildYoutube(bias ? { ...state, at: anchor } : state, anchor, options);
     if (activity?.timestamps) {
       markTimed(SOURCE_YOUTUBE_MUSIC, state);
@@ -838,9 +918,9 @@ export function createWorker({
     return activity;
   }
 
-  function crunchyActivity(state, at) {
+  function crunchyActivity(state, at, listenAnchorMs) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
-    const options = displayOptions(SOURCE_CRUNCHY, effective, at);
+    const options = displayOptions(SOURCE_CRUNCHY, effective, listenAnchorMs);
     const activity = buildCrunchy(effective, at, { synopsis: false, ...options });
     if (activity?.timestamps) {
       markTimed(SOURCE_CRUNCHY, effective);
@@ -849,32 +929,61 @@ export function createWorker({
     return activity;
   }
 
+  /**
+   * A sample can drive the listening clock only when it is playing, with a
+   * measured position and a positive duration. The builders enforce the same
+   * gate before any stamp goes on the wire.
+   */
+  function validPlayingSample(state) {
+    if (!state || state.paused !== false) return false;
+    const duration = Number(state.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    const raw = state.position;
+    const position = raw === null || raw === undefined || raw === "" ? Number.NaN : Number(raw);
+    return Number.isFinite(position);
+  }
+
   function recompute() {
     const at = now();
     pruneStale(tabs.get(SOURCE_YOUTUBE_MUSIC), at);
     pruneStale(tabs.get(SOURCE_CRUNCHY), at);
     persistTabs();
 
+    // Detailed mode keeps its original shape: a paused tab publishes nothing.
+    // Minimal mode keeps the last known track as a paused look (no timestamps)
+    // until the idle window clears the activity entirely.
+    const keepPaused = settings.clock === CLOCK_MINIMAL;
     // A warm card is eligible only when the exact current ID can fill its
     // title; an arbitrary title or a stale page ID never promotes a tab.
     const youtubeEntries = [...tabs.get(SOURCE_YOUTUBE_MUSIC).values()]
-      .filter((entry) => !entry.restored && entry.state && entry.state.paused === false)
+      .filter((entry) => !entry.restored && entry.state && (keepPaused || entry.state.paused === false))
       .map((entry) => ({
         ...entry,
         state: withCachedMetadata(SOURCE_YOUTUBE_MUSIC, entry.state),
       }));
     const bestYoutube = pickBestYoutubeTab(youtubeEntries);
-    desired[SOURCE_YOUTUBE_MUSIC] = bestYoutube ? youtubeActivity(bestYoutube, at) : null;
 
     const crunchyEntries = {};
     for (const [tabId, entry] of tabs.get(SOURCE_CRUNCHY)) crunchyEntries[tabId] = resolveTab(entry, at);
     const bestCrunchy = pickCrunchyTab(crunchyEntries);
-    desired[SOURCE_CRUNCHY] = bestCrunchy && bestCrunchy.paused === false && !bestCrunchy.adBreak
-      ? crunchyActivity(bestCrunchy, at)
-      : null;
+    const crunchyUsable = Boolean(bestCrunchy) && !bestCrunchy.adBreak &&
+      (keepPaused || bestCrunchy.paused === false);
+
+    const playing = validPlayingSample(bestYoutube?.state)
+      ? bestYoutube.state
+      : crunchyUsable && validPlayingSample(bestCrunchy) ? bestCrunchy : null;
+    const stage = evaluateListenSession(playing, at);
+    const firstClear = stage === "clear" && lastIdleStage !== "clear";
+    lastIdleStage = stage;
+    const anchorMs = listenSession ? listenSession.anchorMs : null;
+
+    desired[SOURCE_YOUTUBE_MUSIC] = stage === "clear" ? null
+      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs) : null;
+    desired[SOURCE_CRUNCHY] = stage === "clear" ? null
+      : crunchyUsable ? crunchyActivity(bestCrunchy, at, anchorMs) : null;
 
     persist();
-    push(false);
+    push(firstClear);
   }
 
   function handleYoutubeState(message, sender) {
@@ -1071,6 +1180,7 @@ export function createWorker({
     await loadConfig();
     await loadTotals();
     await restore();
+    await loadListenSession();
     armWatchdog();
     if (SOURCES.some((source) => enabled[source])) ensurePort();
     recompute();
