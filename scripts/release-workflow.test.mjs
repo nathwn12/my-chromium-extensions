@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 test("release workflow requires a product choice for manual runs", () => {
   assert.match(workflow, /workflow_dispatch:\s*\n\s+inputs:\s*\n\s+product:/);
@@ -39,7 +39,7 @@ test("release workflow triggers on versioned tags and keeps legacy name-only tag
 });
 
 test("release workflow generates the body from the manifest", () => {
-  assert.match(workflow, /body="\$\(node scripts\/release-body\.mjs "\$pkg"\)"/);
+  assert.match(workflow, /body="\$\(node scripts\/release-body\.mjs "\$pkg" "\$tag"\)"/);
   assert.doesNotMatch(workflow, /\*\*Install:\*\* download the zip/);
   assert.doesNotMatch(workflow, /\*\*Native host:\*\* run/);
   assert.match(workflow, /title="\$\(name "\$pkg"\) \$\(version "\$pkg"\)"/);
