@@ -50,6 +50,7 @@ block; the UI only renders the friendly copy from `bridge-status.js`.
 | `enabled` | local | `{ crunchy: boolean, "youtube-music": boolean }` |
 | `presenceStatus` | local + session | last published status, with `activities` and `hostSources` maps |
 | `presenceTabs` | session | per-source tab snapshot |
+| `listenSession` | session | minimal clock's `{ anchorMs, lastSeenMs, pausedAtMs }` |
 | `clientId:<source>` | local | optional 17-20 digit override |
 
 Old `crpStatus` and `ytmpStatus` records are not read or rewritten.

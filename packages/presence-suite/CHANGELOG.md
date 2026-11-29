@@ -4,6 +4,13 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+- Minimal mode is now one listening-session uptime clock. Its anchor lives in
+  `chrome.storage.session` (`listenSession`) and survives song changes, next,
+  loops, repeats and MV3 service-worker suspension. Stopping playback drops
+  timestamps at once; after 10 s (`LISTEN_GRACE_MS`) the anchor is cleared and
+  after 5 min (`IDLE_CLEAR_MS`) the activity is cleared entirely. Both stages
+  are computed from stored timestamps, so a late wake lands in the right stage.
+  Detailed mode is unchanged.
 ## [1.1.0] - 2026-11-28
 
 - Added remembered display settings: the minimal clock (start only, counts up) is the default, with switches for the detailed clock and the listen/watch and album/artist buttons; buttons stay on by default and the minimal anchor restarts on MV3 suspension.

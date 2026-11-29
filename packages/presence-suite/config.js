@@ -13,6 +13,7 @@
  *            trackTotals = last known total per track, reused on a cold play
  *            displaySettings = { clock, listenButton, albumButton }
  *   session: presenceTabs = per-source tab snapshot across MV3 suspension
+ *            listenSession = one minimal-clock listening session
  * Old crpStatus / ytmpStatus keys are left untouched; v1 does not migrate.
  */
 
@@ -37,6 +38,8 @@ export const ENABLED_KEY = "enabled";
 export const STATUS_KEY = "presenceStatus";
 /** session key holding the tab snapshot. */
 export const TABS_KEY = "presenceTabs";
+/** session key holding the minimal clock's listening session. */
+export const LISTEN_SESSION_KEY = "listenSession";
 /** local key holding the last known total per track; keyed by source + identity. */
 export const TOTALS_KEY = "trackTotals";
 
@@ -48,7 +51,7 @@ export const TRANSPORT_KEY = "transport";
 /** One local record for every display choice; read and written as a whole. */
 export const SETTINGS_KEY = "displaySettings";
 
-/** Minimal counts up from the track's first play; detailed tracks the song. */
+/** Minimal is one listening-session uptime clock; detailed tracks the song. */
 export const CLOCK_MINIMAL = "minimal";
 export const CLOCK_DETAILED = "detailed";
 

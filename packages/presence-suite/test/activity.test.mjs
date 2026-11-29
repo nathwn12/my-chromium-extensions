@@ -198,14 +198,41 @@ test("youtube display options: each button switch leaves exactly the other butto
   assert.equal("buttons" in none, false, "no empty buttons array on the wire");
 });
 
-test("youtube minimal: a remembered anchor survives a loop; no anchor or a pause emits nothing", () => {
+test("youtube minimal builder stamps only the supplied anchor, never a rebuilt one", () => {
   const options = { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true, start: SEC };
   const looped = buildYoutube({ ...SAMPLE, position: 0, at: NOW + 3_600_000 }, NOW + 3_600_000, options);
-  assert.deepEqual(looped.timestamps, { start: SEC }, "an hour later, still the first-play anchor");
+  assert.deepEqual(looped.timestamps, { start: SEC }, "the builder uses the anchor it was handed");
+  const newIdentity = buildYoutube({
+    ...SAMPLE, mediaId: "bbbbbbbbbbb", position: 0, at: NOW + 2_000,
+  }, NOW + 2_000, options);
+  assert.deepEqual(newIdentity.timestamps, { start: SEC }, "identity is the worker's session, not a builder field");
   const noAnchor = buildYoutube(SAMPLE, NOW, { clock: CLOCK_MINIMAL });
   assert.equal("timestamps" in noAnchor, false);
   const paused = buildYoutube({ ...SAMPLE, paused: true }, NOW, options);
   assert.equal("timestamps" in paused, false, "paused tabs get no timer in either mode");
+});
+
+// Mutation: let a minimal session's remembered start leak into detailed mode.
+test("youtube detailed: fixed fixture is byte-identical with and without a minimal session", () => {
+  const detailed = {
+    name: "YouTube Music",
+    type: 2,
+    details: "Song",
+    state: "Artist",
+    status_display_type: 1,
+    buttons: [
+      { label: "Listen on YouTube Music", url: "https://music.youtube.com/watch?v=abc12345678" },
+      { label: "View album", url: "https://music.youtube.com/browse/MPREabc" },
+    ],
+    timestamps: { start: SEC - 60, end: SEC + 180 },
+  };
+  assert.deepEqual(buildYoutube(SAMPLE, NOW), detailed);
+  assert.deepEqual(buildYoutube(SAMPLE, NOW, {
+    clock: CLOCK_DETAILED, listenButton: true, albumButton: true,
+  }), detailed, "an explicit detailed record is byte-identical");
+  assert.deepEqual(buildYoutube(SAMPLE, NOW, {
+    clock: CLOCK_DETAILED, listenButton: true, albumButton: true, start: SEC,
+  }), detailed, "a remembered minimal start cannot leak into the detailed pair");
 });
 
 test("crunchy display options: each button switch leaves exactly the other button", () => {

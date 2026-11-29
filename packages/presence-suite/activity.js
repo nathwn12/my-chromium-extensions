@@ -186,7 +186,8 @@ function watchPageUrl(raw) {
  * and takes no clock of its own. Omitting it keeps the original payload
  * byte-for-byte. `clock: "minimal"` emits one `start` and no `end`, so
  * Discord counts up without bound; `start` is the worker's remembered whole
- * seconds for this track identity, and without one no timestamps go out. An
+ * seconds for the current listening session, and without one no timestamps
+ * go out. An
  * explicit false on a button flag drops that button, and no empty `buttons`
  * array is ever emitted.
  *
@@ -287,10 +288,10 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
       if (options.clock === CLOCK_MINIMAL) {
         /**
          * Minimal clock: one start and no end. Discord reads that as an
-         * open-ended elapsed timer, so a repeated song keeps climbing. The
-         * anchor is remembered by the worker for this track identity; with no
-         * remembered anchor no stamp is sent, never one rebuilt from the
-         * current pass's position.
+         * open-ended uptime timer, so song changes, next, loops and repeats
+         * keep climbing. The anchor is the worker's stored listening session;
+         * with no remembered anchor no stamp is sent, never one rebuilt from
+         * the current pass's position.
          */
         const remembered = options.start;
         if (Number.isInteger(remembered) && remembered > 0) {

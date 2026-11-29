@@ -92,19 +92,26 @@ the minimal clock and both buttons on unless a field was saved explicitly.
 There are two clock modes, chosen by the Detailed clock switch in Settings:
 
 - **Minimal (default)** sends only `start`, never `end`. Discord treats that
-  as an open-ended elapsed timer: it counts up indefinitely, so a song looped
-  for an hour reads `60:00`. The anchor is the first sample for that track
-  identity, not the position in the current pass — a repeat keeps climbing,
-  a pause and resume keeps the anchor, and a different song starts a new one.
-  With no stable identity no timer is sent rather than a guessed one.
+  as an open-ended uptime timer: one listening clock keeps counting across
+  song changes, next, loops and repeats. The anchor belongs to the listening
+  session, not to a track identity, and is stored in `chrome.storage.session`
+  under `listenSession`. With no stable identity no timer is sent rather than
+  a guessed one.
 - **Detailed** sends `start` and `end` around the real track length and
   tracks the position inside the track; at the end of a pass the pair
   re-anchors to the next loop.
 
-The minimal anchor is held in the service worker's memory, so an MV3
-suspension restarts that climb from 0:00. The remembered mode setting itself
-survives restarts in `storage.local`. Both modes still need a playing tab
-with a positive duration and a measured position before any timestamps go out.
+When playback stops, the last known track stays on the card and its timestamps
+drop immediately; no "Paused" text is invented. After 10 seconds
+(`LISTEN_GRACE_MS`) with no playback the anchor is cleared, so the next play
+starts a fresh clock. After 5 minutes (`IDLE_CLEAR_MS`) the activity is cleared
+entirely instead of broadcasting a stale song all evening. Both stages are
+computed from stored timestamps, so the anchor survives a service-worker
+suspension inside the grace and breaks after 10 s without playback, and a
+worker that wakes late lands in the right stage without a timer. The remembered
+mode setting itself survives restarts in `storage.local`. Both modes still
+need a playing tab with a positive duration and a measured position before any
+timestamps go out.
 
 Once a track or episode has published a timed card, the worker remembers its
 last known total in local storage (`trackTotals`: up to 1000 tracks, no
