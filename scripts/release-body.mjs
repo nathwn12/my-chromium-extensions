@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Single source of truth for the release notes body.
-// Usage: node scripts/release-body.mjs <product>
+// Usage: node scripts/release-body.mjs <product> [tag]
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,10 @@ export const PRODUCTS = [
   "youtube-music-presence",
   "presence-suite",
 ];
+
+const LEGACY_FOOTER = "This release is replaced in place on every update - the link never changes.";
+const VERSIONED_FOOTER =
+  "This versioned release stays as published - the tag never moves; newer versions appear as separate releases.";
 
 export function manifestOf(product) {
   if (!PRODUCTS.includes(product)) {
@@ -34,7 +38,10 @@ export function requiresNativeHost(product) {
   return Array.isArray(permissions) && permissions.includes("nativeMessaging");
 }
 
-export function releaseBody(product) {
+export function releaseBody(product, tag = product) {
+  if (tag !== product && !tag.startsWith(`${product}@`)) {
+    throw new Error(`release tag ${JSON.stringify(tag)} does not belong to ${product}`);
+  }
   const manifest = manifestOf(product);
   const lines = [
     manifest.description,
@@ -47,20 +54,20 @@ export function releaseBody(product) {
   }
   lines.push(`**Source:** \`packages/${product}\` in this repository.`);
   lines.push("");
-  lines.push("This release is replaced in place on every update - the link never changes.");
+  lines.push(tag === product ? LEGACY_FOOTER : VERSIONED_FOOTER);
   return lines.join("\n");
 }
 
 const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === SELF;
 if (invokedDirectly) {
   const args = process.argv.slice(2);
-  if (args.length !== 1 || !PRODUCTS.includes(args[0])) {
-    console.error("usage: node scripts/release-body.mjs <product>");
+  if (args.length < 1 || args.length > 2 || !PRODUCTS.includes(args[0])) {
+    console.error("usage: node scripts/release-body.mjs <product> [tag]");
     process.exit(1);
   }
   try {
     // Write verbatim: one body, no trailing newline and therefore no trailing blank line.
-    process.stdout.write(releaseBody(args[0]));
+    process.stdout.write(releaseBody(args[0], args[1]));
   } catch (error) {
     console.error(`release-body: ${error.message}`);
     process.exit(1);
