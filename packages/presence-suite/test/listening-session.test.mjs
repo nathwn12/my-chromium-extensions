@@ -1,10 +1,16 @@
-// The minimal clock is one listening session, held in storage.session across
-// MV3 suspension. Every assertion reads the outgoing native-port payload or
-// the stored anchor; no browser, no network, no timers.
+// The minimal clock is one listening session, held in storage.local across
+// MV3 suspension, extension reloads and browser restarts. Every assertion
+// reads the outgoing native-port payload or the stored anchor; no browser,
+// no network, no timers.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createWorker, IDLE_CLEAR_MS, LISTEN_GRACE_MS } from "../background.js";
+import {
+  createWorker,
+  IDLE_CLEAR_MS,
+  LISTEN_GRACE_MS,
+  LISTEN_PERSIST_INTERVAL_MS,
+} from "../background.js";
 import {
   CLOCK_DETAILED,
   LISTEN_SESSION_KEY,
@@ -20,6 +26,7 @@ const OTHER = "https://music.youtube.com/watch?v=bbbbbbbbbbb";
 function fakeChrome(t = BASE) {
   const clock = { t };
   const state = { local: {}, session: {} };
+  const writes = [];
   const port = {
     posts: [],
     onMessage: { addListener() {}, removeListener() {} },
@@ -35,7 +42,10 @@ function fakeChrome(t = BASE) {
       for (const key of list) if (key in state[name]) out[key] = state[name][key];
       return out;
     },
-    async set(values) { Object.assign(state[name], values); },
+    async set(values) {
+      writes.push({ area: name, values: { ...values } });
+      Object.assign(state[name], values);
+    },
   });
   const api = {
     runtime: {
@@ -52,7 +62,7 @@ function fakeChrome(t = BASE) {
     alarms: { create() {}, get() { return null; }, onAlarm: { addListener() {} } },
     tabs: { onRemoved: { addListener() {} } },
   };
-  return { api, state, port, clock };
+  return { api, state, port, clock, writes };
 }
 
 function musicState(extra = {}) {
@@ -77,7 +87,10 @@ async function workerAt(fx) {
   return worker;
 }
 
-const stored = (fx) => fx.state.session[LISTEN_SESSION_KEY];
+const stored = (fx) => fx.state.local[LISTEN_SESSION_KEY];
+const listenWrites = (fx) => fx.writes.filter(
+  (entry) => entry.area === "local" && LISTEN_SESSION_KEY in entry.values
+);
 const activityOf = (fx) => fx.port.posts.filter((m) => m.t === "activity").at(-1)?.activity ?? null;
 const clearsOf = (fx) => fx.port.posts.filter((m) => m.t === "activity" && m.activity === null);
 
@@ -176,13 +189,13 @@ test("a fresh worker resumes the anchor inside the grace and re-anchors past it"
 test("corrupt or missing stored sessions fall back to now without throwing", async () => {
   for (const junk of ["junk", null, { anchorMs: "x", lastSeenMs: {}, pausedAtMs: [] }]) {
     const fx = fakeChrome();
-    fx.state.session[LISTEN_SESSION_KEY] = junk;
+    fx.state.local[LISTEN_SESSION_KEY] = junk;
     const worker = await workerAt(fx);
     sendMusic(worker, musicState());
     assert.equal(stored(fx).anchorMs, BASE, "fell back to now for " + JSON.stringify(junk));
   }
   const partial = fakeChrome();
-  partial.state.session[LISTEN_SESSION_KEY] = { anchorMs: BASE - 5_000 };
+  partial.state.local[LISTEN_SESSION_KEY] = { anchorMs: BASE - 5_000 };
   const worker = await workerAt(partial);
   sendMusic(worker, musicState());
   assert.equal(stored(partial).anchorMs, BASE - 5_000, "a missing field does not discard the anchor");
@@ -252,10 +265,87 @@ test("a worker waking after both windows posts a clear, not an intermediate paus
   assert.equal(stored(fx).anchorMs, null);
 });
 
+test("extension reload over local storage resumes the same anchor inside the grace", async () => {
+  const fx = fakeChrome();
+  sendMusic(await workerAt(fx), musicState());
+  assert.equal(stored(fx).anchorMs, BASE, "the first play anchors at BASE");
+
+  fx.clock.t = BASE + 4_000;
+  const reloaded = await workerAt(fx); // fresh worker, same local storage
+  sendMusic(reloaded, musicState({ position: 14, at: fx.clock.t }));
+  assert.equal(stored(fx).anchorMs, BASE, "a reload inside the 10 s grace keeps the exact anchor");
+  assert.equal(activityOf(fx).timestamps.start, SEC, "the same whole-second stamp goes out");
+  assert.equal(stored(fx).lastSeenMs, BASE + 4_000);
+});
+
+test("a browser restart with yesterday's local anchor starts a fresh anchor", async () => {
+  const fx = fakeChrome();
+  const yesterday = BASE - 86_400_000;
+  fx.state.local[LISTEN_SESSION_KEY] = {
+    anchorMs: yesterday, lastSeenMs: yesterday, pausedAtMs: null,
+  };
+  fx.clock.t = BASE;
+  const worker = await workerAt(fx); // a new browser session over the same disk storage
+  sendMusic(worker, musicState());
+  assert.ok(BASE - yesterday > IDLE_CLEAR_MS, "the stored stamp is older than the idle window");
+  assert.equal(stored(fx).anchorMs, BASE, "yesterday's timer is not resurrected");
+  assert.equal(stored(fx).lastSeenMs, BASE);
+  assert.equal(activityOf(fx).timestamps.start, SEC);
+});
+
+test("a page refresh re-samples the same tab without touching the stored anchor", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  sendMusic(worker, musicState());
+  assert.equal(stored(fx).anchorMs, BASE);
+  const writesBefore = listenWrites(fx).length;
+
+  fx.clock.t = BASE + 2_000;
+  sendMusic(worker, musicState({ at: fx.clock.t })); // same tab id and identity
+  assert.equal(stored(fx).anchorMs, BASE, "the re-sample keeps the anchor");
+  assert.equal(activityOf(fx).timestamps.start, SEC);
+  assert.equal(listenWrites(fx).length, writesBefore, "a re-sample inside the interval writes nothing");
+});
+
+test("eight samples inside the interval write once; transitions write at once", async () => {
+  const fx = fakeChrome();
+  const worker = await workerAt(fx);
+  for (let i = 0; i < 8; i++) {
+    fx.clock.t = BASE + i * 500; // 0..3500 ms: all inside one interval
+    sendMusic(worker, musicState({ at: fx.clock.t, position: 10 + i }));
+  }
+  assert.equal(LISTEN_PERSIST_INTERVAL_MS, 5000);
+  assert.equal(listenWrites(fx).length, 1, "play start wrote once; seven more samples did not");
+  assert.equal(stored(fx).anchorMs, BASE);
+  assert.equal(stored(fx).lastSeenMs, BASE, "the stored stamp stays at the last actual write");
+
+  fx.clock.t = BASE + 5_200;
+  sendMusic(worker, musicState({ at: fx.clock.t, position: 30 }));
+  assert.equal(listenWrites(fx).length, 2, "a continuing play refreshes once past the interval");
+  assert.equal(stored(fx).lastSeenMs, BASE + 5_200);
+  assert.equal(stored(fx).anchorMs, BASE, "the refresh does not re-base the anchor");
+
+  fx.clock.t = BASE + 5_400;
+  sendMusic(worker, musicState({ paused: true, at: fx.clock.t, position: 30 }));
+  assert.equal(listenWrites(fx).length, 3, "pause writes immediately");
+  assert.equal(stored(fx).pausedAtMs, BASE + 5_400);
+
+  fx.clock.t = BASE + 5_600;
+  sendMusic(worker, musicState({ at: fx.clock.t, position: 30 }));
+  assert.equal(listenWrites(fx).length, 4, "resume writes immediately");
+  assert.equal(stored(fx).pausedAtMs, null);
+  assert.equal(stored(fx).anchorMs, BASE, "resume keeps the same anchor inside the grace");
+
+  fx.clock.t = BASE + 5_600 + IDLE_CLEAR_MS + 1_000;
+  sendMusic(worker, musicState({ paused: true, at: fx.clock.t, position: 30 }));
+  assert.equal(listenWrites(fx).length, 5, "the anchor clear writes immediately");
+  assert.equal(stored(fx).anchorMs, null);
+});
+
 test("detailed mode posts a byte-identical pair regardless of the listening session", async () => {
   const fx = fakeChrome();
   fx.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
-  fx.state.session[LISTEN_SESSION_KEY] = {
+  fx.state.local[LISTEN_SESSION_KEY] = {
     anchorMs: BASE - 100_000, lastSeenMs: BASE - 100_000, pausedAtMs: null,
   };
   const worker = await workerAt(fx);
@@ -284,4 +374,18 @@ test("detailed mode posts a byte-identical pair regardless of the listening sess
   assert.deepEqual(activityOf(fx), detailed, "the fixed detailed payload is exact");
   sendMusic(worker, fixture);
   assert.deepEqual(activityOf(fx), detailed, "a rebuild is byte-identical");
+
+  // Neither a missing anchor nor a freshly persisted minimal anchor may alter
+  // one byte of the detailed card: its clock comes from the per-track total.
+  for (const anchor of [null, { anchorMs: BASE, lastSeenMs: BASE, pausedAtMs: null }]) {
+    const plain = fakeChrome();
+    plain.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+    if (anchor) plain.state.local[LISTEN_SESSION_KEY] = anchor;
+    const plainWorker = await workerAt(plain);
+    sendMusic(plainWorker, fixture);
+    assert.equal(
+      JSON.stringify(activityOf(plain)), JSON.stringify(detailed),
+      "detailed bytes are identical with anchor " + JSON.stringify(anchor)
+    );
+  }
 });

@@ -71,6 +71,12 @@ export const LISTEN_GRACE_MS = 10_000;
 /** Past this idle window the last card is cleared, not left as a paused look. */
 export const IDLE_CLEAR_MS = 300_000;
 /**
+ * A continuing play refreshes the stored last-seen stamp at most this often.
+ * Transitions (play start, pause, anchor clear) still write immediately, and
+ * the 10 s grace absorbs the staleness so a reload mid-track keeps the clock.
+ */
+export const LISTEN_PERSIST_INTERVAL_MS = 5000;
+/**
  * A playhead this close to the start proves a fresh play. Mirrors the
  * content script's FRESH_POSITION_SECONDS hold-gate evidence.
  */
@@ -264,11 +270,15 @@ export function createWorker({
   const enabled = enabledMap(null);
   let settings = resolveSettings(null);
   /**
-   * storage.session[LISTEN_SESSION_KEY] is the authority for the minimal
-   * clock. This is its hydrated mirror for synchronous recompute: start reads
-   * it, every change writes through, and no timer is needed to expire it.
+   * storage.local[LISTEN_SESSION_KEY] is the authority for the minimal clock.
+   * It outlives the worker, an extension reload and a browser restart, so the
+   * stamp also carries expiry evidence: a session left overnight is already
+   * past both windows. This is its hydrated mirror for synchronous recompute:
+   * start reads it, changes write through (throttled while playing), and no
+   * timer is needed to expire it.
    */
   let listenSession = null;
+  let lastListenPersistAt = null;
   const desired = {};
   const lastSent = {};
   for (const source of SOURCES) {
@@ -621,17 +631,18 @@ export function createWorker({
     return id ? source + "|" + id : null;
   }
 
-  function persistListenSession() {
-    if (!api.storage?.session) return;
+  function persistListenSession(at) {
+    if (!api.storage?.local) return;
     try {
-      const write = api.storage.session.set({ [LISTEN_SESSION_KEY]: listenSession });
+      const write = api.storage.local.set({ [LISTEN_SESSION_KEY]: listenSession });
       if (write && typeof write.catch === "function") write.catch(() => {});
+      lastListenPersistAt = at;
     } catch (_) {}
   }
 
   async function loadListenSession() {
     try {
-      const stored = await api.storage.session.get(LISTEN_SESSION_KEY);
+      const stored = await api.storage.local.get(LISTEN_SESSION_KEY);
       listenSession = readListenSession(stored ? stored[LISTEN_SESSION_KEY] : null);
     } catch (_) {
       listenSession = null;
@@ -653,12 +664,18 @@ export function createWorker({
         (paused && at - stored.pausedAtMs >= LISTEN_GRACE_MS) ||
         (!paused && stored.lastSeenMs !== null && at - stored.lastSeenMs >= LISTEN_GRACE_MS)
       );
+      const restarting = !stored || paused || expired || stored.anchorMs === null;
       listenSession = {
         anchorMs: stored && !expired && stored.anchorMs !== null ? stored.anchorMs : at,
         lastSeenMs: at,
         pausedAtMs: null,
       };
-      persistListenSession();
+      // A play start (fresh session, resume from pause, or re-anchor after
+      // expiry) writes at once; a continuing play only refreshes the stamp on
+      // the throttle interval.
+      if (restarting || at - lastListenPersistAt >= LISTEN_PERSIST_INTERVAL_MS) {
+        persistListenSession(at);
+      }
       return "playing";
     }
     const stored = listenSession;
@@ -666,7 +683,7 @@ export function createWorker({
     const idleSince = stored.pausedAtMs !== null ? stored.pausedAtMs : stored.lastSeenMs;
     if (idleSince === null) {
       listenSession = { ...stored, pausedAtMs: at };
-      persistListenSession();
+      persistListenSession(at);
       return "paused";
     }
     // Keep the first stop stamp: a paused keepalive must not restart the
@@ -675,12 +692,12 @@ export function createWorker({
     const stopAt = stored.pausedAtMs !== null ? stored.pausedAtMs : idleSince;
     if (at - idleSince >= IDLE_CLEAR_MS || at - idleSince >= LISTEN_GRACE_MS) {
       listenSession = { ...stored, anchorMs: null, pausedAtMs: stopAt };
-      persistListenSession();
+      persistListenSession(at);
       return at - idleSince >= IDLE_CLEAR_MS ? "clear" : "paused";
     }
     if (stored.pausedAtMs === null) {
       listenSession = { ...stored, pausedAtMs: at };
-      persistListenSession();
+      persistListenSession(at);
     }
     return "paused";
   }

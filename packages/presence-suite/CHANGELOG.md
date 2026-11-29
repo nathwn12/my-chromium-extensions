@@ -4,6 +4,18 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-29
+
+- Minimal mode's listening anchor now lives in `chrome.storage.local` under
+  `listenSession`, so one clock keeps counting across a service-worker
+  suspension, an extension reload and a browser restart while playback is
+  continuous. The expiry rules are unchanged: the anchor is cleared after 10 s
+  (`LISTEN_GRACE_MS`) without playback and the activity after 5 min
+  (`IDLE_CLEAR_MS`), so a browser opened the next morning starts a fresh clock.
+- A continuing play refreshes the stored stamp at most once every 5 s
+  (`LISTEN_PERSIST_INTERVAL_MS`); play start, pause and anchor clear still
+  write immediately. Detailed mode is unchanged.
+
 ## [1.2.0] - 2026-11-29
 
 - Minimal mode is now one listening-session uptime clock. Its anchor lives in
