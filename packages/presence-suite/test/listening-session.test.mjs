@@ -10,6 +10,7 @@ import {
   IDLE_CLEAR_MS,
   LISTEN_GRACE_MS,
   LISTEN_PERSIST_INTERVAL_MS,
+  wire,
 } from "../background.js";
 import {
   CLOCK_DETAILED,
@@ -27,6 +28,7 @@ function fakeChrome(t = BASE) {
   const clock = { t };
   const state = { local: {}, session: {} };
   const writes = [];
+  const installed = [];
   const port = {
     posts: [],
     onMessage: { addListener() {}, removeListener() {} },
@@ -53,6 +55,7 @@ function fakeChrome(t = BASE) {
       lastError: undefined,
       connectNative: () => port,
       onMessage: { addListener() {} },
+      onInstalled: { addListener(fn) { installed.push(fn); } },
     },
     storage: {
       local: area("local"),
@@ -62,7 +65,7 @@ function fakeChrome(t = BASE) {
     alarms: { create() {}, get() { return null; }, onAlarm: { addListener() {} } },
     tabs: { onRemoved: { addListener() {} } },
   };
-  return { api, state, port, clock, writes };
+  return { api, state, port, clock, writes, installed };
 }
 
 function musicState(extra = {}) {
@@ -388,4 +391,70 @@ test("detailed mode posts a byte-identical pair regardless of the listening sess
       "detailed bytes are identical with anchor " + JSON.stringify(anchor)
     );
   }
+});
+test("an extension update event leaves the listening anchor and mode setting untouched", async () => {
+  const fx = fakeChrome();
+  fx.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+  fx.state.local[LISTEN_SESSION_KEY] = {
+    anchorMs: BASE, lastSeenMs: BASE, pausedAtMs: null,
+  };
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  wire(worker, fx.api);
+  await worker.start();
+  const afterStart = { ...stored(fx) };
+  const keyWrites = () => fx.writes.filter((entry) => entry.area === "local" &&
+    (LISTEN_SESSION_KEY in entry.values || SETTINGS_KEY in entry.values)).length;
+  const before = keyWrites();
+  let updates = 0;
+  fx.api.runtime.onInstalled.addListener(() => { updates += 1; });
+
+  // Chrome reports an unpacked reload as onInstalled with reason "update".
+  for (const fn of fx.installed) await fn({ reason: "update", previousVersion: "1.2.0" });
+
+  assert.equal(updates, 1, "the update event reached the registered listeners");
+  assert.equal(afterStart.anchorMs, BASE, "the started worker owns the anchor");
+  assert.deepEqual(stored(fx), afterStart, "an update never rewrites or clears the anchor");
+  assert.deepEqual(fx.state.local[SETTINGS_KEY], { clock: CLOCK_DETAILED }, "the mode setting survives");
+  assert.equal(keyWrites(), before, "no install handler wrote either key");
+});
+
+test("chrome event listeners are all registered synchronously at module load", async () => {
+  const registrations = [];
+  const signal = (name) => ({ addListener(fn) { registrations.push({ name, fn }); } });
+  const area = { async get() { return {}; }, async set() {} };
+  const port = {
+    onMessage: signal("port.onMessage"),
+    onDisconnect: signal("port.onDisconnect"),
+    postMessage() {}, disconnect() {},
+  };
+  const fake = {
+    runtime: {
+      id: "extension-under-test", lastError: undefined,
+      connectNative: () => port,
+      onMessage: signal("runtime.onMessage"),
+      onInstalled: signal("runtime.onInstalled"),
+      onStartup: signal("runtime.onStartup"),
+    },
+    storage: { local: area, session: area, onChanged: signal("storage.onChanged") },
+    alarms: { create() {}, get() { return null; }, onAlarm: signal("alarms.onAlarm") },
+    tabs: { onRemoved: signal("tabs.onRemoved") },
+  };
+  const previous = globalThis.chrome;
+  globalThis.chrome = fake;
+  try {
+    await import("../background.js?listener-registration-guard");
+  } finally {
+    if (previous === undefined) delete globalThis.chrome;
+    else globalThis.chrome = previous;
+  }
+  const events = registrations
+    .filter((entry) => !entry.name.startsWith("port."))
+    .map((entry) => entry.name)
+    .sort();
+  assert.deepEqual(events, [
+    "alarms.onAlarm", "runtime.onMessage", "storage.onChanged", "tabs.onRemoved",
+  ], "every chrome listener is added during the first evaluation, before any await");
+  assert.equal(registrations.filter((e) => e.name === "runtime.onInstalled").length, 0,
+    "no install handler can reset state on an unpacked reload");
+  assert.equal(registrations.filter((e) => e.name === "runtime.onStartup").length, 0);
 });
