@@ -94,9 +94,10 @@ There are two clock modes, chosen by the Detailed clock switch in Settings:
 - **Minimal (default)** sends only `start`, never `end`. Discord treats that
   as an open-ended uptime timer: one listening clock keeps counting across
   song changes, next, loops and repeats. The anchor belongs to the listening
-  session, not to a track identity, and is stored in `chrome.storage.session`
-  under `listenSession`. With no stable identity no timer is sent rather than
-  a guessed one.
+  session, not to a track identity, and is stored in `chrome.storage.local`
+  under `listenSession`. While playback is continuous the same anchor survives
+  a service-worker suspension, an extension reload and a browser restart.
+  With no stable identity no timer is sent rather than a guessed one.
 - **Detailed** sends `start` and `end` around the real track length and
   tracks the position inside the track; at the end of a pass the pair
   re-anchors to the next loop.
@@ -107,11 +108,19 @@ drop immediately; no "Paused" text is invented. After 10 seconds
 starts a fresh clock. After 5 minutes (`IDLE_CLEAR_MS`) the activity is cleared
 entirely instead of broadcasting a stale song all evening. Both stages are
 computed from stored timestamps, so the anchor survives a service-worker
-suspension inside the grace and breaks after 10 s without playback, and a
-worker that wakes late lands in the right stage without a timer. The remembered
-mode setting itself survives restarts in `storage.local`. Both modes still
-need a playing tab with a positive duration and a measured position before any
-timestamps go out.
+suspension, an extension reload and a browser restart inside the grace and
+breaks after 10 s without playback, and a worker that wakes late lands in the
+right stage without a timer. A continuing play refreshes the stored stamp at
+most once every 5 seconds (`LISTEN_PERSIST_INTERVAL_MS`); transitions write at
+once, and the grace absorbs that staleness. Because `storage.local` outlives
+the browser session, this is the only continuity you get by default and it is
+limited to the grace window: a browser opened later finds a `lastSeenMs` past
+the grace (past `IDLE_CLEAR_MS` after five minutes), so the next play starts a
+fresh clock instead of reviving yesterday's timer. No opt-in is needed to get
+no cross-session continuity; just leave the music paused or stop playing. The
+remembered mode setting itself also survives restarts in `storage.local`. Both
+modes still need a playing tab with a positive duration and a measured position
+before any timestamps go out.
 
 Once a track or episode has published a timed card, the worker remembers its
 last known total in local storage (`trackTotals`: up to 1000 tracks, no

@@ -182,7 +182,7 @@ test("minimal clock keeps one anchor across a loop, pause and song change while 
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
   const activity = () => worker.status().activities[SOURCE_YOUTUBE_MUSIC];
-  const anchorMs = () => chrome.state.session[LISTEN_SESSION_KEY]?.anchorMs;
+  const anchorMs = () => chrome.state.local[LISTEN_SESSION_KEY]?.anchorMs;
 
   sendMusic(worker, musicState());
   assert.deepEqual(activity().timestamps, { start: SEC });
