@@ -10,14 +10,32 @@ test("release workflow requires a product choice for manual runs", () => {
 });
 
 test("release workflow builds and publishes only the selected product", () => {
-  assert.match(workflow, /github\.event_name == 'workflow_dispatch' && inputs\.product \|\| github\.ref_name/);
-  assert.match(workflow, /case "\$PRODUCT" in/);
-  assert.match(workflow, /unzip -l "dist\/\$PRODUCT\.zip"/);
-  assert.match(workflow, /publish "\$PRODUCT" "\$PRODUCT"/);
+  assert.ok(workflow.includes('PRODUCT: ${{ steps.release-ref.outputs.product }}'));
+  assert.ok(workflow.includes('REF_NAME%%@*'));
+  assert.ok(workflow.includes('case "$PRODUCT" in'));
+  assert.ok(workflow.includes('unzip -l "dist/$PRODUCT.zip"'));
+  assert.ok(workflow.includes('TAG: ${{ steps.release-ref.outputs.tag }}'));
+  assert.ok(workflow.includes('publish "$PRODUCT" "$TAG"'));
   assert.doesNotMatch(workflow, /publish audio-normalizer audio-normalizer/);
   assert.doesNotMatch(workflow, /publish slowed-reverb slowed-reverb/);
   assert.doesNotMatch(workflow, /publish crunchy-presence crunchy-presence/);
   assert.doesNotMatch(workflow, /publish youtube-music-presence youtube-music-presence/);
+});
+
+test("release workflow triggers on versioned tags and keeps legacy name-only tags", () => {
+  const products = [
+    "audio-normalizer",
+    "slowed-reverb",
+    "crunchy-presence",
+    "youtube-music-presence",
+    "presence-suite",
+  ];
+  for (const product of products) {
+    assert.ok(workflow.includes("- " + product + "@*"), product + " has a versioned trigger");
+    assert.ok(workflow.includes("- " + product + "\n"), product + " keeps its legacy trigger");
+  }
+  assert.ok(workflow.includes("inputs.tag"), "manual runs can name a versioned release tag");
+  assert.ok(workflow.includes("Release tag must be"), "the release tag is validated");
 });
 
 test("release workflow generates the body from the manifest", () => {

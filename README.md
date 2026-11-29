@@ -88,9 +88,9 @@ my-chromium-extensions/
 node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--commit] [--tag] [--push]
 ```
 
-One command bumps every version source for one or more packages — `manifest.json`, `package.json`, `bun.lock` and the top released CHANGELOG heading. `--dry-run` prints the plan and writes nothing; an explicit version applies to one package and must come last. `--tag` moves the stable product tag — the package directory name, exactly what `.github/workflows/release.yml` triggers on — and `--push` sends the branch and tags; each product publishes under its own concurrency group. A version disagreement between those four sources fails `node scripts/check-versions.mjs` in CI and in the release workflow before the zip is built.
+One command bumps every version source for one or more packages — `manifest.json`, `package.json`, `bun.lock` and the top released CHANGELOG heading. `--dry-run` prints the plan and writes nothing; an explicit version applies to one package and must come last. `--tag` moves the stable product tag — the package directory name, which `.github/workflows/release.yml` still accepts as a legacy trigger — and `--push` sends the branch and tags; each product publishes under its own concurrency group. A version disagreement between those four sources fails `node scripts/check-versions.mjs` in CI and in the release workflow before the zip is built.
 
-Tags follow the monorepo convention `<package>@<version>` and point at the commit that set the version. Older package-name tags are historical release triggers — the release workflow still listens on them — and bare version tags from the single-extension era stay as history; neither is a version cell.
+Releases are triggered by tags shaped `<package>@<version>`: a push builds that package's zip from the tagged commit and publishes a GitHub release named for the tag. The older package-name triggers remain and overwrite the stable per-product release; bare version tags from the single-extension era stay as history. Download the zip asset from the release, unzip it anywhere and install the folder containing `manifest.json` as an unpacked extension — there is no store install.
 
 ## Status
 

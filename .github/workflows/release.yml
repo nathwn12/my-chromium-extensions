@@ -1,15 +1,21 @@
 name: release
 
-# One release per extension, overwritten in place. A run builds and replaces only
-# the product named by its stable tag or manual product choice.
+# One release per tag. A versioned tag `<package>@<version>` publishes a
+# version-named release; legacy name-only tags and manual dispatch keep the
+# stable per-product release and overwrite it in place.
 on:
   push:
     tags:
       - audio-normalizer
+      - audio-normalizer@*
       - slowed-reverb
+      - slowed-reverb@*
       - crunchy-presence
+      - crunchy-presence@*
       - youtube-music-presence
+      - youtube-music-presence@*
       - presence-suite
+      - presence-suite@*
   workflow_dispatch:
     inputs:
       product:
@@ -22,6 +28,11 @@ on:
           - crunchy-presence
           - youtube-music-presence
           - presence-suite
+      tag:
+        description: Release tag (blank keeps the stable per-product release)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -43,12 +54,40 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
+      - name: Resolve product and release tag
+        id: release-ref
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PRODUCT: ${{ inputs.product }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            product="$INPUT_PRODUCT"
+            tag="${INPUT_TAG:-$INPUT_PRODUCT}"
+          else
+            product="${REF_NAME%%@*}"
+            tag="$REF_NAME"
+          fi
+          case "$product" in
+            audio-normalizer|slowed-reverb|crunchy-presence|youtube-music-presence|presence-suite) ;;
+            *) echo "Unsupported product: $product" >&2; exit 1 ;;
+          esac
+          case "$tag" in
+            "$product"|"$product"@*) ;;
+            *) echo "Release tag must be $product or $product@<version>" >&2; exit 1 ;;
+          esac
+          echo "product=$product" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Version coherence
         run: node scripts/check-versions.mjs
 
       - name: Zip selected extension
         env:
-          PRODUCT: ${{ github.event_name == 'workflow_dispatch' && inputs.product || github.ref_name }}
+          PRODUCT: ${{ steps.release-ref.outputs.product }}
         run: |
           set -euo pipefail
           rm -rf dist && mkdir -p dist
@@ -75,12 +114,13 @@ jobs:
 
       - name: Check release asset
         env:
-          PRODUCT: ${{ github.event_name == 'workflow_dispatch' && inputs.product || github.ref_name }}
+          PRODUCT: ${{ steps.release-ref.outputs.product }}
         run: node scripts/check-release-asset.mjs --zip "dist/$PRODUCT.zip" --product "$PRODUCT"
 
       - name: Overwrite selected release
         env:
-          PRODUCT: ${{ github.event_name == 'workflow_dispatch' && inputs.product || github.ref_name }}
+          PRODUCT: ${{ steps.release-ref.outputs.product }}
+          TAG: ${{ steps.release-ref.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -104,4 +144,4 @@ jobs:
             gh release upload "$tag" "dist/$pkg.zip" --clobber
           }
 
-          publish "$PRODUCT" "$PRODUCT"
+          publish "$PRODUCT" "$TAG"
