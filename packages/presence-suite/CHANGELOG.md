@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
 - Minimal mode is now one listening-session uptime clock. Its anchor lives in
   `chrome.storage.session` (`listenSession`) and survives song changes, next,
   loops, repeats and MV3 service-worker suspension. Stopping playback drops
