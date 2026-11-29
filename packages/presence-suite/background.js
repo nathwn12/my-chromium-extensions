@@ -1215,7 +1215,15 @@ export function createWorker({
   };
 }
 
-/** Register the worker's handlers on a chrome-like API object. */
+/**
+ * Register the worker's handlers on a chrome-like API object.
+ *
+ * No runtime.onInstalled/onStartup handler: Chrome fires onInstalled with
+ * reason "update" on every unpacked reload, so an install-time reset here
+ * would wipe storage.local - the listening anchor and the mode setting.
+ * Every listener is added synchronously before start(), because Chromium only
+ * restores listeners registered on the first evaluation of the service worker.
+ */
 export function wire(worker, api) {
   api.runtime.onMessage.addListener((message, sender, sendResponse) =>
     worker.handleMessage(message, sender, sendResponse)
