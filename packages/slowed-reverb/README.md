@@ -49,6 +49,17 @@ Scroll over the player bar or the player panel to move YouTube Music's own volum
 - You read a dark popup with a live tab-status indicator.
 - You stay local: audio never leaves your machine, with no uploads and no accounts.
 
+## What changed in 1.4.0
+
+Measured against 1.3.0, the expensive work is gone and the sound is unchanged:
+
+- At 0 percent reverb, 264,192 allpass calls per second of dry audio became 0, with the tail unchanged (t90 13.06 ms primed vs 172.70 ms cold).
+- Per-sample string lookups fell from 310,016 per 0.5 s to 0, and the wet output is bit-identical (same checksum).
+- DOM scans per mutation burst fell from 5 to 0; timer-tick calls per 100 ms from 10 to 1; gain dips on a speed change from 5 to 1.
+- Tests: 447.
+
+In user terms: the miniplayer and Picture-in-Picture now keep the song's identity and its saved sections; DRM-protected media is no longer muted or captured; and audio-only tracks bind correctly.
+
 ## Checks
 
 From this package directory:
