@@ -69,7 +69,9 @@ test("only the dry-run probe creates an annotated tag, with an explicit identity
   const lines = workflow.split("\n").filter((line) => line.includes("tag -a"));
   assert.equal(lines.length, 1, "the probe is the only annotated tag command");
   assert.ok(lines[0].includes(identity), lines[0]);
-  assert.match(workflow, /refs\/tags\/\$PRODUCT-dryrun-\$GITHUB_RUN_ID/);
+  assert.match(workflow, /probe="\$PRODUCT-dryrun-\$GITHUB_RUN_ID"/, "the tag name is short");
+  assert.match(workflow, /git push "\$remote" "refs\/tags\/\$probe"/, "pushed as an explicit refspec");
+  assert.doesNotMatch(workflow, /probe="refs\/tags\//, "a full ref is never used as the tag name");
   assert.match(workflow, /name: Overwrite selected release\n\s+if: \${{ !inputs\.dry_run }}/);
 });
 
@@ -91,6 +93,8 @@ test("product tag is force-moved last, behind a numeric semver floor", () => {
   assert.match(workflow, /node scripts\/semver-gt\.mjs "\$version" "\$stable_version"/);
   assert.match(workflow, /No product tag \$PRODUCT exists; no version floor on first publish/);
   assert.match(workflow, /Product tag \$PRODUCT already points at \$head; nothing to move/);
+  assert.match(workflow, /same version, newer commit/, "an equal version at a newer commit is a republish");
+  assert.match(workflow, /if \[ "\$version" = "\$stable_version" \]/, "the republish branch is explicit");
   assert.match(workflow, /::warning::\$message/);
   assert.match(workflow, /TAG_SKIPPED=1/);
   assert.match(workflow, /git tag -f "\$PRODUCT" "\$head"/);
