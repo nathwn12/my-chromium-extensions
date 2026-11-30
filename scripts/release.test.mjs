@@ -86,6 +86,9 @@ function fixture({ versions = { alpha: "1.2.3", beta: "2.4.5" }, overrides = {},
   const noHooks = join(base, "nohooks");
   mkdirSync(noHooks, { recursive: true });
   assert.equal(git(["config", "core.hooksPath", noHooks], dir).status, 0);
+  // A CI runner has no ambient identity, and the CLI commits without -c flags.
+  assert.equal(git(["config", "user.name", "Release Test"], dir).status, 0);
+  assert.equal(git(["config", "user.email", "release@example.com"], dir).status, 0);
   assert.equal(git(["add", "-A"], dir).status, 0);
   assert.equal(git(["commit", "-qm", "init"], dir).status, 0);
   let remoteDir = null;
