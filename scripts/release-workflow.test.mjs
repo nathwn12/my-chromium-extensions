@@ -17,23 +17,35 @@ test("dispatch is the only entry point", () => {
   assert.match(workflow, /Pushing a tag by hand starts nothing/);
 });
 
+test("resolve exposes only the product; no versioned tag or tag input exists", () => {
+  assert.match(workflow, /outputs:\s*\n\s+product: \${{ steps.resolve.outputs.product }}\s*\n\s+steps:/);
+  assert.doesNotMatch(workflow, /versioned/);
+  assert.doesNotMatch(workflow, /^      tag:/m);
+  assert.doesNotMatch(workflow, /Create versioned release tag/);
+  assert.doesNotMatch(workflow, /check-tag-version\.mjs/);
+  assert.doesNotMatch(workflow, /\${TAG##\*@}/);
+  assert.doesNotMatch(workflow, /\${TAG:-}/);
+});
+
 test("release workflow builds and publishes only the selected product", () => {
-  assert.ok(workflow.includes('PRODUCT: ${{ needs.resolve.outputs.product }}'));
-  assert.ok(workflow.includes('case "$PRODUCT" in'));
-  assert.ok(workflow.includes('unzip -l "dist/$PRODUCT.zip"'));
-  assert.ok(workflow.includes('TAG: ${{ needs.resolve.outputs.tag }}'));
-  assert.ok(workflow.includes('publish "$PRODUCT" "$TAG"'));
+  assert.ok(workflow.includes('PRODUCT: \${{ needs.resolve.outputs.product }}'));
+  assert.ok(workflow.includes('case "\$PRODUCT" in'));
+  assert.ok(workflow.includes('unzip -l "dist/\$PRODUCT.zip"'));
+  assert.ok(workflow.includes('publish "\$PRODUCT"'));
+  assert.ok(workflow.includes('gh release view "\$PRODUCT"'));
   assert.doesNotMatch(workflow, /publish audio-normalizer audio-normalizer/);
   assert.doesNotMatch(workflow, /publish slowed-reverb slowed-reverb/);
   assert.doesNotMatch(workflow, /publish crunchy-presence crunchy-presence/);
   assert.doesNotMatch(workflow, /publish youtube-music-presence youtube-music-presence/);
 });
 
-test("release workflow generates the body from the manifest", () => {
-  assert.match(workflow, /body="\$\(node scripts\/release-body\.mjs "\$pkg" "\$tag"\)"/);
+test("release workflow generates the body from the manifest without a tag argument", () => {
+  assert.match(workflow, /body="\$\(node scripts\/release-body\.mjs "\$pkg"\)"/);
+  assert.doesNotMatch(workflow, /release-body\.mjs "\$pkg" "\$tag"/);
   assert.match(workflow, /title="\$\(name "\$pkg"\) \$\(version "\$pkg"\)"/);
-  assert.match(workflow, /gh release view "\$tag"/);
-  assert.match(workflow, /gh release upload "\$tag" "dist\/\$pkg\.zip" --clobber/);
+  assert.match(workflow, /gh release edit "\$pkg" --title "\$title" --notes "\$body"/);
+  assert.match(workflow, /gh release create "\$pkg" --title "\$title" --notes "\$body" --target/);
+  assert.match(workflow, /gh release upload "\$pkg" "dist\/\$pkg\.zip" --clobber/);
 });
 
 test("release workflow checks the shipped zip before publishing", () => {
@@ -41,8 +53,8 @@ test("release workflow checks the shipped zip before publishing", () => {
 });
 
 test("release workflow uses one concurrency group per product", () => {
-  assert.match(workflow, /  release:\n    needs: resolve\n    permissions:\n      contents: write\n      checks: read\n    concurrency:\n      group: release-\$\{\{ needs\.resolve\.outputs\.product \}\}\n      cancel-in-progress: false/);
-  assert.match(workflow, /product: \$\{\{ steps\.resolve\.outputs\.product \}\}/);
+  assert.match(workflow, /  release:\n    needs: resolve\n    permissions:\n      contents: write\n      checks: read\n    concurrency:\n      group: release-\${{ needs\.resolve\.outputs\.product }}\n      cancel-in-progress: false/);
+  assert.match(workflow, /product: \${{ steps\.resolve\.outputs\.product }}/);
 });
 
 test("permissions are least-privilege per job", () => {
@@ -52,81 +64,69 @@ test("permissions are least-privilege per job", () => {
   assert.match(sweep, /^permissions:\n  contents: read$/m);
 });
 
-test("release workflow owns creation of annotated versioned tags", () => {
-  assert.match(workflow, /id: create-tag/);
-  assert.match(workflow, /git -c user\.name=github-actions\[bot\] -c user\.email=41898282\+github-actions\[bot\]@users\.noreply\.github\.com tag -a "\$TAG" "\$head" -m "\$PRODUCT \$\{TAG##\*@\}"/);
-  assert.doesNotMatch(workflow, /git tag "\$TAG" "\$head"/);
-  assert.match(workflow, /points at commit \$existing; checked-out commit is \$head/);
-  assert.match(workflow, /echo "TAG_ATTEMPTED=1" >> "\$GITHUB_ENV"/);
-  assert.match(workflow, /echo "TAG_CREATED=1" >> "\$GITHUB_ENV"/);
-  assert.match(workflow, /echo "RELEASE_ATTEMPTED=1" >> "\$GITHUB_ENV"/);
-  assert.ok(workflow.indexOf("id: create-tag") < workflow.indexOf("name: Version coherence"));
-});
-
-test("a pre-existing versioned tag is reused or refused on the dereferenced commit", () => {
-  assert.match(workflow, /refs\/release-check\/\$TAG\^\{commit\}/);
-  assert.match(workflow, /A published version is immutable; refusing to move it/);
-  assert.match(workflow, /reusing it without rewriting/);
-  assert.doesNotMatch(workflow, /git tag -f "\$TAG"/);
-});
-
-test("cleanup runs in the publishing job, release first, then dereferences the tag", () => {
-  assert.match(workflow, /name: Clean up this run's partial release and tag\n\s+if: \$\{\{ failure\(\) \|\| cancelled\(\) \}\}/);
-  assert.doesNotMatch(workflow, /^  cleanup:/m);
-  assert.match(workflow, /if \[ "\$\{RELEASE_ATTEMPTED:-\}" = "1" \][\s\S]*gh release delete "\$TAG" --yes[\s\S]*if \[ "\$\{TAG_ATTEMPTED:-\}" = "1" \][\s\S]*git push "\$remote" --delete "refs\/tags\/\$TAG"/);
-  assert.match(workflow, /refs\/cleanup-check\/\$TAG\^\{commit\}/);
-  assert.match(workflow, /"\$tag_commit" = "\$head"/);
-  assert.match(workflow, /! gh release view "\$TAG"/);
-});
-
-test("dry run probes an annotated tag ref and skips publishing", () => {
-  assert.match(workflow, /name: Probe token push capability \(dry run only\)/);
-  assert.match(workflow, /git -c user\.name=github-actions\[bot\] -c user\.email=41898282\+github-actions\[bot\]@users\.noreply\.github\.com tag -a "\$probe" "\$GITHUB_SHA" -m "\$PRODUCT dry-run probe"/);
+test("only the dry-run probe creates an annotated tag, with an explicit identity", () => {
+  const identity = "git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a";
+  const lines = workflow.split("\n").filter((line) => line.includes("tag -a"));
+  assert.equal(lines.length, 1, "the probe is the only annotated tag command");
+  assert.ok(lines[0].includes(identity), lines[0]);
   assert.match(workflow, /refs\/tags\/\$PRODUCT-dryrun-\$GITHUB_RUN_ID/);
-  assert.match(workflow, /name: Overwrite selected release\n\s+if: \$\{\{ !inputs\.dry_run \}\}/);
-  assert.match(workflow, /name: Version coherence/);
+  assert.match(workflow, /name: Overwrite selected release\n\s+if: \${{ !inputs\.dry_run }}/);
 });
 
-
-test("tag version is asserted early, including in dry runs", () => {
-  assert.match(workflow, /name: Assert tag version matches manifest\n\s+if: \$\{\{ needs\.resolve\.outputs\.versioned == 'true' \}\}/);
-  assert.match(workflow, /node scripts\/check-tag-version\.mjs "\$PRODUCT" "\$TAG"/);
-  const asserted = workflow.indexOf("name: Assert tag version matches manifest");
-  const tagged = workflow.indexOf("name: Create versioned release tag");
-  const coherence = workflow.indexOf("name: Version coherence");
-  assert.ok(asserted > 0 && asserted < tagged && tagged < coherence, "assertion precedes tag creation and coherence");
-});
-
-test("cleanup keeps only a complete publish of the tag", () => {
-  assert.match(workflow, /asset version \$asset_version does not match tag version \$version; removing wrong publish/);
-  assert.match(workflow, /Release \$TAG is a complete publish of \$version; kept the published record/);
-  assert.doesNotMatch(workflow, /already has \$PRODUCT\.zip; kept the published record/);
-});
-test("versioned dispatch verifies ref ancestry and green CI before publishing", () => {
+test("dispatch SHA ancestry and green CI gate every publish, not a versioned branch", () => {
   assert.match(workflow, /sha:\n\s+description:[^\n]*\n\s+required: true\n\s+type: string/);
+  assert.match(workflow, /name: Assert dispatch SHA and main ancestry\n\s+if: \${{ github\.event_name == 'workflow_dispatch' }}/);
   assert.match(workflow, /Missing dispatch sha: an explicit main HEAD sha is required; refusing to publish/);
   assert.match(workflow, /checked-out HEAD is \$head but inputs\.sha is \$SHA/);
   assert.match(workflow, /git merge-base --is-ancestor "\$head" "\$main"/);
+  assert.match(workflow, /name: Require green CI on main at the dispatch SHA\n\s+if: \${{ github\.event_name == 'workflow_dispatch' }}/);
   assert.match(workflow, /select\(\.name=="root-gate"\)/);
-  assert.ok(workflow.indexOf("Require green CI") < workflow.indexOf("Create versioned release tag"));
+  const gate = workflow.indexOf("Require green CI");
+  assert.ok(gate > 0 && gate < workflow.indexOf("Overwrite selected release"));
 });
 
-test("readback and stable-pointer move are last, with a numeric semver guard", () => {
-  assert.match(workflow, /name: Verify published release and asset/);
-  assert.match(workflow, /gh release download "\$TAG" --repo "\$\{GITHUB_REPOSITORY\}" --pattern "\$PRODUCT\.zip"/);
-  assert.match(workflow, /Asset manifest version \$asset_version does not match tag version \$version/);
-  assert.match(workflow, /refs\/release-readback\/\$TAG\^\{commit\}/);
-  assert.match(workflow, /name: Move stable pointer to the published version/);
-  assert.match(workflow, /if: \$\{\{ !inputs\.dry_run && needs\.resolve\.outputs\.versioned == 'true' \}\}/);
-  assert.match(workflow, /git show "refs\/stable-check\/\$PRODUCT:packages\/\$PRODUCT\/manifest\.json"/);
+test("product tag is force-moved last, behind a numeric semver floor", () => {
+  assert.match(workflow, /name: Move product tag to the published version\n\s+if: \${{ !inputs\.dry_run }}/);
+  assert.match(workflow, /git show "refs\/tag-check\/\$PRODUCT:packages\/\$PRODUCT\/manifest\.json"/);
   assert.match(workflow, /node scripts\/semver-gt\.mjs "\$version" "\$stable_version"/);
-  assert.match(workflow, /No stable tag \$PRODUCT exists; no version floor on first publish/);
+  assert.match(workflow, /No product tag \$PRODUCT exists; no version floor on first publish/);
+  assert.match(workflow, /Product tag \$PRODUCT already points at \$head; nothing to move/);
   assert.match(workflow, /::warning::\$message/);
-  assert.match(workflow, /stable pointer left at \$stable_version because \$version is not greater than \$stable_version/);
-  assert.doesNotMatch(workflow, /Refusing to move stable pointer \$PRODUCT/);
+  assert.match(workflow, /TAG_SKIPPED=1/);
+  assert.match(workflow, /git tag -f "\$PRODUCT" "\$head"/);
   assert.match(workflow, /git push --force "\$remote" "refs\/tags\/\$PRODUCT"/);
-  assert.ok(workflow.indexOf("Move stable pointer") > workflow.indexOf("Verify published release"));
-  assert.ok(workflow.indexOf("Move stable pointer") < workflow.indexOf("Clean up this run"));
+  assert.match(workflow, /TAG_MOVED=1/);
+  const overwrite = workflow.indexOf("Overwrite selected release");
+  const moved = workflow.indexOf("Move product tag");
+  const verified = workflow.indexOf("Verify published release, asset and tag");
+  assert.ok(overwrite < moved && moved < verified, "the tag is the last mutation");
+  assert.ok(workflow.indexOf("Report incomplete publish") > verified);
+});
+
+test("readback proves the published release, the zip's own manifest and the peeled product tag", () => {
+  assert.match(workflow, /name: Verify published release, asset and tag/);
+  assert.match(workflow, /gh release download "\$PRODUCT" --repo "\${GITHUB_REPOSITORY}" --pattern "\$PRODUCT\.zip"/);
+  assert.match(workflow, /Asset manifest version \$asset_version does not match manifest version \$version at \$head/);
+  assert.ok(workflow.includes("refs/release-readback/$PRODUCT^{commit}"));
+  assert.match(workflow, /Product tag \$PRODUCT resolves to \$tag_commit, expected \$head/);
+  assert.match(workflow, /"\${TAG_SKIPPED:-}" = "1"/, "a tag left by the semver floor is a warning, not a green readback claim");
+});
+
+test("zip step captures payload output without process substitution under set -e", () => {
+  assert.doesNotMatch(workflow, /read -r -a files < </);
+  assert.match(workflow, /payload=\$\(node scripts\/payload\.mjs /);
+  assert.equal((workflow.match(/read -r -a files <<< "\$payload"/g) ?? []).length, 5);
+});
+
+test("failure reports an incomplete overwrite without deleting a live release or tag", () => {
+  assert.match(workflow, /name: Report incomplete publish on failure\n\s+if: \${{ failure\(\) \|\| cancelled\(\) }}/);
+  assert.doesNotMatch(workflow, /^  cleanup:/m);
+  assert.doesNotMatch(workflow, /gh release delete/);
+  assert.doesNotMatch(workflow, /git push "\$remote" --delete "refs\/tags\/\$PRODUCT"/);
+  assert.match(workflow, /if \[ "\${TAG_MOVED:-}" != "1" \] && \[ "\${TAG_SKIPPED:-}" != "1" \]/);
+  assert.match(workflow, /refs\/tags\/\$PRODUCT was not moved to \$head/);
+  assert.match(workflow, /::error::\$problem/);
+  assert.match(workflow, /## Incomplete release overwrite/);
 });
 
 test("orphan sweep lives in its own daily report-only workflow", () => {
@@ -137,16 +137,4 @@ test("orphan sweep lives in its own daily report-only workflow", () => {
   assert.match(sweep, /ORPHAN RELEASE \(no tag\)/);
   assert.match(sweep, /if \[ "\$STRICT" = "true" \]/);
   assert.doesNotMatch(sweep, /git push|release delete|tag -d/);
-});
-
-
-test("annotated tag commands carry an explicit committer identity", () => {
-  const identity = "git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a";
-  const lines = workflow.split("\n").filter((line) => line.includes("tag -a"));
-  assert.equal(lines.length, 2, "versioned and probe tags are the only annotated tag commands");
-  for (const line of lines) assert.ok(line.includes(identity), line);
-});
-test("resolve accepts a parseable wrong-version tag for the rehearsal", () => {
-  assert.match(workflow, /case "\$tag" in\n\s+"\$product"\|"\$product"@\*\)/);
-  assert.match(workflow, /Release tag must be \$product or \$product@<version>/);
 });
