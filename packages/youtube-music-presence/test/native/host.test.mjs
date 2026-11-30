@@ -313,6 +313,79 @@ test("a YouTube Music activity is resent after a Discord IPC disconnect and reco
   assert.equal(timers.size(), 0);
 });
 
+test("a reconnect does not replay an activity whose timestamps.end is past", async () => {
+  const { frames, send } = collect();
+  const ipc = makeFakeIpcClients();
+  const timers = fakeTimers();
+  const host = createHost({
+    send,
+    createIpcClient: ipc.createIpcClient,
+    setTimeoutImpl: timers.set,
+    clearTimeoutImpl: timers.clear,
+  });
+
+  await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "ipc" });
+
+  // A finished seconds-epoch pair: Discord would render it as an elapsed-only card.
+  const activity = {
+    name: "Muse",
+    type: 2,
+    details: "New Born",
+    timestamps: { start: 1_000_000_000, end: 1_000_060_000 },
+  };
+  await host.handle({ t: "activity", source: "youtube-music", id: "track-expired", activity });
+
+  const client = ipc.clients[0];
+  assert.deepEqual(client.sent, [activity], "the live activity was sent once");
+
+  client.ready = false;
+  client.options.onClose({ reason: "discord-closed" });
+  assert.equal(timers.size(), 1, "a reconnect is armed");
+
+  timers.fire();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(client.connects, 2, "the pipe reconnected");
+  assert.deepEqual(client.sent, [activity], "the expired pair is not replayed");
+  const reconnected = frames
+    .filter((message) => message.t === "status" && message.state === "connected")
+    .at(-1);
+  assert.equal(reconnected.sources["youtube-music"], "connected", "reconnect still reports connected");
+  host.close();
+});
+
+test("a reconnect still replays an activity whose timestamps.end is in the future", async () => {
+  const { frames, send } = collect();
+  const ipc = makeFakeIpcClients();
+  const timers = fakeTimers();
+  const host = createHost({
+    send,
+    createIpcClient: ipc.createIpcClient,
+    setTimeoutImpl: timers.set,
+    clearTimeoutImpl: timers.clear,
+  });
+
+  await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "ipc" });
+
+  // Year 2100 in seconds; still a live pair, so replay must be preserved.
+  const activity = {
+    name: "Muse",
+    type: 2,
+    details: "New Born",
+    timestamps: { start: 1_000_000_000, end: 4_102_444_800 },
+  };
+  await host.handle({ t: "activity", source: "youtube-music", id: "track-live", activity });
+
+  const client = ipc.clients[0];
+  client.ready = false;
+  client.options.onClose({ reason: "discord-closed" });
+  timers.fire();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(client.sent, [activity, activity], "a live pair is replayed on reconnect");
+  host.close();
+});
+
 test("an unexpected socket close reports waiting and reconnects with backoff that doubles", async () => {
   const { frames, send } = collect();
   const fake = makeFakeClients();
