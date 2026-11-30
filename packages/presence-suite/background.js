@@ -66,8 +66,8 @@ export const UPDATE_WINDOW_MS = 20000;
 export const MIN_GAP_MS = 1500;
 /** Playback rates off 1x are re-anchored on this cadence. */
 export const RATE_INTERVAL_MS = 2500;
-/** Minimal mode keeps one listening clock across songs; this is the stop grace. */
-export const LISTEN_GRACE_MS = 10_000;
+/** Minimal mode keeps one listening clock across songs; this is the stop window. */
+export const LISTEN_GRACE_MS = 30_000;
 /** Past this idle window the last card is cleared, not left as a paused look. */
 export const IDLE_CLEAR_MS = 300_000;
 /**
@@ -313,6 +313,7 @@ export function createWorker({
   /** Last published timed sample per source; a changed total mid-play is stale. */
   const lastTimed = new Map();
   let restored = false;
+  let hydrated = false;
   let tabsReadable = true;
   let lastIdleStage = null;
 
@@ -494,6 +495,10 @@ export function createWorker({
         backoffMs = BACKOFF_MIN_MS;
         hungCount = 0;
         setBridge(BRIDGE.CONNECTED, null, { availability: AVAILABILITY.AVAILABLE, reason: null, reasonKind: null });
+        // The worker may have slept past the stop window; a replay must use
+        // the clock now, not a timer built before the reconnect. Before boot
+        // hydration there is no trustworthy card to recompute yet.
+        if (hydrated) recompute();
         push(true);
       } else {
         setBridge(next.bridgeState, next.lastError, {
@@ -660,10 +665,18 @@ export function createWorker({
     if (playing) {
       const stored = listenSession;
       const paused = stored && stored.pausedAtMs !== null;
-      const expired = Boolean(stored) && (
-        (paused && at - stored.pausedAtMs >= LISTEN_GRACE_MS) ||
-        (!paused && stored.lastSeenMs !== null && at - stored.lastSeenMs >= LISTEN_GRACE_MS)
-      );
+      /**
+       * A live playing sample is continuity evidence by itself: the content
+       * script reports changes, not steady seconds, so a watchdog recompute or
+       * a silent 11-30 s gap over a still-playing tab is normal. The grace
+       * measures a stop (pausedAtMs) and a sample that is no longer playing;
+       * applying it to an active sample is what dropped the clock to 0:00
+       * mid-track. A session left behind past the idle window still re-anchors.
+       */
+      const stoppedAfterGrace = Boolean(stored) && paused && at - stored.pausedAtMs >= LISTEN_GRACE_MS;
+      const abandoned = Boolean(stored) && !paused && stored.lastSeenMs !== null &&
+        at - stored.lastSeenMs >= IDLE_CLEAR_MS;
+      const expired = stoppedAfterGrace || abandoned;
       const restarting = !stored || paused || expired || stored.anchorMs === null;
       listenSession = {
         anchorMs: stored && !expired && stored.anchorMs !== null ? stored.anchorMs : at,
@@ -921,25 +934,30 @@ export function createWorker({
     return out;
   }
 
-  function youtubeActivity(entry, at, listenAnchorMs) {
+  function youtubeActivity(entry, at, listenAnchorMs, keepSessionClock = false) {
     const { state, trusted } = withGuardedTotals(SOURCE_YOUTUBE_MUSIC, entry.state);
     const bias = rateBiasMs(state);
     const sampled = sampleAt(entry, entry.at);
     const anchor = sampled + bias;
     const options = displayOptions(SOURCE_YOUTUBE_MUSIC, state, listenAnchorMs);
-    const activity = buildYoutube(bias ? { ...state, at: anchor } : state, anchor, options);
-    if (activity?.timestamps) {
+    // Minimal mode's timer belongs to the session, not this pass, so a short
+    // pause keeps showing it. Only the builder's timestamp gate sees a playing
+    // sample; cache ownership still reads the real paused one.
+    const wireState = keepSessionClock ? { ...state, paused: false } : state;
+    const activity = buildYoutube(bias ? { ...wireState, at: anchor } : wireState, anchor, options);
+    if (activity?.timestamps && state.paused === false) {
       markTimed(SOURCE_YOUTUBE_MUSIC, state);
       if (trusted) rememberTotal(SOURCE_YOUTUBE_MUSIC, state, state.duration);
     }
     return activity;
   }
 
-  function crunchyActivity(state, at, listenAnchorMs) {
+  function crunchyActivity(state, at, listenAnchorMs, keepSessionClock = false) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
     const options = displayOptions(SOURCE_CRUNCHY, effective, listenAnchorMs);
-    const activity = buildCrunchy(effective, at, { synopsis: false, ...options });
-    if (activity?.timestamps) {
+    const wireState = keepSessionClock ? { ...effective, paused: false } : effective;
+    const activity = buildCrunchy(wireState, at, { synopsis: false, ...options });
+    if (activity?.timestamps && effective.paused === false) {
       markTimed(SOURCE_CRUNCHY, effective);
       if (trusted) rememberTotal(SOURCE_CRUNCHY, effective, effective.duration);
     }
@@ -993,11 +1011,14 @@ export function createWorker({
     const firstClear = stage === "clear" && lastIdleStage !== "clear";
     lastIdleStage = stage;
     const anchorMs = listenSession ? listenSession.anchorMs : null;
+    // A live session anchor keeps the uptime clock on the card even when the
+    // last sample is paused, until the 30 s stop window expires.
+    const keepSessionClock = settings.clock === CLOCK_MINIMAL && anchorMs !== null;
 
     desired[SOURCE_YOUTUBE_MUSIC] = stage === "clear" ? null
-      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs) : null;
+      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock) : null;
     desired[SOURCE_CRUNCHY] = stage === "clear" ? null
-      : crunchyUsable ? crunchyActivity(bestCrunchy, at, anchorMs) : null;
+      : crunchyUsable ? crunchyActivity(bestCrunchy, at, anchorMs, keepSessionClock) : null;
 
     persist();
     push(firstClear);
@@ -1110,7 +1131,11 @@ export function createWorker({
         lastPingAt = now();
       }
     }
-    recompute();
+    // A watchdog wake during boot can land before loadListenSession has read
+    // the stored anchor. Recomputing against a null in-memory session would
+    // re-anchor a still-playing tab and overwrite the anchor before hydration.
+    // The final recompute in start() covers this wake once hydration is done.
+    if (hydrated) recompute();
   }
 
   function setEnabled(source, next) {
@@ -1195,11 +1220,15 @@ export function createWorker({
 
   async function start() {
     await loadConfig();
+    armWatchdog();
+    // Open the local host as soon as the switches are known. Cache and tab
+    // hydration stay local and finish before the first card is built, so no
+    // first playback waits on unrelated metadata work to reach the worker.
+    if (SOURCES.some((source) => enabled[source])) ensurePort();
     await loadTotals();
     await restore();
     await loadListenSession();
-    armWatchdog();
-    if (SOURCES.some((source) => enabled[source])) ensurePort();
+    hydrated = true;
     recompute();
   }
 

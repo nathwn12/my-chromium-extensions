@@ -113,7 +113,7 @@ test("a warm exact-ID cache fills text before live metadata, with no invented el
   const card = fx.activityOf();
   assert.ok(card, "the first card goes out from the warm cache");
   assert.equal(card.details, "Warm Song", "title is filled");
-  assert.equal(card.state, "Warm Artist", "artist is filled");
+  assert.equal(card.state, "Warm Artist - Warm Album", "artist leads and the cached album is visible without artwork");
   assert.equal(card.assets, undefined, "no art is invented with the text");
   assert.equal("timestamps" in card, false, "no playhead means no timer");
 });

@@ -170,6 +170,37 @@ const SAMPLE = {
   at: NOW,
 };
 
+test("youtube detailed: a known album with no artwork reaches the state line beside the artist", () => {
+  const withAlbum = { ...SAMPLE, album: "Album Name" };
+  const detailed = buildYoutube(withAlbum, NOW, {
+    clock: CLOCK_DETAILED, listenButton: false, albumButton: false,
+  });
+  assert.equal(detailed.state, "Artist - Album Name", "the only free text slot carries both");
+  assert.equal("buttons" in detailed, false, "independent button switches still drop both buttons");
+  assert.equal("assets" in detailed, false, "no artwork means no tooltip");
+  assert.deepEqual(detailed.timestamps, { start: SEC - 60, end: SEC + 180 });
+
+  const minimal = buildYoutube(withAlbum, NOW, {
+    clock: CLOCK_MINIMAL, listenButton: false, albumButton: false, start: SEC,
+  });
+  assert.equal(minimal.state, "Artist", "Mode 1 metadata is unchanged");
+
+  const artwork = buildYoutube({
+    ...withAlbum, artworkUrl: "https://lh3.googleusercontent.com/cover",
+  }, NOW, { clock: CLOCK_DETAILED });
+  assert.equal(artwork.state, "Artist", "artist priority is preserved with artwork");
+  assert.equal(artwork.assets.large_text, "Album Name", "the cover tooltip still owns the album");
+
+  const duplicate = buildYoutube({ ...withAlbum, album: "Artist" }, NOW, { clock: CLOCK_DETAILED });
+  assert.equal(duplicate.state, "Artist", "an album equal to the artist is not duplicated");
+
+  const long = buildYoutube({
+    ...withAlbum, channel: "A".repeat(120), album: "B".repeat(120),
+  }, NOW, { clock: CLOCK_DETAILED });
+  assert.ok(long.state.length <= 128, "the combined line still fits Discord");
+  assert.ok(long.state.startsWith("A"), "the artist keeps priority when truncated");
+});
+
 // Mutation: emit an end under the minimal clock, or add the end by rebuilding
 // the pair from the current position instead of using the remembered anchor.
 test("youtube display options: minimal is start-only, detailed keeps today's exact pair", () => {

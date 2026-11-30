@@ -231,9 +231,16 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
   const albumUrl = albumPageUrl(state.albumUrl);
 
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const artwork = httpsUrl(state.artworkUrl);
+  // With artwork the album is already the cover tooltip; without it the
+  // detailed card's state line is the only text slot that can carry the album.
+  const albumInTooltip = Boolean(artwork) && Boolean(album) &&
+    !same(album, details) && !same(album, meta.name) && !(channel && same(album, channel));
   let stateLine;
   if (channel && !same(channel, details) && !same(channel, meta.name)) {
-    stateLine = channel;
+    const beside = options.clock !== CLOCK_MINIMAL && !albumInTooltip && album &&
+      !same(album, details) && !same(album, channel) && !same(album, meta.name);
+    stateLine = beside ? clampText(`${channel} - ${album}`, MAX_TEXT) || channel : channel;
   } else if (album && !same(album, details) && !same(album, meta.name)) {
     stateLine = album;
   } else {
@@ -252,7 +259,6 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
   activity.state = stateLine;
   activity.status_display_type = STATUS_DISPLAY_STATE;
 
-  const artwork = httpsUrl(state.artworkUrl);
   if (artwork) {
     activity.assets = { large_image: artwork };
     const views =

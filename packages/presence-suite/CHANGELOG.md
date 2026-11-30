@@ -4,6 +4,18 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-11-30
+
+- Mode 1's listening clock keeps counting through song changes, repeats and
+  next, and an active session survives a browser or extension restart instead
+  of starting over. Once the extension observes the stop, the clock clears
+  after 30 seconds of continuous inactivity; a tab that simply goes quiet (a
+  vanished content script looks the same as playing) still expires at the
+  five-minute idle window.
+- Mode 2 now shows detailed track progress and the album with its artist
+  whenever they are available, even if there is no artwork. The listen/watch and
+  album/artist buttons remain optional.
+
 ## [1.3.0] - 2026-11-29
 
 - Minimal mode's listening anchor now lives in `chrome.storage.local` under
