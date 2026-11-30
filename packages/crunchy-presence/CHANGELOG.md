@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-30
+
 - An ad or player iframe unloading no longer clears a still-playing episode: only the top frame's unload ends the whole tab.
 - Presence frames — including clears and pauses — now share a five-per-20-second budget with at least one second between sends.
 - Episode timers were 1000x in the future; they now show the real elapsed time. Update the local host with this release too, since it must read the same unit.

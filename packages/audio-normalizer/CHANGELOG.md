@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.0] - 2026-11-30
+
 ### Fixed
 
 - After an extension update, tabs you already have open on enabled sites switch to the new code without you reloading them.
