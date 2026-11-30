@@ -13,8 +13,6 @@ const INSTALL =
 const HOST =
   "**Native host:** run `node scripts/install-host.mjs` once from the unzipped folder to register the host for Discord.";
 const FOOTER = "This release is replaced in place on every update - the link never changes.";
-const VERSIONED_FOOTER =
-  "This versioned release stays as published - the tag never moves; newer versions appear as separate releases.";
 
 function manifestFor(product) {
   return JSON.parse(readFileSync(join(ROOT, "packages", product, "manifest.json"), "utf8"));
@@ -126,44 +124,17 @@ test("the body states the manifest's own requirements, never a retyped one", () 
   }
 });
 
-test("legacy name-only releases keep the replacement-in-place sentence", () => {
+test("every release body states replacement in place, exactly once and last", () => {
   for (const product of PRODUCTS) {
-    const body = releaseBody(product, product);
-    assert.equal(body, expectedFor(product), product + " legacy tag keeps the documented byte shape");
-    assert.ok(body.includes(FOOTER), product + " legacy body still claims replacement in place");
-    assert.equal(body.includes(VERSIONED_FOOTER), false, product + " legacy body has no versioned footer");
+    const body = releaseBody(product);
+    assert.equal(body, expectedFor(product), product + " keeps the documented byte shape");
+    assert.equal(body.split(FOOTER).length - 1, 1, product + " states it once");
+    assert.equal(body.endsWith(FOOTER), true, product + " ends with it");
   }
-});
-
-test("versioned releases do not claim replacement in place", () => {
-  for (const product of PRODUCTS) {
-    const version = manifestFor(product).version;
-    const tag = product + "@" + version;
-    const body = releaseBody(product, tag);
-    assert.equal(body.includes(FOOTER), false, product + " versioned body drops the legacy sentence");
-    assert.ok(body.includes(VERSIONED_FOOTER), product + " versioned body states immutability");
-    assert.ok(body.includes("**Version:** " + version), product + " version line still derives from the manifest");
-    assert.equal(body.endsWith(VERSIONED_FOOTER), true, product + " versioned footer is last");
-  }
-});
-
-test("a foreign tag is refused instead of silently changing the footer", () => {
-  assert.throws(() => releaseBody("presence-suite", "audio-normalizer@1.0.0"), /does not belong to presence-suite/);
   const script = join(ROOT, "scripts", "release-body.mjs");
-  const bad = spawnSync(process.execPath, [script, "presence-suite", "audio-normalizer@1.0.0"], { encoding: "utf8" });
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /does not belong to presence-suite/);
-});
-
-test("the CLI prints the versioned body verbatim", () => {
-  const script = join(ROOT, "scripts", "release-body.mjs");
-  for (const product of PRODUCTS) {
-    const tag = product + "@" + manifestFor(product).version;
-    const result = spawnSync(process.execPath, [script, product, tag], { encoding: "utf8" });
-    assert.equal(result.status, 0, product + ": " + result.stderr);
-    assert.equal(result.stdout, releaseBody(product, tag), product);
-    assert.equal(result.stdout.includes(FOOTER), false, product);
-  }
+  const extra = spawnSync(process.execPath, [script, "presence-suite", "presence-suite@1.0.0"], { encoding: "utf8" });
+  assert.equal(extra.status, 1, "a second argument is refused now that one release per product exists");
+  assert.match(extra.stderr, /usage: node scripts\/release-body\.mjs <product>/);
 });
 
 test("exactly the three nativeMessaging products carry the native host line", () => {

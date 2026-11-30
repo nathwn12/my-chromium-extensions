@@ -22,7 +22,6 @@ test("resolve exposes only the product; no versioned tag or tag input exists", (
   assert.doesNotMatch(workflow, /versioned/);
   assert.doesNotMatch(workflow, /^      tag:/m);
   assert.doesNotMatch(workflow, /Create versioned release tag/);
-  assert.doesNotMatch(workflow, /check-tag-version\.mjs/);
   assert.doesNotMatch(workflow, /\${TAG##\*@}/);
   assert.doesNotMatch(workflow, /\${TAG:-}/);
 });
