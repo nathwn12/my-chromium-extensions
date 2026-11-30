@@ -7,7 +7,7 @@ import {
   isPongOverdue,
   pickBestYoutubeTab,
 } from "../background.js";
-import { CLOCK_DETAILED, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY } from "../config.js";
+import { CLOCK_DETAILED, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY, TOTALS_KEY } from "../config.js";
 
 function fakeChrome() {
   const listeners = { message: [], alarm: [], removed: [], changed: [] };
@@ -197,7 +197,7 @@ test("minimal clock keeps one anchor across a loop, pause and song change while 
 
   sendMusic(worker, musicState({ paused: true, position: 20, at: clock }));
   assert.equal(activity().details, "Song", "the paused look keeps the last known track");
-  assert.equal("timestamps" in activity(), false, "no invented end or elapsed timer while paused");
+  assert.deepEqual(activity().timestamps, { start: SEC }, "a short pause keeps the session timer visible");
 
   clock += 2_000;
   sendMusic(worker, musicState({ position: 20, at: clock }));
@@ -233,6 +233,21 @@ test("stored settings win, corrupt falls back to minimal, and a storage change s
   }, "local");
   assert.deepEqual(activity().timestamps, { start: SEC - 10, end: SEC + 90 }, "detailed is restored live");
   assert.deepEqual(activity().buttons.map((button) => button.label), ["Listen on YouTube Music"]);
+});
+
+test("detailed mode shows a cached album beside the artist when no artwork exists", async () => {
+  const chrome = fakeChrome();
+  chrome.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+  chrome.state.local[TOTALS_KEY] = {
+    "youtube-music|abc12345678": { total: 100, at: BASE, plays: 1, album: "Album Name" },
+  };
+  const worker = createWorker({ chrome: chrome.api });
+  await worker.start();
+  sendMusic(worker, musicState()); // no live album, no artwork
+  const activity = worker.status().activities[SOURCE_YOUTUBE_MUSIC];
+  assert.equal(activity.state, "Artist - Album Name", "the cached album reaches the worker's card");
+  assert.equal("assets" in activity, false, "nothing invents cover art");
+  assert.deepEqual(activity.timestamps, { start: SEC - 10, end: SEC + 90 });
 });
 
 test("a playing tab with no track identity gets no minimal anchor; a paused tab gets no timestamps in either mode", async () => {

@@ -93,31 +93,38 @@ There are two clock modes, chosen by the Detailed clock switch in Settings:
 
 - **Minimal (default)** sends only `start`, never `end`. Discord treats that
   as an open-ended uptime timer: one listening clock keeps counting across
-  song changes, next, loops and repeats. The anchor belongs to the listening
-  session, not to a track identity, and is stored in `chrome.storage.local`
-  under `listenSession`. While playback is continuous the same anchor survives
-  a service-worker suspension, an extension reload and a browser restart.
-  With no stable identity no timer is sent rather than a guessed one.
+  song changes, next, loops and repeats. A pause or a silent gap under 30
+  seconds keeps the same start visible; after 30 continuous seconds without
+  playback the timer is hidden and the next listen starts from 0:00. The anchor
+  belongs to the listening session, not to a track identity, and is stored in
+  `chrome.storage.local` under `listenSession`. While playback is continuous,
+  or inside the 30-second stop window, the same anchor survives a service-worker
+  suspension, an extension reload and a browser restart; a session already past
+  that window is not revived. With no stable identity no timer is sent rather
+  than a guessed one.
 - **Detailed** sends `start` and `end` around the real track length and
   tracks the position inside the track; at the end of a pass the pair
-  re-anchors to the next loop.
+  re-anchors to the next loop. With no cover art, a distinct album is named
+  beside the artist in the secondary text; with artwork the album stays the
+  cover tooltip.
 
-When playback stops, the last known track stays on the card and its timestamps
-drop immediately; no "Paused" text is invented. After 10 seconds
-(`LISTEN_GRACE_MS`) with no playback the anchor is cleared, so the next play
-starts a fresh clock. After 5 minutes (`IDLE_CLEAR_MS`) the activity is cleared
-entirely instead of broadcasting a stale song all evening. Both stages are
-computed from stored timestamps, so the anchor survives a service-worker
-suspension, an extension reload and a browser restart inside the grace and
-breaks after 10 s without playback, and a worker that wakes late lands in the
-right stage without a timer. A continuing play refreshes the stored stamp at
+When playback stops, the last known track stays on the card and no "Paused"
+text is invented. In minimal mode the uptime clock keeps counting for 30
+seconds (`LISTEN_GRACE_MS`); a pause inside that window keeps the same
+`start` on the wire. After 30 continuous seconds without playback the timer is
+hidden and the anchor is cleared, so the next play starts a fresh 0:00. In
+detailed mode a paused tab still drops the pair at once. After 5 minutes
+(`IDLE_CLEAR_MS`) the activity is cleared entirely instead of broadcasting a
+stale song all evening. Both stages are computed from stored timestamps, so a
+worker that wakes late lands in the right stage without a timer: boot, reconnect
+and storage hydration keep a live session inside the 30-second window and do
+not revive one already past it. A continuing play refreshes the stored stamp at
 most once every 5 seconds (`LISTEN_PERSIST_INTERVAL_MS`); transitions write at
-once, and the grace absorbs that staleness. Because `storage.local` outlives
-the browser session, this is the only continuity you get by default and it is
-limited to the grace window: a browser opened later finds a `lastSeenMs` past
-the grace (past `IDLE_CLEAR_MS` after five minutes), so the next play starts a
-fresh clock instead of reviving yesterday's timer. No opt-in is needed to get
-no cross-session continuity; just leave the music paused or stop playing. The
+once, and the 30-second window absorbs that staleness. Because `storage.local`
+outlives the browser session, continuity is limited to that window: a browser
+opened later finds a `lastSeenMs` past it, so the next play starts a fresh clock
+instead of reviving yesterday's timer. No opt-in is needed to get no
+cross-session continuity; just leave the music paused or stop playing. The
 remembered mode setting itself also survives restarts in `storage.local`. Both
 modes still need a playing tab with a positive duration and a measured position
 before any timestamps go out.

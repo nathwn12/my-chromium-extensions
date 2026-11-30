@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ALARM_NAME,
   createWorker,
   IDLE_CLEAR_MS,
   LISTEN_GRACE_MS,
@@ -16,7 +17,9 @@ import {
   CLOCK_DETAILED,
   LISTEN_SESSION_KEY,
   SETTINGS_KEY,
+  SOURCE_CRUNCHY,
   SOURCE_YOUTUBE_MUSIC,
+  TABS_KEY,
 } from "../config.js";
 
 const BASE = 1_700_000_000_000;
@@ -90,6 +93,33 @@ async function workerAt(fx) {
   return worker;
 }
 
+/** A worker driven only through the listeners wire() registers at module load. */
+async function wiredAt(fx) {
+  const listeners = { message: [], alarm: [], port: [] };
+  fx.api.runtime.onMessage.addListener = (fn) => listeners.message.push(fn);
+  fx.api.alarms.onAlarm.addListener = (fn) => listeners.alarm.push(fn);
+  fx.port.onMessage.addListener = (fn) => listeners.port.push(fn);
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  wire(worker, fx.api);
+  await worker.start();
+  return { worker, listeners };
+}
+
+function publishMusic(fx, listeners, extra = {}, url = WATCH) {
+  const state = musicState({ ...extra, at: fx.clock.t });
+  for (const fn of listeners.message) {
+    fn(
+      { t: "presence-state", source: SOURCE_YOUTUBE_MUSIC, state },
+      { id: "extension-under-test", frameId: 0, tab: { id: 7, url } },
+      () => {}
+    );
+  }
+}
+
+function fireAlarm(fx, listeners) {
+  for (const fn of listeners.alarm) fn({ name: ALARM_NAME });
+}
+
 const stored = (fx) => fx.state.local[LISTEN_SESSION_KEY];
 const listenWrites = (fx) => fx.writes.filter(
   (entry) => entry.area === "local" && LISTEN_SESSION_KEY in entry.values
@@ -131,7 +161,7 @@ test("next, loop and repeat within the grace keep the exact anchor", async () =>
   }
 });
 
-test("a 3 s gap keeps the anchor; an 11 s gap expires it to the new now", async () => {
+test("a 3 s gap and an 11 s gap both keep the anchor while the sample is still playing", async () => {
   const fx = fakeChrome();
   const worker = await workerAt(fx);
   sendMusic(worker, musicState());
@@ -145,12 +175,208 @@ test("a 3 s gap keeps the anchor; an 11 s gap expires it to the new now", async 
   sendMusic(gapWorker, musicState());
   gap.clock.t = BASE + 11_000;
   sendMusic(gapWorker, musicState({ position: 21, at: gap.clock.t }));
-  assert.equal(stored(gap).anchorMs, BASE + 11_000, "an 11 s gap re-anchors to the new now");
-  assert.equal(activityOf(gap).timestamps.start, Math.floor((BASE + 11_000) / 1000));
-  assert.equal(LISTEN_GRACE_MS, 10_000);
+  assert.equal(stored(gap).anchorMs, BASE, "an 11 s gap is still continuous play, not a stop");
+  assert.equal(activityOf(gap).timestamps.start, SEC, "the clock keeps counting after the gap");
+  assert.equal(LISTEN_GRACE_MS, 30_000, "the stop window governs stops, not active samples");
 });
 
-test("a paused sample drops timestamps at once and clears the anchor after the grace", async () => {
+/**
+ * The watchdog and the content script are the only clocks the worker sees. A
+ * content script reports changes, not steady seconds, so a watchdog recompute
+ * over a still-playing tab is normal, not a stop. Drive both through the
+ * listeners wire() registers at module load: a reset here is the 0:00 the user
+ * sees on Discord.
+ */
+test("continuous play keeps the minimal clock across watchdog gaps and a repeat", async () => {
+  const fx = fakeChrome();
+  const { listeners } = await wiredAt(fx);
+  const publish = (position) => publishMusic(fx, listeners, { position });
+  const watchdog = () => fireAlarm(fx, listeners);
+
+  publish(10);
+  assert.equal(stored(fx).anchorMs, BASE, "the first play anchors now");
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC });
+
+  fx.clock.t = BASE + 11_000; // a silent gap inside the 30 s stop window, no page message
+  watchdog();
+  assert.equal(stored(fx).anchorMs, BASE, "a silent watchdog gap does not re-anchor a playing tab");
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "Discord keeps counting from the first play");
+
+  fx.clock.t = BASE + 60_000;
+  publish(70); // another live update on the same track
+  assert.equal(stored(fx).anchorMs, BASE, "a repeated active update keeps the session anchor");
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC });
+
+  fx.clock.t = BASE + 100_000;
+  publish(2); // the same track loops back to the start
+  assert.equal(stored(fx).anchorMs, BASE, "repeat does not re-anchor the listening clock");
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "the clock counts through the repeat");
+});
+
+/**
+ * Boot arms the watchdog and opens the port before loadListenSession runs. An
+ * alarm landing in that window must not recompute against a null in-memory
+ * session: a restored playing tab would re-anchor to now and overwrite the
+ * stored anchor before hydration reads it back as a fresh 0:00.
+ */
+test("a watchdog alarm during boot hydration cannot re-anchor the stored session", async () => {
+  const fx = fakeChrome();
+  fx.clock.t = BASE + 5_000;
+  const EXPECTED_ANCHOR = BASE;
+  fx.state.local[LISTEN_SESSION_KEY] = {
+    anchorMs: EXPECTED_ANCHOR, lastSeenMs: fx.clock.t, pausedAtMs: null,
+  };
+  // A restored Crunchyroll tab survives hydrateTabs as a live playing sample;
+  // a recompute while listenSession is still null would re-anchor it.
+  fx.state.session[TABS_KEY] = {
+    [SOURCE_CRUNCHY]: {
+      7: {
+        at: BASE,
+        entry: {
+          tabId: 7,
+          pageUrl: "https://www.crunchyroll.com/watch/G6VU774M5/episode",
+          updatedAt: BASE,
+          rankAt: BASE,
+          top: {
+            frameId: 0,
+            series: "Series", episodeTitle: "Episode",
+            seriesUrl: "https://www.crunchyroll.com/series/G6VU774M5",
+            seasonNumber: 1, episodeNumber: 2,
+            episodeUrl: "https://www.crunchyroll.com/watch/G6VU774M5/episode",
+            duration: 120, position: 10, paused: false,
+            hasVideo: true, visible: true, signals: [], receivedAt: BASE,
+          },
+          frames: {},
+        },
+      },
+    },
+  };
+
+  const alarmListeners = [];
+  fx.api.alarms.onAlarm.addListener = (fn) => alarmListeners.push(fn);
+
+  // Hold boot exactly at the loadListenSession read, after restore() has
+  // hydrated tabs but before the stored anchor reaches memory.
+  let gateReached = false;
+  let release = null;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const read = fx.api.storage.local.get;
+  fx.api.storage.local.get = async (keys) => {
+    const out = await read(keys);
+    if (keys === LISTEN_SESSION_KEY) { gateReached = true; await gate; }
+    return out;
+  };
+
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  wire(worker, fx.api);
+  const starting = worker.start();
+  for (let i = 0; i < 50 && !gateReached; i += 1) await Promise.resolve();
+  assert.equal(gateReached, true, "boot paused at the listen-session read");
+
+  // The watchdog wakes the worker while hydration is still pending.
+  assert.equal(alarmListeners.length, 1, "the alarm listener is registered");
+  for (const fn of alarmListeners) fn({ name: ALARM_NAME });
+
+  release();
+  await starting;
+
+  assert.equal(stored(fx).anchorMs, EXPECTED_ANCHOR, "the alarm did not re-anchor the stored session");
+  assert.equal(activityOf(fx)?.timestamps?.start, SEC, "the clock is not read back as a fresh 0:00");
+});
+
+/**
+ * The owner's Mode 1 contract: a short pause keeps the uptime clock visible,
+ * and only thirty continuous seconds without playback hide it and start the
+ * next listen at 0:00. The stop is measured from the first paused sample, so
+ * repeated paused keepalives cannot postpone it.
+ */
+test("a pause under 30 s keeps the timer; 30 s without playback clears it", async () => {
+  const fx = fakeChrome();
+  const { listeners } = await wiredAt(fx);
+  publishMusic(fx, listeners, { position: 10 });
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC });
+
+  fx.clock.t = BASE + 5_000;
+  publishMusic(fx, listeners, { paused: true, position: 15 });
+  assert.equal(stored(fx).pausedAtMs, BASE + 5_000, "the stop window starts at the pause");
+  assert.equal(stored(fx).anchorMs, BASE, "the session anchor is kept");
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "a short pause keeps the uptime clock visible");
+
+  fx.clock.t = BASE + 29_000;
+  fireAlarm(fx, listeners);
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "still inside the stop window");
+
+  fx.clock.t = BASE + 35_000; // thirty seconds after the pause
+  fireAlarm(fx, listeners);
+  assert.equal(stored(fx).anchorMs, null, "thirty seconds without playback clear the session");
+  assert.equal("timestamps" in activityOf(fx), false, "the timer is hidden after the stop window");
+
+  fx.clock.t = BASE + 36_000;
+  publishMusic(fx, listeners, { position: 5 });
+  assert.equal(stored(fx).anchorMs, BASE + 36_000, "the next listen starts a fresh 0:00");
+  assert.deepEqual(activityOf(fx).timestamps, { start: Math.floor((BASE + 36_000) / 1000) });
+  assert.equal(LISTEN_GRACE_MS, 30_000);
+});
+
+test("the native host opens while metadata cache hydration is still pending", async () => {
+  const fx = fakeChrome();
+  let opened = false;
+  let releaseTotals = null;
+  const totalsGate = new Promise((resolve) => { releaseTotals = resolve; });
+  const read = fx.api.storage.local.get;
+  fx.api.storage.local.get = async (keys) => {
+    const out = await read(keys);
+    if (Array.isArray(keys) && keys.includes("trackTotals")) await totalsGate;
+    return out;
+  };
+  const connect = fx.api.runtime.connectNative;
+  fx.api.runtime.connectNative = () => { opened = true; return connect(); };
+
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  const starting = worker.start();
+  // No timers: drain the few microtasks between the config read and the gate.
+  for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  assert.equal(opened, true, "the Discord host is connected before cache work finishes");
+  releaseTotals();
+  await starting;
+
+  sendMusic(worker, musicState());
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "the first card still uses the hydrated anchor");
+});
+
+test("boot and reconnect keep a live session but never revive a timed-out one", async () => {
+  const live = fakeChrome();
+  live.clock.t = BASE + 20_000;
+  live.state.local[LISTEN_SESSION_KEY] = {
+    anchorMs: BASE, lastSeenMs: BASE + 19_000, pausedAtMs: null,
+  };
+  const liveWorker = await workerAt(live);
+  sendMusic(liveWorker, musicState({ position: 19, at: live.clock.t }));
+  assert.equal(stored(live).anchorMs, BASE, "a boot inside the 30 s window resumes the clock");
+  assert.deepEqual(activityOf(live).timestamps, { start: SEC });
+
+  const stale = fakeChrome();
+  stale.clock.t = BASE + 40_000;
+  stale.state.local[LISTEN_SESSION_KEY] = {
+    anchorMs: BASE, lastSeenMs: BASE, pausedAtMs: null,
+  };
+  const staleWorker = await workerAt(stale);
+  sendMusic(staleWorker, musicState({ position: 40, at: stale.clock.t }));
+  assert.equal(stored(stale).anchorMs, BASE + 40_000, "a session past the stop window is not revived on boot");
+  assert.deepEqual(activityOf(stale).timestamps, { start: Math.floor((BASE + 40_000) / 1000) });
+
+  const fx = fakeChrome();
+  const { listeners } = await wiredAt(fx);
+  publishMusic(fx, listeners, { position: 10 });
+  publishMusic(fx, listeners, { paused: true, position: 12 });
+  assert.deepEqual(activityOf(fx).timestamps, { start: SEC }, "the paused card still shows the session clock");
+  fx.clock.t = BASE + 40_000; // past the stop window, with no fresh page message
+  for (const fn of listeners.port) fn({ t: "status", state: "connected", transport: "discord-ipc" });
+  assert.equal(stored(fx).anchorMs, null, "reconnect evaluates the elapsed stop window");
+  assert.equal("timestamps" in activityOf(fx), false, "reconnect does not replay a stale timer");
+});
+
+test("a short pause keeps the timer; 30 s later the anchor clears", async () => {
   const fx = fakeChrome();
   const worker = await workerAt(fx);
   sendMusic(worker, musicState());
@@ -159,11 +385,11 @@ test("a paused sample drops timestamps at once and clears the anchor after the g
   sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
   const paused = activityOf(fx);
   assert.equal(paused.details, "Song", "the last known track stays on the card");
-  assert.equal("timestamps" in paused, false, "no timestamps immediately on pause");
-  assert.equal(stored(fx).anchorMs, BASE, "the anchor survives inside the grace");
+  assert.deepEqual(paused.timestamps, { start: SEC }, "the session clock stays visible through a short pause");
+  assert.equal(stored(fx).anchorMs, BASE, "the anchor survives inside the stop window");
   assert.equal(stored(fx).pausedAtMs, BASE + 1_000);
 
-  fx.clock.t = BASE + 11_000;
+  fx.clock.t = BASE + 31_000;
   sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
   assert.equal(stored(fx).anchorMs, null, "the grace clears the anchor");
   assert.equal("timestamps" in activityOf(fx), false);
@@ -173,7 +399,7 @@ test("a paused sample drops timestamps at once and clears the anchor after the g
   assert.equal(stored(fx).anchorMs, BASE + 12_000, "the next play starts a fresh anchor");
 });
 
-test("a fresh worker resumes the anchor inside the grace and re-anchors past it", async () => {
+test("a fresh worker resumes the anchor after a silent gap; an idle session re-anchors", async () => {
   const resume = fakeChrome();
   sendMusic(await workerAt(resume), musicState());
   resume.clock.t = BASE + 3_000;
@@ -181,12 +407,12 @@ test("a fresh worker resumes the anchor inside the grace and re-anchors past it"
   sendMusic(resumed, musicState({ position: 13, at: resume.clock.t }));
   assert.equal(stored(resume).anchorMs, BASE, "suspension inside the grace resumes the stored anchor");
 
-  const expired = fakeChrome();
-  sendMusic(await workerAt(expired), musicState());
-  expired.clock.t = BASE + 11_000;
-  const late = await workerAt(expired);
-  sendMusic(late, musicState({ position: 21, at: expired.clock.t }));
-  assert.equal(stored(expired).anchorMs, BASE + 11_000, "suspension past the grace re-anchors");
+  const idle = fakeChrome();
+  sendMusic(await workerAt(idle), musicState());
+  idle.clock.t = BASE + IDLE_CLEAR_MS + 1_000;
+  const fresh = await workerAt(idle);
+  sendMusic(fresh, musicState({ position: 21, at: idle.clock.t }));
+  assert.equal(stored(idle).anchorMs, idle.clock.t, "a session left past the idle window re-anchors");
 });
 
 test("corrupt or missing stored sessions fall back to now without throwing", async () => {
@@ -204,11 +430,11 @@ test("corrupt or missing stored sessions fall back to now without throwing", asy
   assert.equal(stored(partial).anchorMs, BASE - 5_000, "a missing field does not discard the anchor");
 });
 
-test("paused past the grace but under five minutes keeps the card with no timestamps", async () => {
+test("paused past the stop window but under five minutes keeps the card with no timestamps", async () => {
   const fx = fakeChrome();
   const worker = await workerAt(fx);
   sendMusic(worker, musicState());
-  fx.clock.t = BASE + 11_000;
+  fx.clock.t = BASE + 31_000;
   sendMusic(worker, musicState({ paused: true, position: 20, at: fx.clock.t }));
   assert.equal(stored(fx).anchorMs, null);
   assert.equal(stored(fx).pausedAtMs, BASE, "a late stop is backdated to the stored last-seen stamp");
