@@ -1,0 +1,50 @@
+name: orphan sweep
+
+# Safety net under the cancel path that cannot be proven: report orphans, never delete.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      orphan_strict:
+        description: Fail when orphaned versioned tags or releases exist
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report orphaned versioned tags and releases
+        env:
+          GH_TOKEN: ${ github.token }
+          STRICT: ${ inputs.orphan_strict }
+        run: |
+          set -euo pipefail
+          tags="$(gh api "repos/${GITHUB_REPOSITORY}/tags?per_page=100" --paginate --jq '.[].name' | grep '@' || true)"
+          releases="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate --jq '.[].tag_name')"
+          orphan_tags=0
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            if ! grep -Fxq "$tag" <<< "$releases"; then
+              echo "ORPHAN TAG (no release): $tag"
+              orphan_tags=$((orphan_tags + 1))
+            fi
+          done <<< "$tags"
+          orphan_releases=0
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            if ! grep -Fxq "$tag" <<< "$tags"; then
+              echo "ORPHAN RELEASE (no tag): $tag"
+              orphan_releases=$((orphan_releases + 1))
+            fi
+          done <<< "$releases"
+          echo "orphan sweep: $orphan_tags tags without releases, $orphan_releases releases without tags"
+          if [ "$STRICT" = "true" ] && [ "$((orphan_tags + orphan_releases))" -gt 0 ]; then
+            echo "strict orphan sweep failed: orphans exist" >&2
+            exit 1
+          fi

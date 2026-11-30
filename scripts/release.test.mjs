@@ -122,9 +122,7 @@ test("CLI: one multi-package patch bump writes both packages and the lock", () =
   assert.match(lock, /"packages\/alpha": \{\r?\n\s+"name": "alpha",\r?\n\s+"version": "1\.2\.4"/);
   assert.match(lock, /"packages\/beta": \{\r?\n\s+"name": "beta",\r?\n\s+"version": "2\.4\.6"/);
   assert.match(lock, /"other": "keep"/, "unrelated workspace is untouched");
-  assert.match(result.stdout, /git tag -f alpha/);
-  assert.match(result.stdout, /git tag -f beta/);
-  assert.doesNotMatch(result.stdout, /git tag v\d/, "no version tag that the workflow ignores");
+  assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no local tag or push commands");
 });
 
 test("CLI: one disagreeing package blocks every package before any write", () => {
@@ -184,19 +182,15 @@ test("CLI: dirty-path refusal fires only for a path about to be written", () => 
   assert.deepEqual(snapshot(written.dir), before, "a refusal writes nothing");
 });
 
-test("CLI: --dry-run writes nothing and makes commit/tag/push no-ops", () => {
+test("CLI: --dry-run writes nothing and makes commit a no-op", () => {
   const { dir } = fixture();
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "beta", "patch", "--dry-run", "--commit", "--tag", "--push"]);
+  const result = runCli(dir, ["alpha", "beta", "patch", "--dry-run", "--commit"]);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(snapshot(dir), before, "no file changed");
   assert.match(result.stdout, /git add packages\/alpha\/manifest\.json/);
   assert.match(result.stdout, /git commit -m "release: alpha 1\.2\.4, beta 2\.4\.6"/);
-  assert.match(result.stdout, /git tag -f alpha/);
-  assert.match(result.stdout, /git tag -f beta/);
-  assert.match(result.stdout, /git push origin HEAD/);
-  assert.match(result.stdout, /git push --force origin alpha beta/);
-  assert.doesNotMatch(result.stdout, /git tag v\d/);
+  assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no tag or push commands in the plan");
   assert.match(git(["log", "-1", "--pretty=%s"], dir).stdout, /^init$/m, "no commit was made");
   assert.equal(git(["tag", "-l"], dir).stdout.trim(), "", "no tag was made");
 });
@@ -217,26 +211,17 @@ test("CLI: --commit stages only the written files", () => {
   assert.match(git(["status", "--porcelain"], dir).stdout, /README\.md/, "unrelated file stays unstaged");
 });
 
-test("CLI: --tag needs --commit and --push needs both", () => {
-  for (const args of [["alpha", "patch", "--tag"], ["alpha", "patch", "--commit", "--push"], ["alpha", "patch", "--push"]]) {
-    const { dir } = fixture();
-    const before = snapshot(dir);
-    const result = runCli(dir, args);
-    assert.notEqual(result.status, 0, args.join(" "));
-    assert.match(result.stderr, /requires --commit/);
-    assert.deepEqual(snapshot(dir), before);
+test("CLI: --tag and --push are gone; --commit leaves tags alone", () => {
+  const { dir } = fixture();
+  for (const flag of ["--tag", "--push"]) {
+    const result = runCli(dir, ["alpha", "patch", flag]);
+    assert.notEqual(result.status, 0, flag);
+    assert.match(result.stderr, /unknown flag/);
   }
-});
-
-test("CLI: --commit --tag --push pushes HEAD and the stable tags", () => {
-  const { base, dir, remoteDir } = fixture({ remote: true });
-  const result = runCli(dir, ["alpha", "beta", "patch", "--commit", "--tag", "--push"]);
+  const committed = fixture();
+  const result = runCli(committed.dir, ["alpha", "patch", "--commit"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /git push origin HEAD/);
-  assert.match(result.stdout, /git push --force origin alpha beta/);
-  assert.equal(git(["log", "-1", "--pretty=%s"], dir).stdout.trim(), "release: alpha 1.2.4, beta 2.4.6");
-  assert.deepEqual(git(["tag", "-l"], dir).stdout.trim().split("\n").sort(), ["alpha", "beta"]);
-  assert.deepEqual(git(["--git-dir=" + remoteDir, "tag", "-l"], base).stdout.trim().split("\n").sort(), ["alpha", "beta"]);
+  assert.equal(git(["tag", "-l"], committed.dir).stdout.trim(), "", "no tag created locally");
 });
 
 test("CLI: CRLF files keep their line endings", () => {
@@ -324,7 +309,7 @@ test("lib: buildPlan and validatePlan agree on writes, tags and commit message",
   }
   const plan = lib.buildPlan({ pkgs: ["alpha", "beta"], bump: "patch", date: "2026-11-28", files });
   assert.deepEqual(lib.validatePlan(plan), []);
-  assert.deepEqual(plan.tags, ["alpha", "beta"]);
+  assert.equal("tags" in plan, false, "the plan carries no tags");
   assert.equal(plan.commitMessage, "release: alpha 1.2.4, beta 2.4.6");
   assert.deepEqual(plan.writes.map((write) => write.path), [
     "packages/alpha/manifest.json",
@@ -335,10 +320,69 @@ test("lib: buildPlan and validatePlan agree on writes, tags and commit message",
     "packages/beta/CHANGELOG.md",
     "bun.lock",
   ]);
-  assert.match(lib.validatePlan({ ...plan, tags: ["v1.2.4"] }).join(" "), /tag/);
+  assert.match(lib.validatePlan({ ...plan, writes: [] }).join(" "), /writes/);
   files["packages/beta/manifest.json"] = JSON.stringify({ name: "beta", version: "2.4.5" }).replace("2.4.5", "7.7.7");
   assert.throws(
     () => lib.buildPlan({ pkgs: ["alpha", "beta"], bump: "patch", date: "2026-11-28", files }),
     /beta/,
   );
+});
+
+test("CLI: --dry-run names the versioned release channel and the stable pointer", () => {
+  const { dir } = fixture();
+  const before = snapshot(dir);
+  const result = runCli(dir, ["alpha", "patch", "--dry-run"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /alpha@<version> release created by \.github\/workflows\/release\.yml/);
+  assert.match(result.stdout, /stable pointer overwritten in place by the release workflow/);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test("CLI: --release refuses a dirty tree with a named reason", () => {
+  const { dir } = fixture();
+  writeFileSync(join(dir, "scratch-dirty.txt"), "scratch\n");
+  const before = snapshot(dir);
+  const result = runCli(dir, ["alpha", "1.2.3", "--release"]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /refusing to dispatch: working tree is dirty/);
+  assert.match(result.stderr, /scratch-dirty\.txt/);
+  assert.deepEqual(snapshot(dir), before);
+});
+
+test("CLI: --release refuses a version that is not in the manifest", () => {
+  const { dir } = fixture();
+  const result = runCli(dir, ["alpha", "9.9.9", "--release"]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /does not match packages\/alpha\/manifest\.json version 1\.2\.3/);
+});
+
+test("CLI: --release needs one package with its current explicit version", () => {
+  const { dir } = fixture();
+  for (const args of [["alpha", "patch", "--release"], ["alpha", "beta", "1.2.3", "--release"]]) {
+    const result = runCli(dir, args);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /--release needs exactly one package/);
+  }
+});
+
+test("CLI: --release verifies the workflow before moving the stable pointer", () => {
+  const source = readFileSync(join(SCRIPTS, "release.mjs"), "utf8");
+  const main = source.indexOf("const { pkgs, bump, flags, dryRun }");
+  const block = source.slice(source.indexOf('if (flags.has("--release")) {', main), source.indexOf("\nlet plan;", main));
+  assert.match(block, /"workflow", "run"/);
+  assert.match(block, /"run", "watch"/);
+  assert.match(block, /"release", "view"/);
+  assert.match(block, /"api"/);
+  assert.ok(block.indexOf('"workflow", "run"') < block.indexOf('"run", "watch"'), "dispatch precedes the wait");
+  assert.ok(block.indexOf('"run", "watch"') < block.indexOf('"release", "view"'), "wait precedes readback");
+  assert.doesNotMatch(block, /tag", "-f"|push", "--force"/, "--release never moves a tag locally");
+  assert.match(block, /stable pointer \$\{pkg\} was NOT moved/);
+});
+
+test("semver-gt compares numeric triples in both directions", () => {
+  const compare = (a, b) => spawnSync(process.execPath, [join(SCRIPTS, "semver-gt.mjs"), a, b], { encoding: "utf8", windowsHide: true });
+  assert.equal(compare("1.10.0", "1.9.0").status, 0, "1.10.0 over 1.9.0 is allowed");
+  assert.equal(compare("1.9.0", "1.10.0").status, 1, "1.9.0 over 1.10.0 is refused");
+  assert.equal(compare("1.3.1", "1.3.0").status, 0);
+  assert.equal(compare("1.3.0", "1.3.0").status, 1);
 });
