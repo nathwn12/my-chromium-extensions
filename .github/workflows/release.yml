@@ -205,23 +205,28 @@ jobs:
           rm -rf dist && mkdir -p dist
           case "$PRODUCT" in
             audio-normalizer)
-              read -r -a files < <(node scripts/payload.mjs audio-normalizer)
+              payload=$(node scripts/payload.mjs audio-normalizer)
+              read -r -a files <<< "$payload"
               (cd packages/audio-normalizer && zip -r ../../dist/audio-normalizer.zip "${files[@]}")
               ;;
             slowed-reverb)
-              read -r -a files < <(node scripts/payload.mjs slowed-reverb)
+              payload=$(node scripts/payload.mjs slowed-reverb)
+              read -r -a files <<< "$payload"
               (cd packages/slowed-reverb && zip -r ../../dist/slowed-reverb.zip "${files[@]}")
               ;;
             crunchy-presence)
-              read -r -a files < <(node scripts/payload.mjs crunchy-presence)
+              payload=$(node scripts/payload.mjs crunchy-presence)
+              read -r -a files <<< "$payload"
               (cd packages/crunchy-presence && zip -r ../../dist/crunchy-presence.zip "${files[@]}")
               ;;
             youtube-music-presence)
-              read -r -a files < <(node scripts/payload.mjs youtube-music-presence)
+              payload=$(node scripts/payload.mjs youtube-music-presence)
+              read -r -a files <<< "$payload"
               (cd packages/youtube-music-presence && zip -r ../../dist/youtube-music-presence.zip "${files[@]}")
               ;;
             presence-suite)
-              read -r -a files < <(node scripts/payload.mjs presence-suite)
+              payload=$(node scripts/payload.mjs presence-suite)
+              read -r -a files <<< "$payload"
               (cd packages/presence-suite && zip -r ../../dist/presence-suite.zip "${files[@]}")
               ;;
             *) echo "Unsupported product: $PRODUCT" >&2; exit 1 ;;

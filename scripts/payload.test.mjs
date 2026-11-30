@@ -62,7 +62,7 @@ test("the release workflow zips the derived payload, not a retyped list", () => 
   for (const product of PRODUCTS) {
     const zipIndex = rows.findIndex((row) => row.includes("dist/" + product + ".zip") && row.includes("zip -r"));
     assert.ok(zipIndex >= 0, product + " has a zip line");
-    const block = rows.slice(Math.max(0, zipIndex - 1), zipIndex + 1).join("\n");
+    const block = rows.slice(Math.max(0, zipIndex - 2), zipIndex + 1).join("\n");
     assert.ok(
       block.includes("payload.mjs " + product),
       product + " derives its file list from scripts/payload.mjs",
