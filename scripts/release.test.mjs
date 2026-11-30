@@ -414,6 +414,8 @@ test("CLI: --release verifies the workflow before moving the stable pointer", ()
   assert.match(block, /"run", "watch"/);
   assert.match(block, /"release", "view"/);
   assert.match(block, /tagCommit\(tag\)/, "the tag readback is peeled before it is compared");
+  assert.match(block, /404\|Not Found/i, "a run that has not appeared yet is retried, not reported as failed");
+  assert.match(source, /function sleep\(ms\)/, "the retry waits between attempts");
   assert.match(block, /refText !== head/, "the peeled commit must equal the dispatch SHA");
   const helper = source.slice(source.indexOf("function tagCommit"), source.indexOf("function run("));
   assert.match(helper, /git\/ref\/tags\//, "reads the tag ref");
