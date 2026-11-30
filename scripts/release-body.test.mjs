@@ -205,8 +205,8 @@ test("presence-suite is supported with its real body and required install files"
   assert.ok(body.startsWith(manifest.description), "body opens with the package's real description");
   assert.ok(body.includes(`**Version:** ${manifest.version}`), "version comes from the manifest");
   assert.ok(body.includes(HOST), "nativeMessaging presence-suite requires the native host line");
-  assert.ok(body.includes("\`manifest.json\`"), "body names manifest.json as an install file");
-  assert.ok(body.includes("\`node scripts/install-host.mjs\`"), "body names the host installer as an install file");
+  assert.ok(body.includes("`manifest.json`"), "body names manifest.json as an install file");
+  assert.ok(body.includes("`node scripts/install-host.mjs`"), "body names the host installer as an install file");
 });
 
 test("the CLI prints the body verbatim and exits 1 for an unknown product", () => {

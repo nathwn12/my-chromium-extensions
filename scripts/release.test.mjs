@@ -74,7 +74,11 @@ function fixture({ versions = { alpha: "1.2.3", beta: "2.4.5" }, overrides = {},
     "",
   ].join(eol);
   writeFileSync(join(dir, "bun.lock"), lock);
-  for (const [rel, content] of Object.entries(overrides)) writeFileSync(join(dir, rel), content);
+  for (const [rel, content] of Object.entries(overrides)) {
+    const target = join(dir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
 
   assert.equal(git(["init", "-q"], dir).status, 0);
   // Detach from the machine's global core.hooksPath: a commit-message hook must
@@ -128,6 +132,35 @@ test("CLI: one multi-package patch bump writes both packages and the lock", () =
   assert.match(lock, /"packages\/beta": \{\r?\n\s+"name": "beta",\r?\n\s+"version": "2\.4\.6"/);
   assert.match(lock, /"other": "keep"/, "unrelated workspace is untouched");
   assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no local tag or push commands");
+});
+
+test("CLI: a package that dates its version in RESEARCH.md gets that row from the bump", () => {
+  const research = [
+    "# Research notes", "",
+    "| Date | Claim | Evidence |",
+    "| --- | --- | --- |",
+    "| 2026-01-01 | The package version is 1.2.3. | manifest, package, lock and changelog |",
+    "",
+  ].join("\n");
+  const { dir } = fixture({ overrides: { "packages/alpha/docs/RESEARCH.md": research } });
+  const result = runCli(dir, ["alpha", "minor"]);
+  assert.equal(result.status, 0, result.stderr);
+  const rows = read(dir, "packages/alpha/docs/RESEARCH.md")
+    .split(/\r?\n/)
+    .filter((line) => line.includes("The package version is"));
+  assert.equal(rows.length, 2, "the earlier row survives and the new one is appended");
+  assert.match(rows[0], /1\.2\.3/, "history is not rewritten");
+  assert.match(rows[1], new RegExp("\\| " + today + " \\| The package version is 1\\.3\\.0\\."), "records the version after the bump");
+  assert.match(result.stdout, /docs\/RESEARCH\.md: recorded 1\.3\.0/, "the write is reported");
+});
+
+test("CLI: RESEARCH.md without version rows is not rewritten", () => {
+  const research = "# Research notes\n\n| Date | Claim | Evidence |\n| --- | --- | --- |\n| 2026-01-01 | Selectors are layered. | peer |\n";
+  const { dir } = fixture({ overrides: { "packages/alpha/docs/RESEARCH.md": research } });
+  const result = runCli(dir, ["alpha", "patch"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(read(dir, "packages/alpha/docs/RESEARCH.md"), research);
+  assert.doesNotMatch(result.stdout, /RESEARCH\.md/, "a file with no version rows is not a write");
 });
 
 test("CLI: one disagreeing package blocks every package before any write", () => {

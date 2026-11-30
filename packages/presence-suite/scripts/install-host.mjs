@@ -41,7 +41,7 @@ export function regError(args, error) {
     ? new Error(`reg ${args[0]} timed out after ${REG_TIMEOUT_MS} ms`)
     : new Error(
         `reg ${args[0]} failed (${error?.code ?? 'unknown'}): ${
-          (error?.stderr || error?.stdout || error?.message).toString().trim().split('\n')[0]
+          String(error?.stderr || error?.stdout || error?.message || 'unknown').trim().split('\n')[0]
         }`,
       );
   wrapped.name = timedOut ? 'RegTimeoutError' : 'Error';

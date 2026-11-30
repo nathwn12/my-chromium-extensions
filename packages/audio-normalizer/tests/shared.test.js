@@ -11,11 +11,9 @@ const {
   getLegacySiteKey,
   legacySiteStorageKey,
   siteStorageKey,
-  migrateActiveSites,
   migrateSiteSettings,
+  migrateLegacyToRecord,
   normalizeSiteRecord,
-  setSiteConfig,
-  setSiteEnabled,
 } = require('../shared.js');
 
 test('getSiteKey collapses localhost ports', () => {
@@ -39,14 +37,13 @@ test('getLegacySiteKey is the read-only collapsed fallback', () => {
   assert.equal(siteStorageKey('alice.github.io'), 'site:alice.github.io');
 });
 
-test('migrateActiveSites keeps enabled site keys', () => {
-  assert.deepEqual(migrateActiveSites({
+test('legacy active enables migrate into a product record', () => {
+  const rec = migrateLegacyToRecord({}, {
     'www.youtube.com': true,
     'music.youtube.com': true,
     'ignored.example.com': false,
-  }), {
-    'youtube.com': true,
-  });
+  }, {}, 'youtube.com');
+  assert.deepEqual(rec, normalizeSiteRecord({ enabled: true, gainDb: 0, seq: 0, mirror: true, seen: true }));
 });
 
 test('migrateSiteSettings preserves gain and clamps values', () => {
@@ -67,12 +64,9 @@ test('migrateSiteSettings defaults gain for legacy booleans', () => {
   });
 });
 
-test('setSiteConfig updates a normalized site entry', () => {
-  assert.deepEqual(setSiteConfig({}, {}, 'www.youtube.com', {
-    enabled: true,
-    gainDb: 2.25,
-  }), {
-    'youtube.com': { enabled: true, gainDb: 2.5 },
+test('product record clamps gain on write', () => {
+  assert.deepEqual(normalizeSiteRecord({ enabled: true, gainDb: 2.25, seq: 1, mirror: true }), {
+    enabled: true, gainDb: 2.5, seq: 1, mirror: true, excluded: false, seen: true,
   });
 });
 
@@ -88,10 +82,12 @@ test('getSiteConfig reads legacy and normalized state', () => {
   });
 });
 
-test('setSiteEnabled toggles the normalized site key', () => {
-  assert.deepEqual(setSiteEnabled({
-    'www.youtube.com': true,
-  }, 'music.youtube.com', false), {});
+test('product record carries the toggled enabled field', () => {
+  const before = normalizeSiteRecord({ enabled: true, gainDb: 0, seq: 1, mirror: true });
+  const after = normalizeSiteRecord({ ...before, enabled: false, seq: before.seq + 1, mirror: false });
+  assert.equal(after.enabled, false);
+  assert.equal(after.mirror, false);
+  assert.equal(after.seq, before.seq + 1);
 });
 
 test('clampGainDb snaps and bounds gain values', () => {
@@ -113,71 +109,35 @@ test('unset sites are fully disabled with default gain', () => {
   });
 });
 
-test('stored per-site settings round-trip unchanged', () => {
-  const stored = setSiteConfig({}, {}, 'www.youtube.com', {
-    enabled: true,
-    gainDb: 3,
-  });
-  assert.deepEqual(stored, {
-    'youtube.com': { enabled: true, gainDb: 3 },
-  });
-  assert.deepEqual(getSiteConfig(stored, {}, 'music.youtube.com'), {
-    siteKey: 'music.youtube.com',
-    enabled: true,
-    gainDb: 3,
-  });
+test('per-site record round-trips through its site: key', () => {
+  const stored = { 'site:youtube.com': normalizeSiteRecord({ enabled: true, gainDb: 3, seq: 1, mirror: true }) };
+  const read = normalizeSiteRecord(stored['site:youtube.com']);
+  assert.deepEqual(read, { enabled: true, gainDb: 3, seq: 1, mirror: true, excluded: false, seen: true });
+  assert.deepEqual(getSiteConfig({}, {}, 'music.youtube.com').gainDb, 0);
 });
 
-test('disabling a site preserves its stored gain', () => {
-  const enabled = setSiteConfig({}, {}, 'youtube.com', {
-    enabled: true,
-    gainDb: 4,
-  });
-  const disabled = setSiteConfig(enabled, {}, 'youtube.com', { enabled: false });
-  assert.deepEqual(disabled, {
-    'youtube.com': { enabled: false, gainDb: 4 },
-  });
-  assert.deepEqual(getSiteConfig(disabled, {}, 'youtube.com'), {
-    siteKey: 'youtube.com',
-    enabled: false,
-    gainDb: 4,
-  });
+test('product disable preserves the stored gain', () => {
+  const enabled = normalizeSiteRecord({ enabled: true, gainDb: 4, seq: 1, mirror: true });
+  const disabled = normalizeSiteRecord({ ...enabled, enabled: false, seq: 2, mirror: false });
+  assert.deepEqual(disabled, { enabled: false, gainDb: 4, seq: 2, mirror: false, excluded: false, seen: true });
+  assert.equal(disabled.gainDb, enabled.gainDb);
 });
 
-test('per-site settings survive the legacy activeSites migration', () => {
-  const stored = setSiteConfig({}, { 'music.youtube.com': true }, 'youtube.com', {
-    gainDb: 4,
-  });
-  assert.deepEqual(stored, {
-    'youtube.com': { enabled: true, gainDb: 4 },
-  });
-  assert.deepEqual(getSiteConfig({}, { 'www.youtube.com': true }, 'youtube.com'), {
-    siteKey: 'youtube.com',
-    enabled: true,
-    gainDb: 0,
-  });
+test('legacy activeSites seeds the migrated product record', () => {
+  const migrated = migrateLegacyToRecord({}, { 'music.youtube.com': true }, {}, 'youtube.com');
+  assert.deepEqual(migrated, normalizeSiteRecord({ enabled: true, gainDb: 0, seq: 0, mirror: true, seen: true }));
 });
 
-test('partial site updates never enable spuriously', () => {
-  assert.deepEqual(setSiteConfig({}, {}, 'example.com', { enabled: true }), {
-    'example.com': { enabled: true, gainDb: 0 },
-  });
-  assert.deepEqual(setSiteConfig({}, {}, 'example.com', { gainDb: -6 }), {
-    'example.com': { enabled: false, gainDb: -6 },
-  });
+test('partial product writes never enable spuriously', () => {
+  assert.equal(normalizeSiteRecord({ gainDb: 6 }).enabled, false);
+  assert.equal(normalizeSiteRecord({ enabled: true }).gainDb, 0);
+  assert.equal(normalizeSiteRecord({ gainDb: -6 }).gainDb, -6);
 });
 
-test('repeated disables converge to the same stored config', () => {
-  const enabled = setSiteConfig({}, {}, 'youtube.com', {
-    enabled: true,
-    gainDb: 4,
-  });
-  const once = setSiteConfig(enabled, {}, 'youtube.com', { enabled: false });
-  const twice = setSiteConfig(once, {}, 'youtube.com', { enabled: false });
-  assert.deepEqual(twice, once);
-  assert.deepEqual(twice, {
-    'youtube.com': { enabled: false, gainDb: 4 },
-  });
+test('repeated product disables converge', () => {
+  const once = normalizeSiteRecord({ enabled: false, gainDb: 4, seq: 2, mirror: false });
+  const twice = normalizeSiteRecord({ ...once, seq: 3 });
+  assert.deepEqual({ ...twice, seq: once.seq }, once);
 });
 
 test('migrateSiteSettings merges two raw keys that normalise to one site', () => {

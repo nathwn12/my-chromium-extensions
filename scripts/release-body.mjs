@@ -96,7 +96,7 @@ export function releaseBody(product, tag = product) {
     `**Install:** download the zip, unzip it anywhere, then Load unpacked the folder containing \`manifest.json\` in \`chrome://extensions\` with Developer mode on.`,
   );
   if (requiresNativeHost(product)) {
-    lines.push("**Native host:** run \`node scripts/install-host.mjs\` once from the unzipped folder to register the host for Discord.");
+    lines.push("**Native host:** run `node scripts/install-host.mjs` once from the unzipped folder to register the host for Discord.");
   }
   lines.push(needsLine(product));
   lines.push(`**Source:** \`packages/${product}\` in this repository. See \`packages/${product}/CHANGELOG.md\` for the full history.`);

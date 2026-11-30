@@ -6,35 +6,21 @@
 
 ## Install
 
-There is no store listing, so you load it unpacked from source. Clone the repo first:
+Load `packages/audio-normalizer` unpacked in `chrome://extensions` with Developer mode on, or load the `manifest.json` folder from an unzipped release. The shared walkthrough, including the native-host step used by the presence extensions, is in the [root install guide](../../README.md#install). There is no build step: the checked-out folder is the extension.
 
-```bash
-git clone https://github.com/nathwn12/my-chromium-extensions.git
-cd my-chromium-extensions/packages/audio-normalizer
-```
+For a repeatable copy, use a tagged release from [Releases](https://github.com/nathwn12/my-chromium-extensions/releases) rather than pinning a commit. The permissions this build requests are declared in [manifest.json](manifest.json).
 
-Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the cloned folder (the one containing `manifest.json`). For a public release, download the zip, unzip it anywhere and **Load unpacked** the folder containing `manifest.json` instead; see the [root README](../../README.md). Visit a site with audio, click the extension icon, and switch **Active** on for that site.
+### Requirements
 
-Once loaded, the extension measures the loudness of the sites you activate and moves each one toward its -20 LUFS program target and levels loud and quiet passages within each program instead of leaving loud and quiet tabs far apart. It adjusts tab audio gain locally in your browser; it asks for `storage` and `scripting`, plus read access to `http`/`https` pages so it can process their audio.
+Chrome or Brave on desktop (Chromium with Manifest V3 support); Firefox is not supported. You need access to Developer mode, and Git only if you clone the repo. The development toolchain is documented once in the [root requirements](../../README.md#requirements); this package declares no engine range of its own.
 
-### Offline or pinned
+## Use
 
-There is no build step, so the checked-out folder is the extension. To pin an exact copy:
-
-```bash
-git clone https://github.com/nathwn12/my-chromium-extensions.git
-git -C my-chromium-extensions checkout cbfa27d3d53aca4d585d81cf4cf88876ba0684e0
-```
-
-Then load `my-chromium-extensions/packages/audio-normalizer` unpacked with the steps above. The package path is unchanged. The extension only processes sites you switch on — each hostname opts in separately.
-
-## Use it
-
-Open a page that plays audio and click the extension icon. The popup names the current site. Switch **Active** on; the setting is saved per site (each hostname opts in separately), so it holds across tabs. Drag the gain slider (-12 to +12 dB) for an immediate output trim, click **Reset** to zero the gain for this site (the switch stays on), or click **Exclude site** to stop normalizing this site.
+Open a page that plays audio, click the extension icon and switch **Active** on for that site. The popup names the current site, and the setting is saved per site (each hostname opts in separately), so it holds across tabs. Drag the gain slider (-12 to +12 dB) for an immediate output trim, click **Reset** to zero the gain for this site (the switch stays on), or click **Exclude site** to stop normalizing this site.
 
 ## What you get
 
-- One **Active** **switch** per site, remembered across tabs.
+- One **Active** switch per site, remembered across tabs.
 - Human-comfort loudness: within-program levelling (dead-band AGC — no adaptation inside ±2.5 LU of the program, engagement outside it) plus slow normalisation toward a fixed **-20 LUFS** program target, driven by gated integrated loudness per ITU-R BS.1770-4 / EBU R128 and measured from the levelled signal.
 - A manual gain slider (-12 to +12 dB) with a Reset button that zeroes the gain for the site and leaves the switch on, plus a per-site exclude button; the slider is an immediate output trim, separate from the target.
 - Fully local processing: your audio never leaves the browser.
@@ -45,15 +31,13 @@ Open a page that plays audio and click the extension icon. The popup names the c
 
 ## Checks
 
-```
-npm test
+From this package directory:
+
+```sh
+bun run test
 ```
 
-## Requirements
-
-- Chrome or Brave on desktop (Chromium with Manifest V3 support). Firefox is not supported.
-- Access to enable Developer mode on `chrome://extensions`.
-- Git to clone the repo. No build step and no dependencies.
+The root gate also runs `bun run typecheck` for this package.
 
 ## Links
 

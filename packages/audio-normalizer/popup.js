@@ -179,7 +179,16 @@ function startStatusPolling() {
   statusPollStarted = true;
   setInterval(() => {
     void refreshDocumentStatus();
-  }, 750);
+  }, 1000);
+  chrome.storage.onChanged?.addListener?.((changes, area) => {
+    if (area !== 'local' || !changes) return;
+    const key = 'site:' + siteKey;
+    if (Object.prototype.hasOwnProperty.call(changes, key)
+      || Object.prototype.hasOwnProperty.call(changes, 'activeSites')
+      || Object.prototype.hasOwnProperty.call(changes, 'siteToggles')) {
+      void refreshDocumentStatus();
+    }
+  });
 }
 
 /**

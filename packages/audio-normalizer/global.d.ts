@@ -7,7 +7,6 @@ interface TabNormalizerSharedApi {
   extractHostname: (url: string) => string;
   getSiteKey: (hostname: string) => string;
   getLegacySiteKey: (hostname: string) => string;
-  migrateActiveSites: (activeSites: Record<string, boolean>) => Record<string, boolean>;
   migrateSiteSettings: (
     siteSettings: Record<string, unknown>,
     activeSites: Record<string, boolean>
@@ -17,17 +16,6 @@ interface TabNormalizerSharedApi {
     activeSites: Record<string, boolean>,
     hostnameOrSiteKey: string
   ) => { siteKey: string; enabled: boolean; gainDb: number };
-  setSiteConfig: (
-    siteSettings: Record<string, unknown>,
-    activeSites: Record<string, boolean>,
-    hostnameOrSiteKey: string,
-    updates: Record<string, unknown>
-  ) => Record<string, unknown>;
-  setSiteEnabled: (
-    activeSites: Record<string, boolean>,
-    hostnameOrSiteKey: string,
-    enabled: boolean
-  ) => Record<string, boolean>;
   getContentAction: (state: {
     enabled: boolean;
     injected: boolean;

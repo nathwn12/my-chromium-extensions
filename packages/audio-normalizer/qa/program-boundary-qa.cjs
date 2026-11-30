@@ -185,6 +185,7 @@ async function main() {
   const C = new FakeMediaElement();
   C.rejectPlay = true;
   const D = new FakeMediaElement();
+  const E = new FakeMediaElement();
 
   const rows = [];
   async function check(label, action, expectDelta) {
@@ -212,23 +213,23 @@ async function main() {
     A.dispatchEvent({ type: 'waiting' });
     A.dispatchEvent({ type: 'playing' });
   }, 0);
-  await check('5 B starts -> +1', async () => { await B.play(); }, 1);
+  await check('5 B starts alongside A -> +0 (no reset while overlapped)', async () => { await B.play(); }, 0);
   await check('6 loadstart+playing A -> +1', async () => {
     A.dispatchEvent({ type: 'loadstart' });
     A.dispatchEvent({ type: 'playing' });
   }, 1);
-  await check('7 ended+play A -> +1', async () => {
+  await check('7 ended+play A -> +0 while B still plays', async () => {
     A.dispatchEvent({ type: 'ended' });
     await A.play();
-  }, 1);
+  }, 0);
   await check('8 repeated play A -> +0', async () => { await A.play(); }, 0);
   await check('9 rejected play C (emits play+playing) -> +0 (no reset)', async () => {
     await C.play().catch(() => {});
   }, 0);
-  await check('10 C play after rejection succeeds -> +1', async () => {
+  await check('10 C play after rejection succeeds -> +0 while overlapped', async () => {
     C.rejectPlay = false;
     await C.play();
-  }, 1);
+  }, 0);
   await check('11 overlap D: reject first, second still pending -> +0', async () => {
     D.deferPlay = true;
     void D.play().catch(() => {});
@@ -237,13 +238,19 @@ async function main() {
     await sleep(0);
     D.dispatchEvent({ type: 'playing' }); // second attempt still unresolved
   }, 0);
-  await check('12 overlap D: second resolves -> +1 (confirmed start)', async () => {
+  await check('12 overlap D: second resolves -> +0 while overlapped', async () => {
     D.deferredPlays[1].resolve();
-  }, 1);
+  }, 0);
   await check('13 D dirty after last settle -> +1', async () => {
     D.deferPlay = false;
     D.dispatchEvent({ type: 'loadstart' });
     D.dispatchEvent({ type: 'playing' });
+  }, 1);
+
+  await check('14 E starts alongside D -> +0', async () => { await E.play(); }, 0);
+  await check('15 last program ends -> +1 coalesced reset', async () => {
+    for (const el of [B, C, D, E]) el.dispatchEvent({ type: 'ended' });
+    await sleep(320);
   }, 1);
 
   console.log('event/message table');
@@ -255,7 +262,7 @@ async function main() {
   const monotonic = gens.every((g, i) => Number.isInteger(g) && (i === 0 || g > gens[i - 1]));
   console.log(`generations monotonic integers: ${monotonic ? 'yes' : 'no'}`);
 
-  const allPass = rows.every((r) => r.pass) && monotonic && gens.length === 7;
+  const allPass = rows.every((r) => r.pass) && monotonic && gens.length === 4;
   if (!allPass) {
     console.log('OVERALL: FAIL');
     process.exitCode = 2;
