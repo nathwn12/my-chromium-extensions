@@ -413,7 +413,12 @@ test("CLI: --release verifies the workflow before moving the stable pointer", ()
   assert.match(block, /"workflow", "run"/);
   assert.match(block, /"run", "watch"/);
   assert.match(block, /"release", "view"/);
-  assert.match(block, /"api"/);
+  assert.match(block, /tagCommit\(tag\)/, "the tag readback is peeled before it is compared");
+  assert.match(block, /refText !== head/, "the peeled commit must equal the dispatch SHA");
+  const helper = source.slice(source.indexOf("function tagCommit"), source.indexOf("function run("));
+  assert.match(helper, /git\/ref\/tags\//, "reads the tag ref");
+  assert.match(helper, /git\/tags\//, "peels an annotated tag object");
+  assert.match(helper, /kind === "commit"/, "accepts a lightweight tag pointing at the commit");
   assert.ok(block.indexOf('"workflow", "run"') < block.indexOf('"run", "watch"'), "dispatch precedes the wait");
   assert.ok(block.indexOf('"run", "watch"') < block.indexOf('"release", "view"'), "wait precedes readback");
   assert.doesNotMatch(block, /tag", "-f"|push", "--force"/, "--release never moves a tag locally");
