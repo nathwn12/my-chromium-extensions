@@ -12,6 +12,10 @@ const USAGE =
   "usage: node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--dry-run] [--commit]\n" +
   "       node scripts/release.mjs <package> <x.y.z> --release";
 
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function fail(message) {
   console.error(`release: ${message}`);
   process.exit(1);
@@ -133,7 +137,13 @@ if (flags.has("--release")) {
     process.exit(1);
   }
   console.log(`dispatched ${tag} at ${head}: run ${id}`);
-  const watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);
+  let watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);
+  // A run dispatched seconds ago can 404 while the API catches up; that is not a
+  // failed release. Retry a bounded number of times before believing it.
+  for (let tries = 0; tries < 8 && /404|Not Found/i.test(`${watch.stdout ?? ""}${watch.stderr ?? ""}`); tries += 1) {
+    sleep(5000);
+    watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);
+  }
   if (watch.error || watch.status !== 0) {
     console.error(`release: workflow run ${id} did not succeed: ${(watch.stderr ?? watch.error?.message ?? "").trim()}`);
     console.error(`release: stable pointer ${pkg} was NOT moved`);
