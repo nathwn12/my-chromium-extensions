@@ -49,8 +49,9 @@
 
       <p id="presence-saved" class="reason" role="status" aria-live="polite"></p>
 
-      <section class="card display">
-        <h2>Display</h2>
+      <section class="card display" data-group="youtube-music">
+        <h2>YouTube Music</h2>
+        <p class="detail">These display options apply to YouTube Music only.</p>
         <label class="toggle" for="clock-detailed">
           <input id="clock-detailed" type="checkbox" switch role="switch" />
           <span>Detailed clock (track length and position)</span>
@@ -64,6 +65,11 @@
           <input id="button-album" type="checkbox" switch role="switch" checked />
           <span>Album / artist button</span>
         </label>
+      </section>
+
+      <section class="card display" data-group="crunchy">
+        <h2>Crunchyroll</h2>
+        <p class="detail">Crunchyroll always shows full details and has no display options.</p>
       </section>
 
       <section class="card diagnostics">

@@ -281,7 +281,12 @@ test("a watchdog alarm during boot hydration cannot re-anchor the stored session
   await starting;
 
   assert.equal(stored(fx).anchorMs, EXPECTED_ANCHOR, "the alarm did not re-anchor the stored session");
-  assert.equal(activityOf(fx)?.timestamps?.start, SEC, "the clock is not read back as a fresh 0:00");
+  // Crunchyroll no longer reads the YouTube Music listening anchor: its card
+  // carries its own full elapsed/end pair from the tab's measured playhead.
+  assert.deepEqual(activityOf(fx)?.timestamps, {
+    start: fx.clock.t - 10_000,
+    end: fx.clock.t + 110_000,
+  }, "the Crunchyroll card keeps its own bar, independent of the YouTube Music anchor");
 });
 
 /**
