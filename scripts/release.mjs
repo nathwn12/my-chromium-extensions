@@ -70,6 +70,22 @@ function readInputs(root, pkgs) {
   return files;
 }
 
+// The workflow tags an annotated tag object, so the ref points at the tag and
+// not at the commit. Peel it; a lightweight tag already points at the commit.
+function tagCommit(tag) {
+  const read = (path) => {
+    const result = attempt("gh", ["api", path, "--jq", ".object.type + \" \" + .object.sha"], ROOT);
+    const [kind, sha] = (result.stdout ?? "").trim().split(/\s+/);
+    return result.status === 0 && kind && sha ? { kind, sha } : null;
+  };
+  const ref = read(`repos/nathwn12/my-chromium-extensions/git/ref/tags/${tag.replace("@", "%40")}`);
+  if (!ref) return "";
+  if (ref.kind === "commit") return ref.sha;
+  if (ref.kind !== "tag") return `${ref.kind} ${ref.sha}`;
+  const peeled = read(`repos/nathwn12/my-chromium-extensions/git/tags/${ref.sha}`);
+  return peeled?.kind === "commit" ? peeled.sha : `${ref.kind} ${ref.sha}`;
+}
+
 function run(command, args, root) {
   const text = [command, ...args].join(" ");
   const result = spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true });
@@ -133,9 +149,8 @@ if (flags.has("--release")) {
     console.error(`release: stable pointer ${pkg} was NOT moved`);
     process.exit(1);
   }
-  const ref = attempt("gh", ["api", `repos/nathwn12/my-chromium-extensions/git/ref/tags/${tag.replace("@", "%40")}`, "--jq", ".object.type + \" \" + .object.sha"], ROOT);
-  const refText = (ref.stdout ?? "").trim();
-  if (ref.status !== 0 || refText !== `commit ${head}`) {
+  const refText = tagCommit(tag);
+  if (refText !== head) {
     console.error(`release: ${tag} readback points at ${refText || "(unknown)"}, expected commit ${head}`);
     console.error(`release: stable pointer ${pkg} was NOT moved`);
     process.exit(1);
