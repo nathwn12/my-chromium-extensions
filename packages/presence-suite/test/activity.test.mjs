@@ -93,18 +93,17 @@ test("crunchy activity: title and state clamp to 128, empty titles are unshowabl
   assert.equal(buildCrunchy({ series: null, episodeTitle: " " }, NOW), null);
 });
 
-// Mutation: emit the raw synopsis instead of smartTruncate's capped state line.
-test("crunchy activity: synopsis option keeps state within 128 chars", () => {
-  const long = "First sentence. " + "more words ".repeat(20);
-  const activity = buildCrunchy(
-    { series: "Series", seasonNumber: 1, episodeNumber: 5, synopsis: long },
-    NOW,
-    { synopsis: true }
-  );
+// Mutation: put the progress clock back in state, or concatenate the series
+// and episode into details instead of keeping the series name alone.
+test("crunchy activity: details is the series and state is badge plus episode title", () => {
+  const activity = buildCrunchy({
+    series: "Series", episodeTitle: "Beerus", seasonNumber: 1, episodeNumber: 8,
+    paused: false, duration: 240, position: 60,
+  }, NOW);
   assert.equal(activity.type, 3);
-  assert.equal(activity.details, "Series · S1 E5");
-  assert.ok(activity.state.length <= 128);
-  assert.ok(activity.state.endsWith("…"));
+  assert.equal(activity.details, "Series");
+  assert.equal(activity.state, "S1E8 - Beerus");
+  assert.equal(activity.state.includes("/"), false, "no progress clock in the state line");
 });
 
 // Mutation: use durationSec as the fallback when position is missing instead of 0.
@@ -147,7 +146,7 @@ test("crunchy activity: at most two buttons and https crunchyroll URLs only", ()
     pageUrl: "https://www.crunchyroll.com/watch/G6VU774M5/y",
   }, NOW);
   assert.equal(both.buttons.length, 2);
-  assert.deepEqual(both.buttons.map((button) => button.label), ["Watch Episode", "View Series"]);
+  assert.deepEqual(both.buttons.map((button) => button.label), ["Watch on Crunchyroll", "View Series"]);
   for (const button of both.buttons) {
     assert.match(button.url, /^https:\/\/[^/]*crunchyroll\.com\//);
   }
@@ -266,25 +265,24 @@ test("youtube detailed: fixed fixture is byte-identical with and without a minim
   }), detailed, "a remembered minimal start cannot leak into the detailed pair");
 });
 
-test("crunchy display options: each button switch leaves exactly the other button", () => {
-  const state = {
-    series: "Series", episodeTitle: "Episode", seasonNumber: 1, episodeNumber: 2,
-    seriesUrl: "https://www.crunchyroll.com/series/G6VU774M5",
-    episodeUrl: "https://www.crunchyroll.com/watch/G6VU774M5/x",
+// Mutation: emit a small_image with an invented key, or fill a missing field
+// with 0 or an empty string instead of omitting it.
+test("crunchy activity: artwork tooltip names the series, missing fields are omitted", () => {
+  const full = buildCrunchy({
+    series: "Series", episodeTitle: "Beerus", seasonNumber: 1, episodeNumber: 8,
+    artworkUrl: "https://img.crunchyroll.com/art.jpg",
     paused: false, duration: 240, position: 60,
-  };
-  const both = buildCrunchy(state, NOW, { listenButton: true, albumButton: true });
-  assert.deepEqual(both.buttons.map((button) => button.label), ["Watch Episode", "View Series"]);
-  assert.deepEqual(buildCrunchy(state, NOW, { listenButton: true, albumButton: false }).buttons, [both.buttons[0]]);
-  assert.deepEqual(buildCrunchy(state, NOW, { listenButton: false, albumButton: true }).buttons, [both.buttons[1]]);
-  const none = buildCrunchy(state, NOW, { listenButton: false, albumButton: false });
-  assert.equal("buttons" in none, false);
-  const minimal = buildCrunchy(state, NOW, {
-    clock: CLOCK_MINIMAL, listenButton: true, albumButton: true, start: SEC,
+  }, NOW);
+  assert.deepEqual(full.assets, {
+    large_image: "https://img.crunchyroll.com/art.jpg",
+    large_text: "Series · S1",
   });
-  assert.deepEqual(minimal.timestamps, { start: SEC });
-  assert.equal("end" in minimal.timestamps, false);
-  assert.deepEqual(buildCrunchy(state, NOW).timestamps, {
-    start: NOW - 60000, end: NOW + 180000,
-  }, "omitting options keeps the crunchy pair byte-identical");
+  assert.equal("small_image" in full.assets, false, "no invented upload key");
+
+  const bare = buildCrunchy({ series: "Series" }, NOW);
+  assert.equal(bare.details, "Series");
+  assert.equal("state" in bare, false, "no badge or episode title means no state line");
+  assert.equal("assets" in bare, false, "no artwork means no assets");
+  assert.equal("buttons" in bare, false, "no urls means no buttons");
+  assert.equal("timestamps" in bare, false, "no finite position/duration means no timer");
 });

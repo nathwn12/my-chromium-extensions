@@ -726,10 +726,13 @@ export function createWorker({
     return Number.isFinite(at) && at > 0 ? Math.floor(at / 1000) : undefined;
   }
 
-  /** One trailing argument for both pure builders; they read no storage. */
-  function displayOptions(source, state, anchorMs) {
+  /**
+   * YouTube Music only. The Crunchyroll builder has no options slot at all,
+   * so no display setting can be handed to it here by accident.
+   */
+  function youtubeDisplayOptions(state, anchorMs) {
     const start = settings.clock === CLOCK_MINIMAL
-      ? minimalStartSeconds(source, state, anchorMs)
+      ? minimalStartSeconds(SOURCE_YOUTUBE_MUSIC, state, anchorMs)
       : undefined;
     return { ...settings, start };
   }
@@ -939,7 +942,7 @@ export function createWorker({
     const bias = rateBiasMs(state);
     const sampled = sampleAt(entry, entry.at);
     const anchor = sampled + bias;
-    const options = displayOptions(SOURCE_YOUTUBE_MUSIC, state, listenAnchorMs);
+    const options = youtubeDisplayOptions(state, listenAnchorMs);
     // Minimal mode's timer belongs to the session, not this pass, so a short
     // pause keeps showing it. Only the builder's timestamp gate sees a playing
     // sample; cache ownership still reads the real paused one.
@@ -952,11 +955,13 @@ export function createWorker({
     return activity;
   }
 
-  function crunchyActivity(state, at, listenAnchorMs, keepSessionClock = false) {
+  /**
+   * Settings-free by construction: two parameters in, one builder call with
+   * exactly two arguments. There is no options object in this scope to leak.
+   */
+  function crunchyActivity(state, at) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
-    const options = displayOptions(SOURCE_CRUNCHY, effective, listenAnchorMs);
-    const wireState = keepSessionClock ? { ...effective, paused: false } : effective;
-    const activity = buildCrunchy(wireState, at, { synopsis: false, ...options });
+    const activity = buildCrunchy(effective, at);
     if (activity?.timestamps && effective.paused === false) {
       markTimed(SOURCE_CRUNCHY, effective);
       if (trusted) rememberTotal(SOURCE_CRUNCHY, effective, effective.duration);
@@ -984,9 +989,9 @@ export function createWorker({
     pruneStale(tabs.get(SOURCE_CRUNCHY), at);
     persistTabs();
 
-    // Detailed mode keeps its original shape: a paused tab publishes nothing.
-    // Minimal mode keeps the last known track as a paused look (no timestamps)
-    // until the idle window clears the activity entirely.
+    // Minimal mode keeps the last known YouTube Music track as a paused look
+    // (no timestamps) until the idle window clears it. Crunchyroll has no
+    // display setting and publishes only while playing.
     const keepPaused = settings.clock === CLOCK_MINIMAL;
     // A warm card is eligible only when the exact current ID can fill its
     // title; an arbitrary title or a stale page ID never promotes a tab.
@@ -1002,7 +1007,7 @@ export function createWorker({
     for (const [tabId, entry] of tabs.get(SOURCE_CRUNCHY)) crunchyEntries[tabId] = resolveTab(entry, at);
     const bestCrunchy = pickCrunchyTab(crunchyEntries);
     const crunchyUsable = Boolean(bestCrunchy) && !bestCrunchy.adBreak &&
-      (keepPaused || bestCrunchy.paused === false);
+      bestCrunchy.paused === false;
 
     const playing = validPlayingSample(bestYoutube?.state)
       ? bestYoutube.state
@@ -1018,7 +1023,7 @@ export function createWorker({
     desired[SOURCE_YOUTUBE_MUSIC] = stage === "clear" ? null
       : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock) : null;
     desired[SOURCE_CRUNCHY] = stage === "clear" ? null
-      : crunchyUsable ? crunchyActivity(bestCrunchy, at, anchorMs, keepSessionClock) : null;
+      : crunchyUsable ? crunchyActivity(bestCrunchy, at) : null;
 
     persist();
     push(firstClear);

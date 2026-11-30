@@ -1,15 +1,26 @@
 /**
  * Crunchyroll activity builder adapter for presence-suite.
- * Ported from crunchy-presence/background.js; WATCHING (type 3).
- * The worker calls buildActivity(state, now, options) for the crunchy source.
- * `options` carries the shared display settings: `clock: "minimal"` emits a
- * single remembered `start` with no `end`, and an explicit false on
- * `listenButton` / `albumButton` drops that button. Omitting the fields
- * keeps the original payload byte-for-byte.
+ *
+ * Pure and settings-free: buildActivity(state, now) turns one merged tab state
+ * into a WATCHING (type 3) SET_ACTIVITY payload, or null when the page gave us
+ * nothing showable. There is deliberately no third argument. Display settings
+ * belong to YouTube Music only; this module imports no clock or option flag,
+ * and the two-parameter signature is the whole boundary — a setting could not
+ * reach this card without an explicit signature change, which the arity guard
+ * in test/per-site-settings.test.mjs would catch.
+ *
+ * Every visible value comes from the extractor: the series name in details,
+ * the season/episode badge and episode title in state, the JSON-LD artwork as
+ * the cover, and the episode/series URLs as buttons. Missing values are
+ * omitted, never filled with a placeholder. Both timestamps go out whenever
+ * a finite position and duration exist, so Discord draws the progress bar
+ * itself; no progress clock is duplicated into the text lines.
  */
-import { CLOCK_MINIMAL } from "../../config.js";
+
+import { SOURCE_CRUNCHY, SOURCE_META } from "../../config.js";
 
 const MAX_TEXT = 128;
+const MAX_URL = 512;
 
 /** Collapse whitespace, drop empties and single chars, hard-cap at 128 characters. */
 export function clampText(value, max = MAX_TEXT) {
@@ -19,77 +30,20 @@ export function clampText(value, max = MAX_TEXT) {
   return text.length > max ? text.slice(0, max) : text;
 }
 
-/**
- * Fit text into `max` characters: cut at the last sentence end, else the last
- * space, strip a dangling separator and append "…" only when text was cut.
- */
-export function smartTruncate(value, max = MAX_TEXT) {
-  if (typeof value !== "string") return null;
-  const text = value.replace(/\s+/g, " ").trim();
-  if (!text) return null;
-  if (text.length <= max) return text;
-
-  const body = text.slice(0, max);
-  let end = -1;
-  for (const mark of [". ", "! ", "? "]) {
-    const at = body.lastIndexOf(mark);
-    if (at > end) end = at;
-  }
-  if (end >= 0) {
-    end += 1; // keep the punctuation, drop the space
-  } else {
-    const space = body.lastIndexOf(" ");
-    end = space > 0 ? space : Math.max(1, max - 1);
-  }
-  const cut = body.slice(0, end).replace(/[\s·,]+$/, "");
-  return `${cut || body.slice(0, max - 1).trim()}…`;
-}
-
-/** Seconds -> "m:ss" (or "h:mm:ss" past an hour). */
-export function clock(seconds) {
-  const total = Math.max(0, Math.floor(Number(seconds) || 0));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-/** "S1 E5 · 12:34 / 24:00" when the numbers exist, otherwise "Crunchyroll". */
-export function formatStateLine(state) {
-  if (!state) return "Crunchyroll";
-  const season = Number.isFinite(Number(state.seasonNumber)) && state.seasonNumber !== null
-    ? Number(state.seasonNumber)
-    : null;
-  const episode = Number.isFinite(Number(state.episodeNumber)) && state.episodeNumber !== null
-    ? Number(state.episodeNumber)
-    : null;
-
-  let base = null;
-  if (season !== null && episode !== null) base = `S${season} E${episode}`;
-  else if (episode !== null) base = `E${episode}`;
-  else return "Crunchyroll";
-
-  const duration = Number(state.duration);
-  const position = Number(state.position);
-  if (Number.isFinite(duration) && duration > 0) {
-    base += ` · ${clock(Number.isFinite(position) ? position : 0)} / ${clock(duration)}`;
-  }
-  return clampText(base) || "Crunchyroll";
-}
-
-function httpsUrl(raw) {
+/** Discord accepts an https image URL; unlike a button it is not host-pinned. */
+function imageUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:") return null;
-    return url.toString();
+    const out = url.toString();
+    return out.length > MAX_URL ? null : out;
   } catch {
     return null;
   }
 }
 
-/** Only an https Crunchyroll watch page may become a Discord button. */
+/** Only an https Crunchyroll watch/series page may become a Discord button. */
 export function pickButtonUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -97,95 +51,88 @@ export function pickButtonUrl(raw) {
     if (url.protocol !== "https:") return null;
     if (!/(^|\.)crunchyroll\.com$/i.test(url.hostname)) return null;
     const out = url.toString();
-    if (out.length > 512) return null;
-    return out;
+    return out.length > MAX_URL ? null : out;
   } catch {
     return null;
   }
 }
 
-/** Discord SET_ACTIVITY payload for one merged tab state, or null. */
-export function buildActivity(state, now = Date.now(), options = {}) {
-  if (!state) return null;
+/** Whole-number season/episode from the extractor; null fields stay absent. */
+function episodeBadge(state) {
+  const season = state.seasonNumber !== null && state.seasonNumber !== undefined &&
+    Number.isFinite(Number(state.seasonNumber))
+    ? Number(state.seasonNumber)
+    : null;
+  const episode = state.episodeNumber !== null && state.episodeNumber !== undefined &&
+    Number.isFinite(Number(state.episodeNumber))
+    ? Number(state.episodeNumber)
+    : null;
+  if (season !== null && episode !== null) return { label: `S${season}E${episode}`, season };
+  if (episode !== null) return { label: `E${episode}`, season };
+  if (season !== null) return { label: `S${season}`, season };
+  return { label: null, season };
+}
 
-  const season =
-    Number.isFinite(Number(state.seasonNumber)) && state.seasonNumber !== null
-      ? Number(state.seasonNumber)
-      : null;
-  const episode =
-    Number.isFinite(Number(state.episodeNumber)) && state.episodeNumber !== null
-      ? Number(state.episodeNumber)
-      : null;
+/** SET_ACTIVITY payload for one merged tab state, or null when unshowable. */
+export function buildActivity(state, now) {
+  if (!state || typeof state !== "object") return null;
+  const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const meta = SOURCE_META[SOURCE_CRUNCHY];
 
-  const synopsis = options.synopsis === true ? smartTruncate(state.synopsis) : null;
-  let details;
-  let stateLine;
-  if (synopsis) {
-    details = clampText(state.series);
-    if (details && season !== null && episode !== null) {
-      details = clampText(`${details} · S${season} E${episode}`);
-    }
-    if (!details) details = clampText(state.episodeTitle);
-    stateLine = synopsis;
-  } else {
-    details = clampText(state.series) || clampText(state.episodeTitle);
-    stateLine = formatStateLine(state);
-  }
+  const series = clampText(state.series);
+  const episodeTitle = clampText(state.episodeTitle);
+  const details = series || episodeTitle;
   if (!details) return null;
 
-  const activity = {
-    type: 3, // WATCHING
-    details,
-    state: stateLine
-  };
+  const { label: badge, season } = episodeBadge(state);
+  const line = [];
+  if (badge) line.push(badge);
+  if (episodeTitle && episodeTitle !== details) line.push(episodeTitle);
+  const stateLine = line.length ? clampText(line.join(" - ")) : null;
 
-  const artwork = pickButtonUrl(state.artworkUrl);
-  const largeText = clampText(state.episodeTitle) || clampText(state.series);
+  const activity = { type: meta.type, details };
+  if (stateLine) activity.state = stateLine;
+
+  // No small_image: the app has no uploaded Discord asset key for a
+  // Crunchyroll mark, the extractor provides no second image, and a local icon
+  // file is not an RPC asset key. The YouTube Music card uses only large_image.
+  const artwork = imageUrl(state.artworkUrl);
   if (artwork) {
     activity.assets = { large_image: artwork };
-    if (largeText) activity.assets.large_text = largeText;
+    if (series) {
+      const tooltip = season !== null ? `${series} · S${season}` : series;
+      const largeText = clampText(tooltip);
+      if (largeText) activity.assets.large_text = largeText;
+    }
   }
 
-  const seriesUrl = pickButtonUrl(state.seriesUrl);
-  let episodeUrl = pickButtonUrl(state.episodeUrl);
-  if (!episodeUrl && !seriesUrl) episodeUrl = pickButtonUrl(state.pageUrl);
   const buttons = [];
-  if (options.listenButton !== false && episodeUrl) {
-    const label = seriesUrl ? "Watch Episode" : "Watch on Crunchyroll";
-    buttons.push({ label: clampText(label, 32), url: episodeUrl });
-  }
-  if (options.albumButton !== false && seriesUrl) {
-    buttons.push({ label: clampText("View Series", 32), url: seriesUrl });
-  }
+  const episodeUrl = pickButtonUrl(state.episodeUrl) || pickButtonUrl(state.pageUrl);
+  const seriesUrl = pickButtonUrl(state.seriesUrl);
+  if (episodeUrl) buttons.push({ label: meta.buttonLabel, url: episodeUrl });
+  if (seriesUrl) buttons.push({ label: "View Series", url: seriesUrl });
   if (buttons.length) activity.buttons = buttons.slice(0, 2);
 
-  const position = Number(state.position);
+  const position = state.position === null || state.position === undefined || state.position === ""
+    ? Number.NaN
+    : Number(state.position);
   const duration = Number(state.duration);
-  const durationSec = Math.floor(duration);
-  if (state.paused === false && Number.isFinite(duration) && duration > 0 && durationSec >= 1) {
-    const reportedSec =
-      Number.isFinite(position) && position >= 0 ? Math.floor(position) : 0;
-    // At or past the end, the old maths stamped `end` at `now`; the pair was
-    // born expired and Discord dropped the total for a bare elapsed timer.
-    // Stop one whole second short instead: an end at the next second boundary
-    // is still in the future, and `end - start` stays the real episode length,
-    // so the total is never rewritten to a shorter read.
-    const atSec = Math.min(reportedSec, durationSec - 1);
-    const baseSec = Math.floor(now / 1000) * 1000;
-    if (options.clock === CLOCK_MINIMAL) {
-      // No end: Discord counts up. The worker owns the per-identity anchor.
-      const remembered = options.start;
-      if (Number.isInteger(remembered) && remembered > 0) {
-        activity.timestamps = { start: remembered };
-      }
-    } else {
+  if (Number.isFinite(duration) && duration > 0 && Number.isFinite(position)) {
+    const durationSec = Math.floor(duration);
+    if (durationSec >= 1) {
+      // Discord's clock is wall time: start is when this episode began, end is
+      // start + the real length. Stop one whole second short at the boundary
+      // so the pair is never born expired; the span still reads the full
+      // duration and Discord, not the text, draws the bar.
+      const elapsedSec = Math.max(0, Math.floor(position));
+      const atSec = Math.min(elapsedSec, durationSec - 1);
+      const baseMs = Math.floor(at / 1000) * 1000;
       activity.timestamps = {
-        start: Math.round(baseSec - atSec * 1000),
-        end: Math.round(baseSec + (durationSec - atSec) * 1000)
+        start: Math.round(baseMs - atSec * 1000),
+        end: Math.round(baseMs + (durationSec - atSec) * 1000),
       };
     }
   }
 
   return activity;
 }
-

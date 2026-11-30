@@ -4,6 +4,17 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-11-30
+
+- Crunchyroll presence no longer reads the YouTube Music display settings. The
+  card always shows the full series name, a clean season/episode and episode
+  title, artwork with a series tooltip, both watch buttons and a complete
+  progress bar; turning detailed mode off for YouTube Music no longer leaves a
+  bare, static-looking Crunchyroll card.
+- Display settings are now labelled per site: the YouTube Music group keeps the
+  same three switches, and a Crunchyroll group states plainly that it has no
+  display options. No new storage key was added.
+
 ## [1.3.1] - 2026-11-30
 
 - Mode 1's listening clock keeps counting through song changes, repeats and

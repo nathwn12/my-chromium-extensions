@@ -11,7 +11,7 @@
  *            clientId:<source> = a 17-20 digit override (optional)
  *            presenceStatus = last published status
  *            trackTotals = last known total per track, reused on a cold play
- *            displaySettings = { clock, listenButton, albumButton }
+ *            displaySettings = { clock, listenButton, albumButton } (YouTube Music only)
  *   session: presenceTabs = per-source tab snapshot across MV3 suspension
  *            listenSession = one minimal-clock listening session
  * Old crpStatus / ytmpStatus keys are left untouched; v1 does not migrate.
@@ -48,10 +48,10 @@ export const TRANSPORT_IPC = "ipc";
 export const DEFAULT_TRANSPORT = TRANSPORT_IPC;
 export const TRANSPORT_KEY = "transport";
 
-/** One local record for every display choice; read and written as a whole. */
+/** One local record for YouTube Music's display choices; read and written whole. */
 export const SETTINGS_KEY = "displaySettings";
 
-/** Minimal is one listening-session uptime clock; detailed tracks the song. */
+/** Minimal is one YouTube Music listening-session uptime clock; detailed tracks the song. */
 export const CLOCK_MINIMAL = "minimal";
 export const CLOCK_DETAILED = "detailed";
 

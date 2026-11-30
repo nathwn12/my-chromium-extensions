@@ -1,8 +1,9 @@
 /**
  * Presence Suite options controller.
  *
- * Per-source switches, one display settings record (clock and two buttons)
- * and application-ID overrides, plus a read-only diagnostics block. Plain ES
+ * Per-source switches, one YouTube Music display settings record (clock and
+ * two buttons) and application-ID overrides, plus a read-only diagnostics
+ * block. Crunchyroll has no display knobs. Plain ES
  * module; no new permissions. Shared config.js and bridge-status.js keep
  * validation and labels identical to the worker's.
  */
@@ -180,7 +181,7 @@ for (const [toggle, field, toValue] of displayToggles) {
     const next = { ...settings, [field]: toValue(toggle.checked) };
     try {
       await chrome.storage.local.set({ [SETTINGS_KEY]: resolveSettings(next) });
-      savedEl.textContent = "Display settings saved.";
+      savedEl.textContent = "YouTube Music display settings saved.";
     } catch (_) {
       toggle.checked = !toggle.checked;
       savedEl.textContent = "Could not save. Reload and try again.";
