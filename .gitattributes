@@ -4,5 +4,8 @@
 scripts/docs-check.mjs text eol=lf
 
 # Vendored ui-kit stylesheets are hash-gated by scripts/ui-kit-check.mjs, so a
-# Windows checkout must not rewrite their bytes (4 drift findings, run-local).
+# Windows checkout must not rewrite their bytes. The canonical copy needs its own
+# rule: "packages/*/ui-kit/*.css" requires a package segment, so packages/ui-kit
+# itself was left to CRLF and every vendored copy drifted on a Windows runner.
+packages/ui-kit/*.css text eol=lf
 packages/*/ui-kit/*.css text eol=lf

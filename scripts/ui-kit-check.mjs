@@ -48,6 +48,36 @@ function readIfExists(path) {
   return readFileSync(path, "utf8");
 }
 
+// These sheets are compared byte-for-byte, so a checkout that rewrites their
+// line endings turns every vendored copy into a hash drift. Pin them to LF and
+// fail here rather than on a Windows runner.
+function eolPinnedPaths(root) {
+  const attrs = readIfExists(join(root, ".gitattributes"));
+  if (attrs === null) return null;
+  const patterns = [];
+  for (const raw of attrs.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const [pattern, ...flags] = line.split(/\s+/);
+    if (flags.includes("eol=lf")) {
+      patterns.push(new RegExp("^" + pattern
+        .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*\*/g, "\u0000")
+        .replace(/\*/g, "[^/]*")
+        .replace(/\u0000/g, ".*") + "$"));
+    }
+  }
+  return (path) => patterns.some((re) => re.test(path));
+}
+
+function eolFindings(root, paths) {
+  const covers = eolPinnedPaths(root);
+  if (covers === null) return [];
+  return paths
+    .filter((path) => !covers(path))
+    .map((path) => ({ kind: "eol-unpinned", file: path, reason: ".gitattributes does not pin this hash-gated sheet to eol=lf" }));
+}
+
 /**
  * Run every predicate against `root` and return findings.
  * Each finding is { kind, file, reason } so callers can assert a named reason.
@@ -76,6 +106,8 @@ export function runCheck(root) {
     return findings;
   }
 
+  findings.push(...eolFindings(root, KIT_FILES.map((file) => rel("packages", "ui-kit", file))));
+
   for (const name of names) {
     const pkgDir = join(root, "packages", name);
     if (!statSync(pkgDir).isDirectory()) continue;
@@ -92,6 +124,7 @@ export function runCheck(root) {
       const actual = hash(readFileSync(vendored));
       if (actual !== reference.sha)
         add("hash-drift", base, `SHA-256 ${actual} differs from canonical ${reference.sha}`);
+      findings.push(...eolFindings(root, [base]));
     }
 
     // 2. no leftover polyfill loader.
