@@ -79,9 +79,27 @@ jobs:
       - name: Verify integration (reads the tree, installs nothing)
         if: steps.scope.outputs.code == 'true'
         run: node scripts/verify-integration.mjs
+      - name: Worktree placement
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/check-worktrees.mjs
+      - name: Untracked litter
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/check-litter.mjs
       - name: Version coherence
         if: steps.scope.outputs.code == 'true'
         run: node scripts/check-versions.mjs
+      - name: Version bump against PR base
+        if: steps.scope.outputs.code == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "no base ref available; skipping version-bump comparison"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE"
+          node scripts/check-version-bump.mjs --base "$BASE" --allow-unversioned ui-kit
       - name: Lint (slowed-reverb)
         if: steps.scope.outputs.code == 'true'
         working-directory: packages/slowed-reverb
