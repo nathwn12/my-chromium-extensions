@@ -87,6 +87,21 @@ test("dry run probes an annotated tag ref and skips publishing", () => {
   assert.match(workflow, /name: Version coherence/);
 });
 
+
+test("tag version is asserted early, including in dry runs", () => {
+  assert.match(workflow, /name: Assert tag version matches manifest\n\s+if: \$\{\{ needs\.resolve\.outputs\.versioned == 'true' \}\}/);
+  assert.match(workflow, /node scripts\/check-tag-version\.mjs "\$PRODUCT" "\$TAG"/);
+  const asserted = workflow.indexOf("name: Assert tag version matches manifest");
+  const tagged = workflow.indexOf("name: Create versioned release tag");
+  const coherence = workflow.indexOf("name: Version coherence");
+  assert.ok(asserted > 0 && asserted < tagged && tagged < coherence, "assertion precedes tag creation and coherence");
+});
+
+test("cleanup keeps only a complete publish of the tag", () => {
+  assert.match(workflow, /asset version \$asset_version does not match tag version \$version; removing wrong publish/);
+  assert.match(workflow, /Release \$TAG is a complete publish of \$version; kept the published record/);
+  assert.doesNotMatch(workflow, /already has \$PRODUCT\.zip; kept the published record/);
+});
 test("versioned dispatch verifies ref ancestry and green CI before publishing", () => {
   assert.match(workflow, /sha:\n\s+description:[^\n]*\n\s+required: true\n\s+type: string/);
   assert.match(workflow, /Missing dispatch sha: an explicit main HEAD sha is required; refusing to publish/);

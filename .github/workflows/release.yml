@@ -88,6 +88,15 @@ jobs:
           # The tag push uses an explicit token URL; no credentials linger here.
           persist-credentials: false
 
+      - name: Assert tag version matches manifest
+        if: ${{ needs.resolve.outputs.versioned == 'true' }}
+        env:
+          PRODUCT: ${{ needs.resolve.outputs.product }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/check-tag-version.mjs "$PRODUCT" "$TAG"
+
       - name: Assert dispatch SHA and main ancestry
         if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve.outputs.versioned == 'true' }}
         env:
@@ -323,14 +332,23 @@ jobs:
           set -euo pipefail
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           head="$(git rev-parse HEAD)"
-          # Release first: a release must never outlive its tag. The ATTEMPTED
-          # flag opens the check; the remote state decides what is ours.
+          version="${TAG##*@}"
+          # Release first: a release must never outlive its tag. Keep only a
+          # complete publish of THIS tag: asset present and its manifest version
+          # equal to the tag version. The ATTEMPTED flag opens the check.
           if [ "${RELEASE_ATTEMPTED:-}" = "1" ] && gh release view "$TAG" >/dev/null 2>&1; then
-            assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
-            if ! printf '%s\n' "$assets" | grep -Fxq "$PRODUCT.zip"; then
+            if ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$PRODUCT.zip"; then
               gh release delete "$TAG" --yes || echo "release $TAG was already removed"
             else
-              echo "Release $TAG already has $PRODUCT.zip; kept the published record."
+              tmp="$(mktemp -d)"
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$PRODUCT.zip" --dir "$tmp" || true
+              asset_version="$(unzip -p "$tmp/$PRODUCT.zip" manifest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))' 2>/dev/null || true)"
+              if [ "$asset_version" = "$version" ]; then
+                echo "Release $TAG is a complete publish of $version; kept the published record."
+              else
+                echo "Release $TAG asset version $asset_version does not match tag version $version; removing wrong publish."
+                gh release delete "$TAG" --yes || echo "release $TAG was already removed"
+              fi
             fi
           else
             echo "This run left no incomplete release; kept existing release state."
