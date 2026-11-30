@@ -249,7 +249,9 @@ function createContentEnv(opts = {}) {
     createGain() {
       const gain = {
         value: 0,
-        cancelScheduledValues() {},
+        cancelScheduledValues() {
+          stats.dipCancels = (stats.dipCancels || 0) + 1;
+        },
         setValueAtTime(v) {
           gain.value = v;
         },
@@ -449,6 +451,66 @@ test('D: the 2 s watchdog survives an invalidated extension context', async () =
   assert.ok((env.stats.getURLCalls || 0) > before, 'watchdog tick must actually reach chrome.runtime.getURL');
 });
 
+test('R2 (vm-stub): a burst of external rate writes is coalesced', async () => {
+  const env = createContentEnv();
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(8);
+  env.holdTimeouts = true;
+  const before = env.stats.dipCancels || 0;
+  for (let i = 0; i < 5; i++) {
+    media.playbackRate = 1;
+    media.dispatchEvent(new Event('ratechange'));
+  }
+  const immediate = (env.stats.dipCancels || 0) - before;
+  env.advance(60);
+  env.flushHeldTimeouts();
+  const total = (env.stats.dipCancels || 0) - before;
+  console.log('     ratechange burst: ' + immediate + ' immediate dips, ' + total + ' total for 5 events');
+  assert.ok(total <= 2, 'five ratechange events must collapse to at most one correction plus one trailing');
+});
+
+test('M2 (vm-stub): protected media is never captured or muted', async () => {
+  for (const protect of [(media) => { media.mediaKeys = {}; }, (media) => { media.encrypted = () => true; }]) {
+    const env = createContentEnv();
+    const media = env.addMedia(false);
+    protect(media);
+    env.fireDoc('play', media);
+    for (let i = 0; i < 20 && env.stats.tracks.length === 0; i++) await env.settle(2);
+    assert.strictEqual(env.stats.tracks.length, 0, 'a protected element must not be tapped');
+    assert.strictEqual(media.muted, false, 'a protected element must keep the page mute');
+  }
+});
+
+test('F2 (vm-stub): a service-worker restart mid-playback keeps the pushed song', async () => {
+  const recorder = createPlayerActionsRecorder();
+  const env = createContentEnv({
+    playerActions: recorder.api,
+    runtimeSettings: { slow: 0.8, reverbIntensity: 0.5, volume: 20 },
+  });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(8);
+  const href = 'https://music.youtube.com/watch?v=restart-song';
+  env.sandbox.location.href = href;
+  pushHookReady(env);
+  pushPageSong(env, { videoId: 'restart-song', href });
+  await env.settle(2);
+  assert.deepEqual(recorder.instances[0].songIds.at(-1), { id: 'restart-song', href: href },
+    'precondition: the pushed song is adopted');
+
+  env.runtimeFails = true;
+  env.fireWin('focus', {});
+  await env.settle(2);
+
+  env.runtimeFails = false;
+  env.fireWin('focus', {});
+  for (let i = 0; i < 40 && media.playbackRate !== 0.8; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.8, 'the recovered controller resumes the same song');
+  assert.deepEqual(recorder.instances.at(-1).songIds.at(-1), { id: 'restart-song', href: href },
+    'the section identity survives the worker restart');
+});
+
 test('E: re-injecting the ISOLATED content script adds no listeners or observers', async () => {
   const env = createContentEnv();
   await env.settle(4);
@@ -567,7 +629,7 @@ function pushPageVolume(env, payload) {
   });
 }
 
-test('A5: an ambiguous player DOM answers null, never a guess', () => {
+test('A5: an ambiguous player DOM answers a readable player, never a guess', () => {
   const first = { getVideoData: () => ({ video_id: 'song-a' }) };
   const second = { getVideoData: () => ({ video_id: 'song-b' }) };
   const { posted, sandbox, fireWindow } = loadPageHook({ players: [first, second] });
@@ -577,7 +639,7 @@ test('A5: an ambiguous player DOM answers null, never a guess', () => {
   });
   const reply = posted.find((m) => m && m.type === 'SLRA_SONG_STATE');
   assert.ok(reply, 'an ambiguous DOM still answers');
-  assert.equal(reply.videoId, null, 'two player nodes are not an identity');
+  assert.equal(reply.videoId, 'song-a', 'any readable player is an identity; count is not a veto');
 });
 
 function pushHookReady(env) {
@@ -887,7 +949,7 @@ test('V: a first load is not a change of song', async () => {
   pushPageSong(env, { videoId: 'song-a', href });
   await env.settle(2);
   assert.equal(recorder.instances[0].invalidations, 0, 'a fresh load must not void the section');
-  assert.equal(recorder.instances[0].songIds.length, 2, 'the id is delivered as before');
+  assert.equal(recorder.instances[0].songIds.length, 1, 'a repeated id is delivered once per navigation');
 });
 
 test('Q: a stale read cannot move the cached provenance of an unchanged id', async () => {

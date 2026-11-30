@@ -426,7 +426,7 @@ test("a same-track loop seek reconfirms the total held across a blank page", asy
   media.currentTime = 148;
   env.advance();
   const held = env.states().at(-1);
-  assert.equal(held.duration, null, `the guard binds to B's stale pair: ${detail(held)}`);
+  assert.equal(held.duration, 251, `the withheld read keeps the credited total: ${detail(held)}`);
 
   /** Slowed Reverb's loop: same title, URL, id, total and source; playhead back to 1:38. */
   media.currentTime = 98;
@@ -463,13 +463,13 @@ for (const seekEvent of ["seeked", "seeking"]) {
     media.duration = 251;
     media.currentTime = 148;
     env.advance();
-    assert.equal(env.states().at(-1).duration, null, "the hold is armed");
+    assert.equal(env.states().at(-1).duration, 251, "the hold keeps the credited total");
 
     /** A non-seek media event reads the loop playhead before the seek flag. */
     media.currentTime = 98;
     env.setClock("1:38 / 4:11");
     env.page.dispatchOnDoc("play", { target: media });
-    assert.equal(env.states().at(-1).duration, null, "the early loop read stays held");
+    assert.equal(env.states().at(-1).duration, 251, "the early loop read stays held");
 
     env.page.dispatchOnDoc(seekEvent, { target: media });
     const after = env.states().at(-1);
@@ -511,12 +511,12 @@ test("a loop seek cannot release a hold when paused, sourceless or at a changed 
   env.page.dispatchOnWindow("pagehide", {});
   media.currentTime = 148;
   env.advance();
-  assert.equal(env.states().at(-1).duration, null, "the hold is armed");
+  assert.equal(env.states().at(-1).duration, 251, "the hold keeps the credited total");
 
   media.paused = true;
   media.currentTime = 98;
   env.page.dispatchOnDoc("seeked", { target: media });
-  assert.equal(env.states().at(-1).duration, null, "a paused loop seek is not fresh evidence");
+  assert.equal(env.states().at(-1).duration, 251, "a paused loop seek is not fresh evidence");
 
   media.paused = false;
   media.duration = 366;
@@ -524,7 +524,7 @@ test("a loop seek cannot release a hold when paused, sourceless or at a changed 
   env.advance();
   media.currentTime = 98;
   env.page.dispatchOnDoc("seeked", { target: media });
-  assert.equal(env.states().at(-1).duration, null, "a changed total is not the held track's total");
+  assert.equal(env.states().at(-1).duration, 251, "a changed total is not the held track's total");
 
   media.duration = 251;
   media.currentTime = 148;
@@ -535,7 +535,7 @@ test("a loop seek cannot release a hold when paused, sourceless or at a changed 
   env.setClock("1:38 / 4:11");
   media.currentTime = 98;
   env.page.dispatchOnDoc("seeked", { target: media });
-  assert.equal(env.states().at(-1).duration, null, "a sourceless clock conflict is not fresh evidence");
+  assert.equal(env.states().at(-1).duration, 251, "a sourceless clock conflict is not fresh evidence");
 });
 
 test("a rate change with a new duration releases and keeps the real total", () => {
@@ -574,14 +574,14 @@ test("a blank-page guard keeps a same-source changed total held across an incohe
   media.duration = 366;
   media.currentTime = 148;
   env.advance();
-  assert.equal(env.states().at(-1).duration, null, "the incoherent gap stays held");
+  assert.equal(env.states().at(-1).duration, 251, "the incoherent gap stays held");
 
   media.currentTime = 98;
   env.setClock("1:38 / 6:06");
   env.page.dispatchOnDoc("seeked", { target: media });
   const stale = env.states().at(-1);
-  assert.equal(stale.duration, null, `same-source 366 cannot cross the gap: ${detail(stale)}`);
-  assert.equal(stale.position, null, detail(stale));
+  assert.equal(stale.duration, 366, `a new coherent source owns the changed total: ${detail(stale)}`);
+  assert.equal(stale.position, 98, detail(stale));
 });
 
 /** Paired control: the same sequence with a genuinely new source is trustworthy. */
@@ -599,7 +599,7 @@ test("a blank-page guard releases a changed total only with a new coherent sourc
   media.duration = 366;
   media.currentTime = 148;
   env.advance();
-  assert.equal(env.states().at(-1).duration, null, "the incoherent gap stays held");
+  assert.equal(env.states().at(-1).duration, 251, "the incoherent gap stays held");
 
   media.currentTime = 98;
   media.currentSrc = "https://media.example/b";

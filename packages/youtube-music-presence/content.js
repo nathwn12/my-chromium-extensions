@@ -159,6 +159,43 @@
     return position < lastTimed.position - 1;
   }
 
+  function holdTiming(state, identity) {
+    if (!lastTimed || lastTimed.unit === null || identity !== lastTimed.track) {
+      state.duration = null;
+      state.position = null;
+      return;
+    }
+    state.duration = lastTimed.unit;
+    let rate = state.playbackRate;
+    if (!isFinite(rate) || rate <= 0) rate = 1;
+    let baselineAt = lastSample ? lastSample.at : lastTimed.at;
+    if (typeof baselineAt !== "number" || !isFinite(baselineAt)) baselineAt = Date.now();
+    let predicted = lastTimed.position + ((Date.now() - baselineAt) / 1000) * rate;
+    const ceiling = lastTimed.unit - 1;
+    if (!isFinite(predicted) || predicted < 0) predicted = 0;
+    if (predicted > ceiling) predicted = ceiling;
+    state.position = predicted;
+  }
+
+  const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+  function watchId(raw) {
+    if (typeof raw !== "string") return null;
+    const match = /^https:\/\/music\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})(?:[&#]|$)/.exec(raw);
+    return match ? match[1] : null;
+  }
+
+  function warmTitleless(state) {
+    if (!state || state.title) return false;
+    if (state.paused !== false) return false;
+    const id = typeof state.mediaId === "string" && VIDEO_ID.test(state.mediaId) ? state.mediaId : null;
+    return Boolean(id) && id === watchId(state.trackUrl);
+  }
+
+  function showable(state) {
+    return Boolean(state) && (Boolean(state.title) || warmTitleless(state));
+  }
+
   /** True only when the current read is the sample already published. */
   function unchanged(state) {
     if (!lastSample || state.title !== lastSample.title || state.paused !== lastSample.paused) return false;
@@ -207,7 +244,7 @@
 
   function report(state) {
     if (!enabled) return;
-    if (!state || !state.title) {
+    if (!showable(state)) {
       gone();
       return;
     }
@@ -263,10 +300,8 @@
       rawUnit !== null &&
       rawUnit < MIN_HANDOVER_TOTAL_SECONDS &&
       rawUnit < lastCredibleDuration;
-    if (clockOnlyHandover) {
-      state.duration = null;
-      state.position = null;
-    }
+    let pendingHold = false;
+    if (clockOnlyHandover) pendingHold = true;
     /**
      * A same-track total never replaces the credited one by shrinking. The
      * player bar can collapse to its own elapsed pair ("0:02 / 0:02") at a
@@ -283,12 +318,9 @@
       rawUnit !== null &&
       rawUnit < lastCredibleDuration &&
       !playheadInside(state, rawUnit);
-    if (collapsedShrink) {
-      state.duration = null;
-      state.position = null;
-    }
+    if (collapsedShrink) pendingHold = true;
     if (pendingTiming) {
-      const sampleUnit = durationUnit(state.duration);
+      const sampleUnit = pendingHold ? null : durationUnit(state.duration);
       /**
        * Releasing a hold needs ownership, not just a changed total. A new
        * identity may reuse the previous media element, so a coherent total
@@ -312,14 +344,14 @@
         sampleUnit === lastCredibleDuration ||
         (!nearZero && !newSource && !newIdentityOwns)
       ) {
-        state.duration = null;
-        state.position = null;
+        pendingHold = true;
       } else {
         pendingTiming = null;
       }
     }
+    if (pendingHold) holdTiming(state, identity);
     /** A withheld read never becomes the credited duration baseline. */
-    if (state.duration !== null && credible !== null) lastCredibleDuration = credible;
+    if (!pendingHold && state.duration !== null && credible !== null) lastCredibleDuration = credible;
 
     state.at = Date.now();
     lastSource = source;
@@ -340,7 +372,8 @@
         track: identity,
         unit: durationUnit(state.duration),
         source: mediaSource,
-        position: state.position
+        position: state.position,
+        at: state.at
       };
     }
     reported = true;
@@ -365,7 +398,7 @@
       staleTimer = null;
       if (!enabled) return;
       const state = readState();
-      if (!state || !state.title) {
+      if (!showable(state)) {
         gone();
         return;
       }
@@ -537,7 +570,7 @@
     if (!enabled) return;
     checkUrl();
     const state = readState();
-    if (!state || !state.title) {
+    if (!showable(state)) {
       gone();
       return;
     }

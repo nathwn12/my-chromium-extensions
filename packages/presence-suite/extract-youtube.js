@@ -839,6 +839,55 @@
     };
   }
 
+  function readTimingUnsafe(doc, nav, loc) {
+    const href = hrefOf(loc) || hrefOf(doc && doc.location);
+    if (!sourceForHref(href)) return null;
+    const progress = readProgressBar(doc);
+    const clock = progress ? null : readMusicTime(doc);
+    const clockConflict = clock === CLOCK_CONFLICT;
+    const musicTime = clockConflict ? null : clock;
+    const videoEntries = readVideoEntries(doc);
+    const chosen = clockConflict ? { entry: null, coherent: false } : chooseVideo(videoEntries, musicTime);
+    const pick = chosen.entry;
+    chosenSource = chosen.coherent && pick ? pick.source : null;
+    chosenClockAgrees = Boolean(chosenSource && musicTime && typeof pick.elapsed === "number" &&
+      Math.abs(pick.elapsed - musicTime.position) <= RULES.timing.toleranceSeconds);
+
+    let duration = null;
+    let position = null;
+    if (progress) {
+      duration = progress.duration;
+      position = progress.position;
+    } else if (chosen.coherent && pick && pick.duration !== null) {
+      duration = pick.duration;
+      position = pick.elapsed;
+    } else if (!clockConflict && chosen.useClock && musicTime) {
+      duration = musicTime.duration;
+      position = musicTime.position;
+    }
+    if (duration !== null && position !== null && position > duration) position = duration;
+
+    const playbackState = readPlaybackState(nav);
+    const paused = chosen.coherent && pick ? pick.paused
+      : playbackState === "playing" ? false
+      : playbackState === "paused" ? true
+      : true;
+    return {
+      duration,
+      position,
+      paused,
+      playbackRate: progress ? playbackRateFrom(videoEntries, pick, progress) : (pick ? pick.rate : null),
+    };
+  }
+
+  function readTiming(doc, nav, loc) {
+    try {
+      return readTimingUnsafe(doc, nav, loc);
+    } catch (_) {
+      return null;
+    }
+  }
+
   function read(doc, nav, loc) {
     try {
       return readUnsafe(doc, nav, loc);
@@ -863,6 +912,7 @@
     clockAgreesOf: function () {
       return chosenClockAgrees;
     },
+    readTiming: readTiming,
     read: read
   };
 })(typeof globalThis !== "undefined" ? globalThis : this);

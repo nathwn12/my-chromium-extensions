@@ -4,22 +4,22 @@
 <h1 align="center">Crunchy Presence</h1>
 <p align="center"><strong>Show the Crunchyroll episode you are watching as Discord rich presence.</strong></p>
 
-Shows the Crunchyroll episode you are watching as Discord rich presence. Local only: a Chrome MV3 extension reads the page, a small Node native host forwards the activity to Discord over the local Discord IPC pipe, falling back to the optional local arRPC web bridge when no desktop pipe answers, and nothing is uploaded anywhere.
+Shows the Crunchyroll episode you are watching as Discord rich presence. Local only: a Chrome MV3 extension reads the page, a small Node native host forwards the activity to Discord over the local Discord IPC pipe, falling back to the optional local arRPC web bridge when no desktop pipe answers, and nothing is uploaded anywhere. Presence Suite supersedes this package; it stays here for installs made before it existed.
 
-## Requirements
+## Install
+
+Load `packages/crunchy-presence` unpacked in development, or load the `manifest.json` folder from an unzipped release — the shared walkthrough is in the [root install guide](../../README.md#install). There is no build step. Reload the extension in `chrome://extensions` after pulling changes or replacing a release zip.
+
+### Requirements
 
 | | |
 | --- | --- |
 | Windows | 10 or 11 (registry entries and named pipes) |
-| Chrome | 120 or newer (`minimum_chrome_version` in the manifest) |
-| Node | 22 or newer, to run the installer and the native host |
+| Chrome | 120 or newer (`minimum_chrome_version` in [manifest.json](manifest.json)) |
+| Node | `>=22`, per [package.json](package.json) `engines`; the development toolchain is documented in the [root requirements](../../README.md#requirements) |
 | Discord | Desktop app running and signed in; Canary is fine. Discord Web works only through the optional arRPC fallback below |
 
-## Install
-
-The [root README](../../README.md) carries the shared load-unpacked flow. Both paths load the folder containing `manifest.json`: for development select `packages/crunchy-presence` in this checkout; for a public release download the zip, unzip it anywhere and **Load unpacked** that folder in `chrome://extensions` with Developer mode on.
-
-### 1. Install the native messaging host
+### Native messaging host
 
 Presence needs a host registered once. From an unzipped release folder:
 
@@ -35,13 +35,11 @@ node packages/crunchy-presence/scripts/install-host.mjs
 
 Registration sets up the host for Chrome (and for Edge and Brave, which share the installer), then prints a PASS/FAIL line per check and the extension ID it registered against. Add `--check` to verify a registration without writing.
 
-### 2. Load the extension
+The manifest carries a fixed `key`, so the extension keeps the same ID across reloads and machines. The host's `allowed_origins` names exactly that ID. Requested permissions are declared in [manifest.json](manifest.json).
 
-Use the development or release path described above and in the [root README](../../README.md). Reload the extension in `chrome://extensions` after pulling changes or replacing a release zip.
+## Use
 
-The manifest carries a fixed `key`, so the extension keeps the same ID across reloads and machines. The host's `allowed_origins` names exactly that ID.
-
-## What Discord shows
+### What Discord shows
 
 - Activity type **WATCHING**.
 - Line 1: the series name (the episode title when the series is unknown); with a synopsis, `Frieren · S1 E5` when both numbers are known.
@@ -52,34 +50,15 @@ The manifest carries a fixed `key`, so the extension keeps the same ID across re
 
 The card's title is the name of the Discord application behind the presence: `Crunchyroll` by default, and whatever application the options page points at.
 
-## The built-in application
+### The built-in application
 
 Discord only accepts `SET_ACTIVITY` from an IPC connection that identifies a Discord application (`client_id`); there is no anonymous presence path, so every card is titled by an application. This repository bundles the owner's local application `Crunchyroll` (id `1566530911514923188`), so there is no setup step: install the host, load the extension, and presence works. The ID is a public identifier, not a secret — it is the number on an application's General Information page and grants nothing by itself.
 
-## Changing the application
+### Changing the application
 
 The options page carries one **Application ID** field, pre-filled with the built-in ID. Saving a different 17 to 20 digit ID stores an override and reconnects the bridge to that application. The card's title is the application's name, so the name follows whichever ID is in force. Saving the built-in value, or clearing the field and saving, removes the override and restores the built-in application.
 
-## Transport: Discord desktop first, arRPC fallback
-
-Dated 2026-11-10. Discord IPC over the desktop app's local pipe is the primary transport. The arRPC bridge is an optional fallback for Discord in the browser; it is never required, and there is no third transport.
-
-Primary path: the host scans `\\.\pipe\discord-ipc-0` through `-9` and speaks Discord IPC on the first pipe that completes a handshake.
-
-Optional web fallback: `127.0.0.1:6463-6472` is the loopback WebSocket that Vencord's `WebRichPresence (arRPC)` plugin forwards into a browser Discord client, so someone running Discord Web can still get presence. It is used only when no desktop pipe answers, so it costs nothing when the desktop app is running.
-
-The extension opens one native port; the host chooses the transport per `hello` (`transport: "auto" | "ipc" | "arrpc"`, missing means `"auto"`). `auto` tries the pipes first and only reaches arRPC when none answers; the answering pipe may itself be owned by arRPC when the desktop app is absent (live auto proof 2026-11-10: default `hello` connected `discord-ipc-0` owned by arRPC and the bridge received `socketId: 11`). Forced `ipc` never touches the network; forced `arrpc` always uses the WebSocket and never touches the pipes. The status frame reports the chosen `transport: "discord-ipc" | "arrpc"`. Absence of either transport is `waiting`, never an error; only a rejected application ID (or a host still hung after three retries) is an error.
-
-## Privacy
-
-- The extension makes no network requests of its own. It reads the Crunchyroll tab you have open and talks to the native host over Chrome native messaging.
-- The native host makes no network requests on the desktop path: it writes `SET_ACTIVITY` frames to Discord's local named pipes. On the fallback path it opens a WebSocket to `127.0.0.1` (this machine only) for arRPC.
-- No telemetry, no analytics, no remote config, no update check.
-- Settings and the last extracted page state stay in `chrome.storage.local` / `chrome.storage.session` on this machine. The diagnostics on the options page are local text that you copy yourself.
-- Artwork URLs are handed to Discord, which fetches them. That request is Discord's, not the extension's.
-- The page is read, never modified. The DRM video is never inspected or captured; only element state (position, duration, paused, playback rate) is read.
-
-## Troubleshooting
+### Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
@@ -90,26 +69,46 @@ The extension opens one native port; the host chooses the transport per `hello` 
 | Ads or no video | An ad break is recognised by a playing video much shorter than the episode length already seen for that tab; the episode card is frozen with no timer until the episode resumes | Wait for the episode to resume; the ad never renders as episode progress |
 | Popup says Waiting | Discord is not running, or the native host is not installed. This is not an error: presence resumes by itself when Discord starts | Start the Discord desktop app. If the message mentions the installer, run `node packages/crunchy-presence/scripts/install-host.mjs` and reload the extension. Turning the toggle off always works |
 
+## What you get
+
+A local-only WATCHING card that follows the episode, with the page read but never modified.
+
+### Transport: Discord desktop first, arRPC fallback
+
+Dated 2026-11-10. Discord IPC over the desktop app's local pipe is the primary transport. The arRPC bridge is an optional fallback for Discord in the browser; it is never required, and there is no third transport.
+
+Primary path: the host scans `\\.\pipe\discord-ipc-0` through `-9` and speaks Discord IPC on the first pipe that completes a handshake.
+
+Optional web fallback: `127.0.0.1:6463-6472` is the loopback WebSocket that Vencord's `WebRichPresence (arRPC)` plugin forwards into a browser Discord client, so someone running Discord Web can still get presence. It is used only when no desktop pipe answers, so it costs nothing when the desktop app is running.
+
+The extension opens one native port; the host chooses the transport per `hello` (`transport: "auto" | "ipc" | "arrpc"`, missing means `"auto"`). `auto` tries the pipes first and only reaches arRPC when none answers; the answering pipe may itself be owned by arRPC when the desktop app is absent (live auto proof 2026-11-10: default `hello` connected `discord-ipc-0` owned by arRPC and the bridge received `socketId: 11`). Forced `ipc` never touches the network; forced `arrpc` always uses the WebSocket and never touches the pipes. The status frame reports the chosen `transport: "discord-ipc" | "arrpc"`. Absence of either transport is `waiting`, never an error; only a rejected application ID (or a host still hung after three retries) is an error.
+
+### Privacy
+
+- The extension makes no network requests of its own. It reads the Crunchyroll tab you have open and talks to the native host over Chrome native messaging.
+- The native host makes no network requests on the desktop path: it writes `SET_ACTIVITY` frames to Discord's local named pipes. On the fallback path it opens a WebSocket to `127.0.0.1` (this machine only) for arRPC.
+- No telemetry, no analytics, no remote config, no update check.
+- Settings and the last extracted page state stay in `chrome.storage.local` / `chrome.storage.session` on this machine. The diagnostics on the options page are local text that you copy yourself.
+- Artwork URLs are handed to Discord, which fetches them. That request is Discord's, not the extension's.
+- The page is read, never modified. The DRM video is never inspected or captured; only element state (position, duration, paused, playback rate) is read.
+
 ## Checks
 
-```
-npm test
-npm run selftest
+From this package directory:
+
+```sh
+bun run test
+bun run selftest
 ```
 
 The first runs the test suite. The second exercises the host end to end against an in-process fake Discord pipe and prints JSON with an `ok` flag.
 
-## Remove
+## Links
 
-```
-node packages/crunchy-presence/scripts/uninstall-host.mjs
-```
-
-Then remove the extension from `chrome://extensions`.
-
-## More
-
+- [Root README](../../README.md)
+- Native host uninstall: `node packages/crunchy-presence/scripts/uninstall-host.mjs`, then remove the extension from `chrome://extensions`.
 - `docs/ARCHITECTURE.md` — data flow, message contract, framing, rate guard, extraction layers.
 - `docs/RESEARCH.md` — dated sources behind the protocol and selector choices.
+- [Troubleshooting](../../TROUBLESHOOTING.md)
 - `AGENTS.md` — repository rules.
-
+- License: [LICENSE](LICENSE) (MIT)

@@ -68,19 +68,6 @@
     return parts.slice(-2).join('.');
   }
 
-  function migrateActiveSites(activeSites) {
-    const next = {};
-
-    for (const [rawKey, enabled] of Object.entries(activeSites || {})) {
-      if (!enabled) continue;
-
-      const siteKey = getLegacySiteKey(rawKey);
-      if (!siteKey) continue;
-      next[siteKey] = true;
-    }
-
-    return next;
-  }
 
   function clampGainDb(value) {
     const numeric = Number(value);
@@ -363,40 +350,7 @@
     };
   }
 
-  function setSiteConfig(siteSettings, activeSites, hostnameOrSiteKey, updates) {
-    const migrated = migrateSiteSettings(siteSettings, activeSites);
-    const siteKey = getLegacySiteKey(hostnameOrSiteKey);
 
-    if (!siteKey) {
-      return migrated;
-    }
-
-    const current = normalizeSiteSettings(migrated[siteKey]);
-    const next = normalizeSiteSettings({
-      ...current,
-      ...(updates && typeof updates === 'object' ? updates : {}),
-    });
-
-    migrated[siteKey] = next;
-    return migrated;
-  }
-
-  function setSiteEnabled(activeSites, hostnameOrSiteKey, enabled) {
-    const next = migrateActiveSites(activeSites);
-    const siteKey = getLegacySiteKey(hostnameOrSiteKey);
-
-    if (!siteKey) {
-      return next;
-    }
-
-    if (enabled) {
-      next[siteKey] = true;
-    } else {
-      delete next[siteKey];
-    }
-
-    return next;
-  }
 
   /**
    * What this frame should do now.
@@ -440,11 +394,8 @@
     extractHostname,
     getSiteKey,
     getLegacySiteKey,
-    migrateActiveSites,
     migrateSiteSettings,
     getSiteConfig,
-    setSiteConfig,
-    setSiteEnabled,
     getContentAction,
     getPopupIndicator,
     SITE_KEY_PREFIX,

@@ -29,13 +29,13 @@ test("sendActivity lets a null clear through while disabled", () => {
   assert.match(bgSource, /if \(!enabled && activity !== null\) return;/);
 });
 
-test("ordinary cap is 4 per window and a clear bypasses uncounted", () => {
+test("the rolling cap counts clears and the 1s gap, newest pending wins", () => {
   const sent = [];
   const scheduled = [];
-  const now = 0;
+  let now = 0;
   const limiter = createCoalescingLimiter({
     send: (v) => sent.push(v),
-    max: 4,
+    max: 5,
     windowMs: 20000,
     now: () => now,
     schedule: (fn, ms) => {
@@ -43,13 +43,14 @@ test("ordinary cap is 4 per window and a clear bypasses uncounted", () => {
       return scheduled.length;
     }
   });
-  for (const value of ["u1", "u2", "u3", "u4"]) limiter.push(value);
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4"]);
-  limiter.push("u5");
-  assert.equal(limiter.pending, "u5");
+  limiter.push("u1");
+  limiter.push("u2");
+  assert.deepEqual(sent, ["u1"], "two frames in one second are not both sent");
   limiter.push(null);
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4", null]);
-  assert.equal(limiter.pending, "u5", "clear preserves the deferred ordinary payload");
+  assert.equal(limiter.pending, null, "a clear replaces the queued ordinary update");
+  now = 1000;
+  scheduled.shift().fn();
+  assert.deepEqual(sent, ["u1", null]);
 });
 
 test("nextAckRetryDelay yields 1s/2s/4s then stops", () => {
@@ -84,7 +85,7 @@ test("onUpdated schedules a delayed clear that crp-state cancels", () => {
 });
 
 test("content script scopes pagehide as tab and SPA checkUrl as frame", () => {
-  assert.match(contentSource, /scope: "tab"/);
+  assert.match(contentSource, /scope: isTop \? "tab" : "frame"/);
   assert.match(contentSource, /scope: "frame"/);
 });
 

@@ -202,6 +202,7 @@ function loadContentFrame(href, storage, { excludedCache = null, fastTimerMs = n
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error,
     URL,
     location: { href },
+    history: { pushState() {}, replaceState() {} },
     chrome: {
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
@@ -265,6 +266,7 @@ function loadContentFrame(href, storage, { excludedCache = null, fastTimerMs = n
     postedToPage,
     timeouts,
     intervals,
+    get historyWrapped() { return sandbox.history.pushState.name !== 'pushState'; },
     liveListeners,
     windowListeners,
     removedRuntime,
@@ -772,7 +774,7 @@ test('bootstrap: a storage read that never answers is bounded, inert, observable
   await settle(200);
 
   assert.equal(reads, 2, `one idle read plus one retry (saw ${reads})`);
-  assert.equal(frame.intervals.size, 0, 'no SPA watch');
+  assert.equal(frame.intervals.size, 0, 'no SPA fallback timer');
   assert.equal(frame.timeouts.size, 0, 'no timer is left behind');
   assert.equal(
     frame.liveListeners().length,
@@ -792,7 +794,7 @@ test('bootstrap: a storage read that never answers is bounded, inert, observable
   await frame.sendMessage({ type: 'SOFT_RECHECK_DOCUMENT' });
   await settle(120);
   assert.equal(frame.liveListeners().length, 1, 'the message listener is never registered twice');
-  assert.ok(frame.intervals.size > 0, 'and the SPA watch runs');
+  assert.ok(frame.intervals.size > 0, 'and the SPA fallback runs');
   assert.ok((frame.windowListeners.popstate || []).length > 0, 'page listeners are armed');
   const recovered = await frame.sendMessage({ type: 'GET_DOCUMENT_STATUS' });
   assert.equal(recovered.enabled, true, 'the stored truth (enabled) is live again');
@@ -912,7 +914,7 @@ test('live teardown: excluding an open tab stops audio and releases every listen
   const frame = loadContentFrame('https://www.tiktok.com/foryou', storage);
   frame.sandbox.chrome.runtime.sendMessage = async (msg) => { injected.push(msg); return { ok: true }; };
   await settle();
-  assert.ok(frame.intervals.size > 0, 'the SPA watch runs while enabled');
+  assert.ok(frame.intervals.size > 0, 'the SPA fallback runs while enabled');
   assert.ok(frame.timeouts.size > 0, 'activation retries are in flight while enabled');
 
   frame.postedToPage.length = 0;
@@ -929,7 +931,7 @@ test('live teardown: excluding an open tab stops audio and releases every listen
     [],
     'and nothing else: a torn-down frame cannot restart the hook',
   );
-  assert.equal(frame.intervals.size, 0, 'every interval is cleared');
+  assert.equal(frame.intervals.size, 0, 'the SPA watch is unwound');
   assert.equal(frame.timeouts.size, 0, 'every timeout is cleared');
   assert.equal(frame.removedRuntime.length, 1, 'the runtime listener is removed');
   assert.ok(frame.removedWindowListeners.length >= 4, 'window listeners are removed');
@@ -954,6 +956,7 @@ test('live teardown also follows a PARENT-host exclusion through the storage bro
     'the parent key is in the synchronous gate cache',
   );
   assert.equal(frame.intervals.size, 0, 'no timer survives');
+  assert.equal(frame.intervals.size, 0, 'the SPA watch is unwound');
   assert.equal(frame.liveListeners().length, 0);
 });
 

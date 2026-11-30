@@ -29,8 +29,8 @@ test("each site loads its own per-source extractor and content script", () => {
   assert.ok(crunchy);
   assert.deepEqual(youtube.js, ["extract-youtube.js", "content.js"]);
   assert.deepEqual(crunchy.js, ["sources/crunchy/extract.js", "sources/crunchy/content.js"]);
-  assert.equal(youtube.all_frames, true);
-  assert.equal(crunchy.all_frames, true);
+  assert.equal(youtube.all_frames, false, "the YouTube Music script needs only the top frame");
+  assert.equal(crunchy.all_frames, true, "Crunchyroll needs its player iframe");
 });
 
 test("the extension key is present and freshly generated, not copied", () => {

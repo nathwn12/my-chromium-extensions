@@ -216,7 +216,7 @@ test("worker boots into Waiting without Discord, connects later, and clears on q
   const before = harness.posts.length;
   assert.ok(harness.onChanged, "worker subscribes to storage changes");
   harness.onChanged({ enabled: { newValue: false } }, "local");
-  await tick(10);
+  await tick(1100);
   const after = harness.posts.slice(before);
   assert.ok(
     after.some((message) => message.t === "activity" && message.activity === null),

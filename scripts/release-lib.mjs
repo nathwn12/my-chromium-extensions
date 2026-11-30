@@ -69,6 +69,29 @@ export function promoteChangelog(raw, version, date) {
   return raw.replace(heading, `## [Unreleased]${eolOf(raw)}${eolOf(raw)}## [${version}] - ${date}`);
 }
 
+const RESEARCH_VERSION_ROW = /^\| *(\d{4}-\d{2}-\d{2}) *\| *The package version (?:is|was) *(\d+\.\d+\.\d+)\. *\|/;
+
+// Packages that date their version in docs/RESEARCH.md assert that row in a
+// test, so the bump records it here instead of leaving the gate red for a hand
+// edit. Returns null when the file keeps no version rows, and is idempotent.
+export function recordResearchVersion(raw, version, date) {
+  const eol = eolOf(raw);
+  const lines = raw.split("\n").map((line) => line.replace(/\r$/, ""));
+  let last = -1;
+  let present = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = RESEARCH_VERSION_ROW.exec(lines[i]);
+    if (!match) continue;
+    last = i;
+    if (match[1] === date && match[2] === version) present = true;
+  }
+  if (last < 0) return null;
+  if (present) return raw;
+  const row = `| ${date} | The package version is ${version}. | \`manifest.json\`, \`package.json\`, root lockfile, \`CHANGELOG.md\` and \`docs-check.json\`. |`;
+  lines.splice(last + 1, 0, row);
+  return lines.join(eol);
+}
+
 export function latestReleasedVersion(raw) {
   const match = /^## \[(\d+\.\d+\.\d+)\][^\r\n]*$/m.exec(raw);
   return match ? match[1] : null;
@@ -246,6 +269,17 @@ export function buildPlan({ pkgs, bump, date, files }) {
       content: promoteChangelog(entry.changelogRaw, entry.nextText, date),
       note: `promoted ## [Unreleased] to ## [${entry.nextText}] - ${date}`,
     });
+    const researchRaw = files[`${entry.prefix}/docs/RESEARCH.md`];
+    if (typeof researchRaw === "string") {
+      const recorded = recordResearchVersion(researchRaw, entry.nextText, date);
+      if (recorded !== null && recorded !== researchRaw) {
+        writes.push({
+          path: `${entry.prefix}/docs/RESEARCH.md`,
+          content: recorded,
+          note: `recorded ${entry.nextText} in the dated version rows`,
+        });
+      }
+    }
   }
   let lockRaw = files["bun.lock"];
   for (const entry of entries) lockRaw = rewriteLockVersion(lockRaw, entry.pkg, entry.nextText);

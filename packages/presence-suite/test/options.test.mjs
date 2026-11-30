@@ -153,3 +153,37 @@ test("options display switches write one settings record and re-read it", async 
     ui.unmount();
   }
 });
+
+test("a saved toggle renders from the storage-change load, not a second explicit load", async () => {
+  const chrome = createChrome({
+    local: {
+      [ENABLED_KEY]: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true },
+      [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true },
+    },
+  });
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const statusReads = () => chrome.requests.filter((request) => request.t === "presence-get-status").length;
+    const toggle = ui.doc.getElementById("enabled-" + SOURCE_CRUNCHY);
+    toggle.checked = false;
+    fireEvent(toggle, "change");
+    await ui.settle();
+    assert.equal(statusReads(), 2, "one boot read and one read for the toggle");
+    assert.equal(ui.doc.getElementById(SOURCE_CRUNCHY + "-activity").textContent, "Crunchyroll off");
+
+    const clock = ui.doc.getElementById("clock-detailed");
+    clock.checked = true;
+    fireEvent(clock, "change");
+    await ui.settle();
+    assert.equal(statusReads(), 3, "a display switch also renders once");
+
+    const field = ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY);
+    field.value = OVERRIDE;
+    fireEvent(field, "change");
+    await ui.settle();
+    assert.equal(statusReads(), 4, "a client id save also renders once");
+    assert.equal(field.value, OVERRIDE);
+  } finally {
+    ui.unmount();
+  }
+});

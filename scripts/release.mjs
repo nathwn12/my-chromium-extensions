@@ -63,6 +63,9 @@ function readInputs(root, pkgs) {
         fail(`${rel} is missing or unreadable for ${pkg}`);
       }
     }
+    const researchRel = `packages/${pkg}/docs/RESEARCH.md`;
+    try { files[researchRel] = readFileSync(join(root, "packages", pkg, "docs", "RESEARCH.md"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") fail(`${researchRel} is unreadable for ${pkg}`); }
   }
   return files;
 }

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-30
+
+- Reverb at 0% no longer costs anything: the effect's tank stays idle instead of processing every sample, and raising the slider primes it from the music already playing, so the tail starts without a wind-up.
+- Song identity follows the visible player, so a miniplayer/Picture-in-Picture or a redesigned player keeps saved A–B sections instead of losing them.
+- Repeated song signals in one navigation are delivered once, cutting panel repaints and duplicate section restores.
+- Rapid external speed changes are coalesced, so the extension no longer fights YouTube Music's own rate resets on every event.
+- Audio-only playback is recognised, and protected (DRM) media is left untouched: no capture, no mute.
+- The in-player Section panel now inherits the shared kit colours and radii instead of a separate hard-coded palette.
+
 ## [1.3.0] - 2026-11-28
 
 - Playback speed now spans 0.60×–1.30× in 0.01× steps, with 1.00× as normal speed.

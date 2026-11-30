@@ -7,7 +7,54 @@ const CONTENT_SCRIPT_ID = 'tab-normalizer-content-script';
 const SUPPORTED_PROTOCOL_PATTERN = /^https?:$/i;
 const RESTRICTED_URL_PATTERN = /^(chrome|chrome-extension|devtools|edge|about):/i;
 const WEBSTORE_URL_PATTERN = /^https?:\/\/(chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons)\b/i;
-const pendingSessionStates = new Map();
+const PENDING_SESSION_KEY = 'tnPendingSessions';
+const PENDING_SESSION_VERSION = 1;
+/** @type {Map<string, unknown>} */
+const fallbackSessionData = new Map();
+const fallbackSessionArea = {
+  /** @param {string | string[] | null | undefined} key */
+  async get(key) {
+    if (key === null || key === undefined) return Object.fromEntries(fallbackSessionData);
+    if (Array.isArray(key)) return Object.fromEntries(key.map((k) => [k, fallbackSessionData.get(k)]));
+    return { [key]: fallbackSessionData.get(key) };
+  },
+  /** @param {Record<string, unknown>} items */
+  async set(items) {
+    for (const [key, value] of Object.entries(items)) {
+      fallbackSessionData.set(key, JSON.parse(JSON.stringify(value)));
+    }
+  },
+  /** @param {string | string[]} key */
+  async remove(key) {
+    for (const k of (Array.isArray(key) ? key : [key])) fallbackSessionData.delete(k);
+  },
+};
+
+function sessionArea() {
+  const area = chrome.storage && chrome.storage.session;
+  return area && typeof area.get === 'function' && typeof area.set === 'function'
+    ? area
+    : fallbackSessionArea;
+}
+
+/** @type {Record<string, unknown> | null} */
+let cachedStorageSnapshot = null;
+let cachedStorageGeneration = -1;
+let storageGeneration = 0;
+
+function invalidateStorageSnapshot() {
+  cachedStorageSnapshot = null;
+  storageGeneration += 1;
+}
+
+/** @returns {Promise<Record<string, unknown>>} */
+async function readStorageSnapshot() {
+  if (!cachedStorageSnapshot || cachedStorageGeneration !== storageGeneration) {
+    cachedStorageSnapshot = /** @type {Record<string, unknown>} */ (await chrome.storage.local.get(null));
+    cachedStorageGeneration = storageGeneration;
+  }
+  return cachedStorageSnapshot;
+}
 
 /** @type {Promise<unknown>} */
 let storageWriteChain = Promise.resolve();
@@ -18,20 +65,14 @@ let storageWriteChain = Promise.resolve();
  */
 function withStorageWrite(task) {
   const run = storageWriteChain.then(task, task);
-  storageWriteChain = run.catch(() => {});
+  storageWriteChain = run.then(invalidateStorageSnapshot, invalidateStorageSnapshot);
   return run;
 }
 
 const SITE_SEQ_KEY = 'siteSeq';
 
 /**
- * Read the stored per-site record, preferring the per-site key. Falls back
- * to legacy maps (`siteSettings` / `activeSites` / `siteToggles`) once and
- * migrates them in memory; the caller persists the migrated record with a
- * single per-site `set`. Never drops a stored setting: legacy values seed
- * the record, with an explicit `siteToggles` boolean winning `enabled` once
- * (the pre-fix historical diverge repair). Afterwards the per-site key
- * exists and is preferred, so a stale legacy mirror can never resurrect.
+ * Read the stored per-site record, preferring the per-site key.
  * @param {string} siteKey normalized site key
  * @returns {Promise<{ record: { enabled: boolean, gainDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }, fromLegacy: boolean }>}
  */
@@ -78,7 +119,6 @@ async function readSiteRecord(siteKey) {
 
 /**
  * Persist one per-site record with a SINGLE `set` carrying a SINGLE
- * top-level key. No other key is touched.
  * @param {string} siteKey normalized site key
  * @param {{ enabled: boolean, gainDb: number, seq: number, mirror: boolean, excluded?: boolean }} record
  */
@@ -92,9 +132,7 @@ async function writeSiteRecord(siteKey, record) {
 const RELOAD_NOTICE_MESSAGE = 'Enabled. Reload applies this.';
 
 /**
- * The MAIN-world call the worker makes on the hook. Self-contained: Chrome
- * serializes it into the frame. It only reaches the hook through the dispatcher
- * and the token; a page calling the dispatcher without the token gets nothing.
+ * The MAIN-world call the worker makes on the hook.
  */
 function tnHookControl(action, payload) {
   const entry = /** @type {any} */ (globalThis).__tnHookV6;
@@ -109,8 +147,7 @@ function tnHookControl(action, payload) {
 }
 
 /**
- * Broadcast teardown into EVERY frame of a tab. Each frame forwards to its own
- * hook (if it has one) with the tab token; frames without a hook are no-ops.
+ * Broadcast teardown into EVERY frame of a tab.
  */
 function tnHookTeardownAll(mode) {
   const entry = /** @type {any} */ (globalThis).__tnHookV6;
@@ -122,8 +159,7 @@ function tnHookTeardownAll(mode) {
 }
 
 /**
- * Control a single frame's hook. Every call is an injection from the worker;
- * there is no page-reachable route to this decision.
+ * Control a single frame's hook.
  * @param {number} tabId
  * @param {number} frameId
  * @param {string} action
@@ -149,8 +185,6 @@ async function controlHookFrame(tabId, frameId, action, payload) {
 
 /**
  * Worker-driven teardown for every frame of a tab, used when exclusion must
- * take effect immediately and reliably (the content script may be mid-read,
- * hung, or already detached).
  * @param {number} tabId
  * @param {'stop'|'destroy'} mode
  */
@@ -225,13 +259,12 @@ async function isSiteBlocked(siteKey) {
 }
 
 /**
- * The host keys that are currently excluded, as one read. `ok: false` means the
- * read failed: callers must then inject nothing (fail closed).
+ * The host keys that are currently excluded, as one read.
  * @returns {Promise<{ ok: boolean, hosts: string[] }>}
  */
 async function readExcludedHosts() {
   try {
-    const all = /** @type {Record<string, unknown>} */ (await chrome.storage.local.get(null));
+    const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
     const records = collectPerSiteRecords(all);
     /** @type {string[]} */
     const hosts = [];
@@ -245,15 +278,7 @@ async function readExcludedHosts() {
 }
 
 /**
- * The frame gate. Chrome serializes this function and runs it inside every
- * target frame, in that frame's own world, BEFORE any product file. Its first
- * statement resolves the frame's own hostname, so an excluded cross-origin
- * iframe is decided by its OWN origin and never by its embedder's.
- *
- * It also stages the per-tab hook token for the MAIN-world file (which deletes
- * it on read) and drops any page-seeded control surface first, so a page cannot
- * pre-seed, hijack or replay the dispatcher. It touches no DOM, listener or
- * timer. Must stay self-contained: no closure over background.js scope.
+ * The frame gate.
  * @param {string[]} excludedHosts
  */
 function installFrameGate(excludedHosts) {
@@ -264,7 +289,7 @@ function installFrameGate(excludedHosts) {
   const excluded = Boolean(host) && hosts.some(
     (key) => key === host || host.endsWith('.' + key),
   );
-  const report = { host, excluded };
+  const report = { host, excluded, present: Boolean(globalThis.__tabNormalizerContentScriptV5) };
   try {
     try { delete globalThis.__tnHookV6; } catch {}
     globalThis.__tabNormalizerExclusionCache = { hosts };
@@ -277,7 +302,7 @@ function installFrameGate(excludedHosts) {
  * Run {@link installFrameGate} in the given frames.
  * @param {chrome.scripting.InjectionTarget} target
  * @param {'ISOLATED'|'MAIN'} world
- * @returns {Promise<{ ok: boolean, error?: string, frames: Array<{ frameId?: number, host?: string, excluded?: boolean }> }>}
+ * @returns {Promise<{ ok: boolean, error?: string, frames: Array<{ frameId?: number, host?: string, excluded?: boolean, present?: boolean }> }>}
  */
 async function injectFrameGate(target, world) {
   const excluded = await readExcludedHosts();
@@ -301,12 +326,7 @@ async function injectFrameGate(target, world) {
 }
 
 /**
- * Extract the field-level intent from a SET_SITE_STATE message. New callers
- * send `set` with ONLY the changed fields (e.g. `{ gainDb: 6 }`). When `set`
- * is present, top-level `enabled`/`gainDb` are IGNORED — they
- * are a cached snapshot that would let a sibling popup overwrite unrelated
- * newer fields. When `set` is absent, fall back to top-level fields for
- * backward compatibility with older callers/tests.
+ * Extract the field-level intent from a SET_SITE_STATE message.
  * @param {Record<string, unknown>} message
  */
 function extractIntentSet(message) {
@@ -330,11 +350,6 @@ function extractIntentSet(message) {
 
 /**
  * Migrate legacy `activeSites` enables into per-site keys, clearing ONLY
- * the entries actually consumed. An entry whose canonical site already has
- * a per-site record is left untouched (not consumed): clearing it would be
- * data loss with no migration to back it up. Safe across crashes: reads
- * prefer per-site keys, so a crash between the per-site writes and the
- * partial clear leaves duplicates that the per-site key still outranks.
  */
 async function migrateActiveSitesOnce() {
   return withStorageWrite(async () => {
@@ -412,9 +427,6 @@ function collectPerSiteRecords(all) {
 
 /**
  * Legacy-only enables: a site switched on before per-site records existed and
- * never written since. They keep working, and they keep the WILDCARD match
- * (a collapsed `youtube.com` key legitimately covers every `*.youtube.com`
- * host through the legacy read fallback), so registration loses nothing.
  * @param {Record<string, unknown>} all
  * @param {Map<string, unknown>} records
  */
@@ -450,16 +462,10 @@ function collectLegacyEnabledSiteKeys(all, records) {
 
 /**
  * The content-script registration implied by stored truth.
- *
- * `matches` and `excludeMatches` are disjoint by construction: a key is
- * dropped from the active set when it IS an excluded key or a DESCENDANT of
- * one (the suffix rule covers both). A legacy-only key contributes a wildcard
- * match, which would overlap an excluded descendant — it falls back to its
- * exact host in that case, leaving the descendant to `excludeMatches` alone.
  * @returns {Promise<{ matches: string[], excludeMatches: string[], seq: number }>}
  */
 async function deriveContentScriptRegistration() {
-  const all = /** @type {Record<string, unknown>} */ (await chrome.storage.local.get(null));
+  const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
   const records = collectPerSiteRecords(all);
   /** @type {string[]} */
   const excludedHosts = [];
@@ -502,9 +508,6 @@ async function deriveContentScriptRegistration() {
 
 /**
  * Does the descriptor the browser actually holds already say what the records
- * derive? Reconciliation runs on every worker wake, so it must not rewrite an
- * identical descriptor (that is churn, not healing). Only the fields that decide
- * injection are compared.
  * @param {chrome.scripting.RegisteredContentScript|null} current
  * @param {chrome.scripting.RegisteredContentScript} wanted
  */
@@ -613,9 +616,7 @@ async function runRegistrationPass() {
 }
 
 /**
- * Every registration sync goes through ONE promise chain (a mutex). Two
- * concurrent syncs used to race their storage reads: an older derivation could
- * land after a newer one and persist a descriptor that outlives the worker.
+ * Every registration sync goes through ONE promise chain (a mutex).
  */
 function syncContentScriptRegistration() {
   const run = registrationChain.then(runRegistrationPass, runRegistrationPass);
@@ -735,17 +736,8 @@ async function injectMainWorldScript(tabId, file, frameId) {
   }
 }
 
-function contentScriptPresence() {
-  return Boolean(/** @type {any} */ (globalThis).__tabNormalizerContentScriptV5);
-}
-
 /**
  * Inject the ISOLATED pair into exactly the frames that do not have it.
- *
- * Per-frame, by frameIds: the old code asked frame 0 and skipped the WHOLE tab
- * when it answered, so a detached embedded frame never revived. Presence is
- * read in the ISOLATED world of each frame (where the content script lives),
- * so a frame that gated itself out is correctly reported as missing.
  * @param {number} tabId
  */
 async function injectMissingFrames(tabId) {
@@ -753,16 +745,11 @@ async function injectMissingFrames(tabId) {
   if (!gate.ok) {
     throw new Error(gate.error || 'Frame gate failed.');
   }
-  const present = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: contentScriptPresence,
-    world: 'ISOLATED',
-  });
   /** @type {number[]} */
   const missing = [];
-  for (const entry of present || []) {
-    if (!entry || typeof entry.frameId !== 'number') continue;
-    if (entry.result !== true) missing.push(entry.frameId);
+  for (const frame of gate.frames) {
+    if (typeof frame.frameId !== 'number') continue;
+    if (frame.present !== true) missing.push(frame.frameId);
   }
   if (missing.length === 0) return;
   await chrome.scripting.executeScript({
@@ -776,10 +763,7 @@ async function injectTabScripts(tabId) {
 }
 
 /**
- * Arm the CURRENT document after the first explicit enable of a site. Reuses
- * the same gated injection path a navigation uses; no reload, no new document.
- * An excluded site, a missing tab id, or a failed injection all answer false so
- * the caller keeps the notice instead of claiming a live effect it cannot prove.
+ * Arm the CURRENT document after the first explicit enable of a site.
  * @param {unknown} tabId
  * @param {string} siteKey
  * @returns {Promise<boolean>}
@@ -796,19 +780,35 @@ async function armFirstEnableInPlace(tabId, siteKey) {
   }
 }
 
-async function getPendingSessionStates() {
-  return Object.fromEntries(pendingSessionStates);
+/** @returns {Promise<Record<string, any>>} */
+async function readPendingSessionRecord() {
+  const stored = await sessionArea().get(PENDING_SESSION_KEY);
+  const record = stored && stored[PENDING_SESSION_KEY];
+  if (!record || typeof record !== 'object' || !('version' in record) || record.version !== PENDING_SESSION_VERSION
+    || !('states' in record) || !record.states || typeof record.states !== 'object') return {};
+  return /** @type {Record<string, any>} */ (record.states);
 }
+
+async function getPendingSessionStates() {
+  return readPendingSessionRecord();
+}
+
+let pendingSessionWriteChain = Promise.resolve();
 
 async function setPendingSessionState(tabId, value) {
   if (!tabId) return;
-
   const key = String(tabId);
-  if (value) {
-    pendingSessionStates.set(key, value);
-  } else {
-    pendingSessionStates.delete(key);
-  }
+  const task = async () => {
+    const states = await readPendingSessionRecord();
+    if (value) states[key] = value;
+    else delete states[key];
+    await sessionArea().set({
+      [PENDING_SESSION_KEY]: { version: PENDING_SESSION_VERSION, states },
+    });
+  };
+  const run = pendingSessionWriteChain.then(task, task);
+  pendingSessionWriteChain = run.catch(() => {});
+  await run;
 }
 
 async function tryApplyPendingSessionState(tabId, tab) {
@@ -840,6 +840,7 @@ async function tryApplyPendingSessionState(tabId, tab) {
       gainDb: entry.gainDb,
       transient: true,
     }, { frameId: 0 });
+    await setPendingSessionState(tabId, null);
     return true;
   } catch (error) {
     console.warn('[bg] pending session apply failed:', tabId, String(error));
@@ -883,8 +884,6 @@ async function softRecheckDocument(tabId, siteKey) {
  * Inject the ISOLATED pair into open tabs of a site.
  * @param {string} siteKey
  * @param {{ includeDescendants?: boolean }} [options] descendants of the key
- *   count too — an undo at `example.com` must revive open `a.example.com` tabs,
- *   which were torn down with their own (now stale) exclusion cache.
  */
 async function syncExistingTabsForSite(siteKey, options = {}) {
   if (!siteKey) {
@@ -1198,12 +1197,62 @@ chrome.runtime.onStartup.addListener(async () => {
   }
 });
 
-chrome.runtime.onInstalled?.addListener?.(() => {
-  void syncContentScriptRegistration();
+async function reinjectHooksForEnabledSites() {
+  /** @type {Record<string, unknown>} */
+  let all;
+  try {
+    all = await readStorageSnapshot();
+  } catch {
+    return;
+  }
+  const enabledKeys = [];
+  for (const [siteKey, record] of collectPerSiteRecords(all)) {
+    if (record.enabled && !record.excluded) enabledKeys.push(siteKey);
+  }
+  if (enabledKeys.length === 0) return;
+
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return;
+  }
+  for (const tab of tabs) {
+    if (!tab.id || !canAccessTabUrl(tab.url)) continue;
+    const tabKey = getTabSiteKey(tab);
+    if (!enabledKeys.some((key) => tabKey === key || backgroundShared.hostMatchesSiteKey(tabKey, key))) continue;
+    try {
+      await teardownTabHook(tab.id, 'destroy');
+      const gate = await injectFrameGate({ tabId: tab.id, allFrames: true }, 'MAIN');
+      if (!gate.ok) continue;
+      /** @type {number[]} */
+      const frameIds = [];
+      for (const frame of gate.frames) {
+        if (typeof frame.frameId === 'number' && frame.excluded !== true) frameIds.push(frame.frameId);
+      }
+      if (frameIds.length === 0) continue;
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds },
+        files: ['page-hook.js'],
+        world: 'MAIN',
+      });
+    } catch (error) {
+      console.warn('[bg] update re-injection failed for tab', tab.id, ':', String(error));
+    }
+  }
+}
+
+chrome.runtime.onInstalled?.addListener?.((details) => {
+  void (async () => {
+    await syncContentScriptRegistration();
+    if (details?.reason !== 'update') return;
+    await reinjectHooksForEnabledSites();
+  })();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
+  invalidateStorageSnapshot();
   if (changes.siteToggles) {
     const newToggles = changes.siteToggles.newValue || {};
     const oldToggles = changes.siteToggles.oldValue || {};

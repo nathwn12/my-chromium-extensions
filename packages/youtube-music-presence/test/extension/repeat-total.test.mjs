@@ -150,9 +150,9 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
   media.currentTime = 2;
   const boundary = env.read();
   assert.equal(boundary.paused, false, `the boundary read is still playing: ${detail(boundary)}`);
+  assert.equal(boundary.duration, TOTAL, "the collapsed boundary keeps the credited total");
   sendState(chrome, { ...boundary, at: clock.now() });
-  assert.equal(frames(port).length, 2, "the boundary report publishes one frame");
-  const boundaryFrame = frames(port)[1].activity;
+  assert.equal(frames(port).length, 1, "a held boundary does not rewrite the published card");
 
   /** The next poll recovers the real element and the real total. */
   clock.advance(1600);
@@ -163,9 +163,9 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
   assert.equal(recovery.duration, TOTAL, `the element total returns: ${detail(recovery)}`);
   assert.equal(recovery.position, 0, detail(recovery));
   sendState(chrome, { ...recovery, at: clock.now() });
-  assert.equal(frames(port).length, 3, "the recovery report publishes one frame");
+  assert.equal(frames(port).length, 2, "the recovery report publishes one frame");
 
-  const sent = [first, boundary, recovery];
+  const sent = [first, recovery];
   const out = frames(port);
 
   /** (i) No timed frame may be empty or already expired at its sample instant. */
@@ -192,15 +192,8 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
     );
   }
 
-  /** The collapsed read itself must be timing-free, never a fresh 2 s sample. */
-  assert.equal(
-    boundaryFrame.timestamps,
-    undefined,
-    `the collapsed boundary read must not publish timing: ${JSON.stringify(boundaryFrame)}`
-  );
-
   /** (iii) The recovery frame restores the total and anchors to the live playhead. */
-  const last = out[2].activity;
+  const last = out[1].activity;
   assert.ok(last.timestamps, `the recovery frame is timed: ${JSON.stringify(last)}`);
   assert.equal(
     last.timestamps.end - last.timestamps.start,

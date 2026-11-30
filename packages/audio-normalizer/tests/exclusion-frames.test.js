@@ -78,6 +78,7 @@ function createTabWorld(frames) {
     posted: [],
     timeouts: new Map(),
     intervals: new Map(),
+    historyWrapped: false,
     gate: undefined,
     sandbox: null,
     pageListeners: 0,
@@ -208,6 +209,7 @@ function createTabWorld(frames) {
       clearInterval: (id) => { frame.intervals.delete(id); },
       Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
       location: { href: frame.url, hostname: hostOf(frame.url) },
+      history: { pushState() {}, replaceState() {} },
       chrome: {
         storage: {
           local: { get: (...a) => storageApi.get(...a), set: (...a) => storageApi.set(...a) },
@@ -259,6 +261,7 @@ function createTabWorld(frames) {
     sandbox.self = sandbox;
     vm.createContext(sandbox);
     frame.sandbox = sandbox;
+    Object.defineProperty(frame, 'historyWrapped', { configurable: true, get: () => sandbox.history.pushState.name !== 'pushState' });
     return sandbox;
   }
 
@@ -506,6 +509,7 @@ function loadContentFrame(href, storage) {
     clearInterval: (id) => { intervals.delete(id); },
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
     location: { href, hostname: hostOf(href) },
+    history: { pushState() {}, replaceState() {} },
     chrome: {
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
@@ -560,6 +564,7 @@ function loadContentFrame(href, storage) {
     postedToPage,
     timeouts,
     intervals,
+    get historyWrapped() { return sandbox.history.pushState.name !== 'pushState'; },
     liveListeners: () => runtimeListeners.filter((fn) => !removedRuntime.includes(fn)),
   };
 }
@@ -787,7 +792,7 @@ test('race: a storage read resolving after teardown schedules nothing', async ()
   await settle(80);
 
   assert.equal(frame.liveListeners().length, 0, 'the late read did not re-arm anything');
-  assert.equal(frame.intervals.size, 0, 'and started no SPA timer');
+  assert.equal(frame.intervals.size, 0, 'and started no SPA fallback timer');
   assert.equal(frame.timeouts.size, 0, 'and left no timeout');
   assert.deepEqual(
     frame.postedToPage.filter((m) => m.type === 'START'),
@@ -820,7 +825,7 @@ test('per-frame signal: an embedded frame on an excluded host tears itself down,
   const [top, embedded] = tab.world;
   assert.ok(liveRuntime(top).length > 0, 'top frame armed');
   assert.ok(liveRuntime(embedded).length > 0, 'embedded frame armed for its own host');
-  assert.ok(top.intervals.size > 0, 'top frame runs its SPA watch');
+  assert.ok(top.intervals.size > 0, 'top frame runs its SPA fallback');
   assert.notEqual(top.sandbox, embedded.sandbox, 'the frames are separate contexts');
   assert.ok(top.sandbox.__tabNormalizerContentScriptV5, 'the top frame has its own content script');
   assert.ok(embedded.sandbox.__tabNormalizerContentScriptV5, 'and so does the embedded frame');
@@ -848,6 +853,7 @@ test('per-frame signal: an embedded frame on an excluded host tears itself down,
   assert.equal(embedded.storageListeners.length, 1, 'exactly one inert surface survives: the signal itself');
   assert.equal(liveRuntime(embedded).length, 0, 'every runtime listener is released');
   assert.equal(embedded.intervals.size, 0, 'no timer survives');
+    assert.equal(embedded.intervals.size, 0, 'no SPA fallback survives');
   assert.equal(embedded.timeouts.size, 0, 'and no timeout');
   assert.deepEqual(embedded.posted, [], 'and the page got nothing');
 
@@ -857,7 +863,7 @@ test('per-frame signal: an embedded frame on an excluded host tears itself down,
   assert.equal(destroys[0].world, 'MAIN');
 
   assert.ok(liveRuntime(top).length > 0, 'top frame keeps its listeners');
-  assert.ok(top.intervals.size > 0, 'top frame keeps its SPA watch');
+  assert.ok(top.intervals.size > 0, 'top frame keeps its SPA fallback');
   assert.equal(
     tab.scriptingCalls.filter((c) => c.funcName === 'tnHookTeardownAll' && (!c.target || c.target.tabId === 7)).length,
     0,

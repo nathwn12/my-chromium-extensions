@@ -6,10 +6,13 @@
 
   const WORKLET_ATTR = 'data-tn-worklet-url';
   const WORKLET_SUFFIX = '/audio/normalizer-worklet.js';
+  const NAV_CHANNEL = 'tab-normalizer-v5';
+  const NAV_SIGNAL = 'tn-spa-navigation';
   const RECOVERY_BURST_MS = 250;
   const RECOVERY_BURST_COUNT = 6;
   const HOOK_GUARD_TIMEOUT_MS = 1500;
   const RESUME_TIMEOUT_MS = 400;
+  const INTERRUPTED_ERROR = 'Audio context interrupted. Resume playback to restore audio.';
   /** @type {Array<{ target: any, type: string, fn: any, options: any, keepOnStop?: boolean }>} */
   let trackedListeners = [];
   /** @type {Set<any>} */
@@ -230,6 +233,11 @@
   const originalConnect = AudioNode.prototype.connect;
   const originalPlay = HTMLMediaElement.prototype.play;
   const originalCreateMediaElementSource = AudioContext.prototype.createMediaElementSource;
+  const historyApi = (typeof history !== 'undefined' && history)
+    || (typeof window !== 'undefined' && window && window.history)
+    || null;
+  const originalHistoryPushState = historyApi ? historyApi.pushState : null;
+  const originalHistoryReplaceState = historyApi ? historyApi.replaceState : null;
   /** @type {{ AudioContext?: any, OfflineAudioContext?: any, webkitAudioContext?: any }} */
   const patchedConstructorOriginals = {};
 
@@ -249,6 +257,10 @@
   const elementSources = new WeakMap();
   let currentProgramGeneration = 0;
   let activeProgramElement = null;
+  const activeProgramElements = new Set();
+  let pendingProgramSwitch = false;
+  /** @type {ReturnType<typeof trackTimeout> | null} */
+  let programSwitchTimer = null;
 
   /** @type {{ active: boolean, observer: (MutationObserver|null), recovering: boolean, internalWiring: boolean, creatingContext: boolean, gainDb: number, lastError: string, stopped: boolean }} */
   const state = {
@@ -482,6 +494,12 @@
     if (!state.active) return;
     state.active = false;
     state.stopped = true;
+    activeProgramElements.clear();
+    pendingProgramSwitch = false;
+    if (programSwitchTimer) {
+      untrackTimeout(programSwitchTimer);
+      programSwitchTimer = null;
+    }
     clearRecoveryBurst();
     console.log('[hook] stopping');
     restoreAllHookGuards();
@@ -543,9 +561,49 @@
     teardownSession(session);
   }
 
+  function patchHistory() {
+    if (!historyApi || typeof originalHistoryPushState !== 'function') return;
+    if (historyApi.pushState !== originalHistoryPushState) return;
+    const wrap = (original) => /** @this {any} */ function (...args) {
+      const result = original.apply(this, args);
+      try {
+        window.postMessage({
+          channel: NAV_CHANNEL,
+          type: NAV_SIGNAL,
+          href: String(location.href || ''),
+        }, '*');
+      } catch {}
+      return result;
+    };
+    try {
+      historyApi.pushState = wrap(originalHistoryPushState);
+      if (typeof originalHistoryReplaceState === 'function') {
+        historyApi.replaceState = wrap(originalHistoryReplaceState);
+      }
+    } catch {
+      try { historyApi.pushState = originalHistoryPushState; } catch {}
+      if (originalHistoryReplaceState) {
+        try { historyApi.replaceState = originalHistoryReplaceState; } catch {}
+      }
+    }
+  }
+
+  function unpatchHistory() {
+    if (!historyApi) return;
+    try {
+      if (originalHistoryPushState && historyApi.pushState !== originalHistoryPushState) {
+        historyApi.pushState = originalHistoryPushState;
+      }
+      if (originalHistoryReplaceState && historyApi.replaceState !== originalHistoryReplaceState) {
+        historyApi.replaceState = originalHistoryReplaceState;
+      }
+    } catch {}
+  }
+
   function bootstrap() {
     patchConnect();
     patchPlay();
+    patchHistory();
     patchCreateMediaElementSource();
     observeDom();
 
@@ -955,11 +1013,18 @@
       }
       if (context.state === 'running') {
         session.suspensionRecoveryPending = false;
-        if (state.lastError === 'Audio context remains suspended. Resume playback to restore audio.') {
+        if (state.lastError === 'Audio context remains suspended. Resume playback to restore audio.'
+          || state.lastError === INTERRUPTED_ERROR) {
           state.lastError = '';
         }
       }
-      if (context.state === 'suspended' && session.mediaElements.size > 0
+      if (context.state === 'interrupted' && session.mediaElements.size > 0) {
+        if (!session.suspensionRecoveryPending) {
+          session.suspensionRecoveryPending = true;
+          scheduleRecoveryBurst();
+        }
+        setError(INTERRUPTED_ERROR);
+      } else if (context.state === 'suspended' && session.mediaElements.size > 0
         && !session.suspensionRecoveryPending) {
         session.suspensionRecoveryPending = true;
         scheduleRecoveryBurst();
@@ -1152,15 +1217,20 @@
       trackElementListener(mediaElement, 'loadstart', () => markProgramDirty(mediaElement));
       trackElementListener(mediaElement, 'emptied', () => {
         markProgramDirty(mediaElement);
+        activeProgramElements.delete(mediaElement);
         detachMediaElement(mediaElement);
       });
       trackElementListener(mediaElement, 'ended', () => {
         markProgramDirty(mediaElement);
         try { mediaElement.__tnPlaying = false; } catch {}
+        activeProgramElements.delete(mediaElement);
+        if (activeProgramElements.size === 0) flushPendingProgramSwitch();
         detachMediaElement(mediaElement);
       });
       trackElementListener(mediaElement, 'pause', () => {
         try { mediaElement.__tnPlaying = false; } catch {}
+        activeProgramElements.delete(mediaElement);
+        if (activeProgramElements.size === 0) flushPendingProgramSwitch();
       });
       trackElementListener(mediaElement, 'play', () => handlePlaybackSignal(mediaElement));
       trackElementListener(mediaElement, 'playing', () => handlePlaybackSignal(mediaElement));
@@ -1192,10 +1262,24 @@
     } catch {}
   }
 
+  function flushPendingProgramSwitch() {
+    if (!state.active || !pendingProgramSwitch) return;
+    pendingProgramSwitch = false;
+    if (programSwitchTimer) {
+      untrackTimeout(programSwitchTimer);
+      programSwitchTimer = null;
+    }
+    if (activeProgramElements.size > 0) activeProgramElement = Array.from(activeProgramElements)[0];
+    currentProgramGeneration += 1;
+    broadcastProgramReset(currentProgramGeneration);
+  }
+
   /** @param {any} mediaElement */
   function handleElementPlaybackStart(mediaElement) {
     if (!state.active || !mediaElement) return;
     if (mediaElement.__tnWebAudio && !mediaElement.__tnAttached) return;
+    const wasPlayingElsewhere = activeProgramElements.size > 0 && !activeProgramElements.has(mediaElement);
+    activeProgramElements.add(mediaElement);
     let isNewProgram = false;
     try {
       if (mediaElement !== activeProgramElement) {
@@ -1219,6 +1303,21 @@
       mediaElement.__tnProgramDirty = false;
       mediaElement.__tnPlaying = true;
     } catch {}
+    if (wasPlayingElsewhere) {
+      pendingProgramSwitch = true;
+      if (!programSwitchTimer) {
+        programSwitchTimer = trackTimeout(() => {
+          programSwitchTimer = null;
+          if (activeProgramElements.size <= 1) flushPendingProgramSwitch();
+        }, 250);
+      }
+      return;
+    }
+    pendingProgramSwitch = false;
+    if (programSwitchTimer) {
+      untrackTimeout(programSwitchTimer);
+      programSwitchTimer = null;
+    }
     currentProgramGeneration += 1;
     activeProgramElement = mediaElement;
     broadcastProgramReset(currentProgramGeneration);
@@ -1505,9 +1604,12 @@
         recoveryBurstTimer = trackTimeout(tick, RECOVERY_BURST_MS);
       } else {
         if (state.active && Array.from(sessions).some((session) => (
-          session.suspensionRecoveryPending && session.context.state === 'suspended'
+          session.suspensionRecoveryPending
+          && (session.context.state === 'suspended' || session.context.state === 'interrupted')
         ))) {
-          setError('Audio context remains suspended. Resume playback to restore audio.');
+          if (state.lastError !== INTERRUPTED_ERROR) {
+            setError('Audio context remains suspended. Resume playback to restore audio.');
+          }
         }
         recoveryBurstRemaining = 0;
       }
@@ -1577,6 +1679,7 @@
    * re-injected instance installs on a clean page.
    */
   function restorePatchedPrototypes() {
+    unpatchHistory();
     try {
       AudioNode.prototype.connect = originalConnect;
       delete AudioNode.prototype.__tnConnect;

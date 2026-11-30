@@ -123,7 +123,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return value;
   }
 
-  function sanitizeEntry(raw) {
+  function sanitizeEntry(raw, allowEmpty) {
     if (typeof raw !== 'object' || raw === null) return null;
     const videoId = raw.videoId;
     if (typeof videoId !== 'string' || videoId === '') return null;
@@ -131,7 +131,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     const startSeconds = sanitizeTime(raw.startSeconds);
     const endSeconds = sanitizeTime(raw.endSeconds);
     if (startSeconds === undefined || endSeconds === undefined) return null;
-    if (startSeconds === null && endSeconds === null) return null;
+    if (!allowEmpty && startSeconds === null && endSeconds === null) return null;
 
     return { videoId: videoId, startSeconds: startSeconds, endSeconds: endSeconds };
   }
@@ -163,7 +163,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return [...remaining, entry];
   }
 
-  /** Keeps the newest `limit` entries; the oldest fall off the front. */
   function capSaved(saved, limit) {
     const list = Array.isArray(saved) ? saved : [];
     const max = Number.isFinite(limit) ? limit : SAVED_LIMIT;
@@ -171,11 +170,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return list.slice(list.length - max);
   }
 
-  /**
-   * Strict check for a list that will be written back: every entry must already
-   * be the stored schema, unique by videoId, and no entry may be a forget (both
-   * bounds null). Nothing is dropped or rewritten; `sections` is the input.
-   */
+  /** Validates a list before it is written back; no entry is rewritten. */
   function validateSavedList(value) {
     if (!Array.isArray(value)) return { ok: false, reason: 'list' };
     const seen = new Set();
@@ -188,12 +183,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return { ok: true, sections: value };
   }
 
-  /**
-   * Merges a validated batch into the saved list. An id that is already saved
-   * keeps its saved entry (the destination always wins) and counts as skipped;
-   * new ids append in batch order. A merge that would pass `limit` is refused
-   * whole, so an import can never evict a saved section.
-   */
+  /** Merges a validated batch: the saved destination wins, new ids append. */
   function mergeSavedLists(existing, incoming, limit) {
     const list = Array.isArray(existing) ? existing.slice() : [];
     const batch = Array.isArray(incoming) ? incoming : [];
@@ -219,21 +209,23 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
   }
 
 
-  /**
-   * The URL's `v` param is the only song id. A media source is never used: blob
-   * and signed track URLs are transient and can be reused by the next track, so
-   * they cannot identify a song. No id means live looping still works, but
-   * nothing is saved or restored.
-   */
+  /** YTM media URLs are transient and reused; only the URL `v` names a song. */
+  const SONG_KEY_CACHE_LIMIT = 128;
+  const songKeyCache = new Map();
+
   function songKeyFrom(href) {
+    const source = href === undefined || href === null ? '' : String(href);
+    if (songKeyCache.has(source)) return songKeyCache.get(source);
+    let videoId = null;
     try {
-      const parsed = new URL(String(href === undefined || href === null ? '' : href));
-      const videoId = parsed.searchParams.get('v');
-      if (typeof videoId === 'string' && videoId !== '') return videoId;
+      const parsed = new URL(source);
+      const candidate = parsed.searchParams.get('v');
+      if (typeof candidate === 'string' && candidate !== '') videoId = candidate;
     } catch {
-      return null;
     }
-    return null;
+    if (songKeyCache.size >= SONG_KEY_CACHE_LIMIT) songKeyCache.delete(songKeyCache.keys().next().value);
+    songKeyCache.set(source, videoId);
+    return videoId;
   }
 
   function createSectionSession() {
@@ -258,10 +250,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     };
   }
 
-  /**
-   * Adopts a new song. A null key never changes anything: an id that has not
-   * arrived yet must defer, not restore the previous song's section.
-   */
   function beginSong(session, key, source) {
     if (key === null || key === undefined || key === '') return false;
     if (session.songKey === key) return false;
@@ -284,10 +272,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return true;
   }
 
-  /**
-   * Drops a visit's points without touching the user's Repeat preference. A
-   * navigation that leaves the song must not keep the old section armed.
-   */
   function forgetSong(session) {
     session.songKey = null;
     session.identityKnown = false;
@@ -328,11 +312,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return { remainder: 0 };
   }
 
-  /**
-   * Converts an element volume (0-1) to player scale (0-100) through the
-   * measured YTM slope above. Only the vanilla seed before any applied page
-   * reply has been seen; the reply is the only truth after that.
-   */
+  /** YTM element volume is not player scale; only the vanilla seed uses it. */
   function playerVolumeFromElement(elementVolume) {
     const value = Number(elementVolume);
     if (!Number.isFinite(value)) return null;
@@ -340,11 +320,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return Math.min(100, Math.max(0, Math.round(clamped / YTM_ELEMENT_PER_PLAYER)));
   }
 
-  /**
-   * Signed pixels accumulate; each crossed 100 px applies one 5 % step. Volume
-   * is clamped at 0/100 and the accumulator is reset there, so running off the
-   * end cannot bank steps for the way back.
-   */
   function stepVolumeFromWheel(accumulator, event, currentVolume) {
     accumulator.remainder += wheelPixels(event);
 
@@ -434,17 +409,35 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     }
   }
 
-  /**
-   * Ordered ladder: native scroll always wins over a volume step. The caller
-   * must not preventDefault unless the verdict is `handle`; a handled player surface always blocks the wheel, even before a step lands.
-   */
+  /** Native scroll wins; only a `handle` verdict may preventDefault. */
+  const WHEEL_VERDICT_TTL_MS = 200;
+  const WHEEL_VERDICT_CACHE_LIMIT = 256;
+  const wheelVerdictCache = new Map();
+  const nodeOrdinals = new WeakMap();
+  let nextNodeOrdinal = 1;
+
+  function nodeSignature(node) {
+    if (!node || typeof node !== 'object') return 'x';
+    if (!nodeOrdinals.has(node)) nodeOrdinals.set(node, nextNodeOrdinal++);
+    return 'n' + nodeOrdinals.get(node);
+  }
+
   function shouldHandleWheel(event, target, doc, getStyle) {
     if (!event || event.defaultPrevented) return { handle: false, reason: 'default-prevented' };
     if (event.ctrlKey || event.metaKey || event.altKey) return { handle: false, reason: 'modifier' };
     if (!event.deltaY) return { handle: false, reason: 'no-delta' };
 
     const chain = eventChain(event, target);
+    const key = chain.map(nodeSignature).join('>') + '|' + nodeSignature(doc);
+    const cached = wheelVerdictCache.get(key);
+    if (cached && Date.now() - cached.at < WHEEL_VERDICT_TTL_MS) return cached.verdict;
+    const verdict = decideWheel(chain, getStyle);
+    if (wheelVerdictCache.size >= WHEEL_VERDICT_CACHE_LIMIT) wheelVerdictCache.delete(wheelVerdictCache.keys().next().value);
+    wheelVerdictCache.set(key, { at: Date.now(), verdict });
+    return verdict;
+  }
 
+  function decideWheel(chain, getStyle) {
     for (const node of chain) {
       if (panelNode(node)) return { handle: false, reason: 'panel' };
     }
@@ -485,27 +478,27 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
 
 
   const PANEL_CSS = [
-    ':host{position:fixed;right:16px;bottom:96px;z-index:2147483000;display:block;pointer-events:none;font:12px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f1f1f1;}',
-    '.slra-shell{position:relative;display:flex;flex-direction:column;align-items:flex-end;gap:6px;}',
-    '.slra-pill{pointer-events:auto;border:0;border-radius:999px;padding:6px 12px;background:rgba(0,0,0,.72);color:#f1f1f1;font:inherit;font-weight:600;cursor:pointer;}',
+    ':host{position:fixed;right:16px;bottom:96px;z-index:2147483000;display:block;pointer-events:none;font:12px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink,#f1f1f1);}',
+    '.slra-shell{position:relative;display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-2,6px);}',
+    '.slra-pill{pointer-events:auto;border:0;border-radius:var(--radius-pill,999px);padding:6px 12px;background:rgba(0,0,0,.72);color:var(--ink,#f1f1f1);font:inherit;font-weight:600;cursor:pointer;}',
     '.slra-pill:hover{background:rgba(0,0,0,.85);}',
-    '.slra-panel{display:none;pointer-events:auto;width:224px;padding:10px;border-radius:12px;background:rgba(15,15,15,.94);box-shadow:0 8px 24px rgba(0,0,0,.45);}',
+    '.slra-panel{display:none;pointer-events:auto;width:224px;padding:10px;border-radius:var(--radius-md,12px);background:rgba(15,15,15,.94);box-shadow:0 8px 24px rgba(0,0,0,.45);}',
     '.slra-panel.open{display:block;}',
-    '.slra-bar{display:flex;align-items:center;gap:6px;}',
-    '.slra-row{display:flex;align-items:center;gap:6px;margin-bottom:6px;}',
+    '.slra-bar{display:flex;align-items:center;gap:var(--space-2,6px);}',
+    '.slra-row{display:flex;align-items:center;gap:var(--space-2,6px);margin-bottom:var(--space-2,6px);}',
     '.slra-row span{flex:1;}',
     '.slra-row input[type=checkbox]{margin:0;}',
-    '.slra-field{width:64px;padding:3px 6px;border:1px solid #3a3a3a;border-radius:6px;background:#0d0d0d;color:#f1f1f1;font:inherit;}',
-    '.slra-field[aria-invalid="true"]{border-color:#e05252;}',
-    '.slra-now,.slra-button{pointer-events:auto;border:1px solid #3a3a3a;border-radius:6px;background:#1c1c1c;color:#f1f1f1;font:inherit;padding:3px 8px;cursor:pointer;}',
+    '.slra-field{width:64px;padding:3px 6px;border:1px solid var(--line,#3a3a3a);border-radius:var(--radius-sm,6px);background:var(--bg,#0d0d0d);color:var(--ink,#f1f1f1);font:inherit;}',
+    '.slra-field[aria-invalid="true"]{border-color:var(--bad,#e05252);}',
+    '.slra-now,.slra-button{pointer-events:auto;border:1px solid var(--line,#3a3a3a);border-radius:var(--radius-sm,6px);background:var(--card,#1c1c1c);color:var(--ink,#f1f1f1);font:inherit;padding:3px 8px;cursor:pointer;}',
     '.slra-button:disabled{opacity:.38;cursor:default;}',
     '.slra-icon{flex:0 0 auto;padding:3px 7px;font-size:14px;line-height:1;}',
-    '.slra-status{min-height:16px;margin:4px 0 8px;color:#b3b3b3;}',
-    '.slra-status.invalid{color:#e05252;}',
-    '.slra-actions{display:flex;gap:6px;}',
+    '.slra-status{min-height:16px;margin:var(--space-1,4px) 0 var(--space-2,8px);color:var(--muted,#b3b3b3);}',
+    '.slra-status.invalid{color:var(--bad,#e05252);}',
+    '.slra-actions{display:flex;gap:var(--space-2,6px);}',
     '.slra-actions .slra-button{flex:1;}',
     '.slra-actions .slra-icon{flex:0 0 auto;}',
-    '.slra-volume{pointer-events:none;min-width:44px;padding:4px 8px;border-radius:999px;background:rgba(0,0,0,.72);color:#f1f1f1;font:600 12px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;opacity:1;transition:opacity 120ms ease;}',
+    '.slra-volume{pointer-events:none;min-width:44px;padding:4px 8px;border-radius:var(--radius-pill,999px);background:rgba(0,0,0,.72);color:var(--ink,#f1f1f1);font:600 12px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-align:center;opacity:1;transition:opacity 120ms ease;}',
     '@media (prefers-reduced-motion: reduce){.slra-volume{transition:none;}}',
   ].join('\n');
 
@@ -523,7 +516,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     };
     const mediaProvider = typeof settings.mediaProvider === 'function'
       ? settings.mediaProvider
-      : () => doc.querySelector('video');
+      : () => doc.querySelector('audio,video');
     const now = typeof settings.now === 'function' ? settings.now : () => Date.now();
     const pageHook = settings.pageHook || null;
     const storage = settings.storage || null;
@@ -557,6 +550,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     let hasVolumeTruth = false;
     let tickTimer = null;
     let media = null;
+    let mediaBindingDirty = true;
     let mediaCleanup = [];
     let wheelInstalled = false;
     let userInputInstalled = false;
@@ -601,19 +595,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * The identity and where it came from. A push is usable only for the
-     * navigation it was taken in: `pageSongHref` is the hook's own href at that
-     * moment, so a URL that has moved since makes it stale, and a replay or a
-     * repeat push cannot re-anchor itself to whatever URL is current now.
-     *
-     * `source` is 'push' (confirmed by the player), 'url' (a candidate until
-     * the media confirms), 'blip' (no id, but the same navigation: keep the
-     * points) or 'lost' (the navigation left the pushed song: drop them).
-     */
     function currentSongIdentity() {
       if (boundaryHoldId !== null) {
-        // A queued next id was pushed before this media ended. Keep identity
         // on the armed song until a genuine end or source change releases it.
         return { key: session.songKey, source: 'blip' };
       }
@@ -636,13 +619,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       return currentSongIdentity().key;
     }
 
-    /**
-     * A v-less Home push cannot vouch for a different song on a controller
-     * that has already adopted one. forgetSong clears songKey on a watch
-     * to Home drop while the old song still plays, so use the adoption
-     * history instead. A first Home session and a same-id re-adoption stay
-     * allowed; everything else waits for a watch URL to name the key.
-     */
+    /** YTM pushes a v-less Home id while the old song still plays; use adoption history. */
     function ambiguousVlessPush(identity, key) {
       return identity.source === 'push'
         && songKeyFrom(currentHref()) === null
@@ -650,10 +627,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         && session.lastSongKey !== key;
     }
 
-    /**
-     * A dropped identity or a replaced element clears the transport points.
-     * Keep the saved range for display only. It never arms or seeks a loop.
-     */
     function rememberSavedDisplay() {
       const key = session.lastSongKey;
       const entry = savedReady && key !== null ? lookupSaved(saved, key) : null;
@@ -715,11 +688,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       applySongId(id, href);
     }
 
-    /**
-     * A source signal may already be another song, and the read that decides it
-     * is in flight. Suspend the latch until the answer lands: nothing seeks in
-     * the meantime, and an unreadable answer invalidates.
-     */
     function suspendSongIdentity() {
       clearBoundaryHold();
       clearSettleCheck();
@@ -728,12 +696,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       session.pressVouched = false;
     }
 
-    /**
-     * Fail closed: the media's source changed and nothing could confirm which
-     * song it holds now. Drop the visit and the remembered push, so only a new
-     * push or a readable player id adopts a song again. Repeat stays as the user
-     * left it; nothing can seek until something vouches for the media.
-     */
     function invalidateSongIdentity() {
       clearBoundaryHold();
       if (session.pressVouched) {
@@ -753,7 +715,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       syncPanel();
     }
 
-    /** Adopts the id pushed by the page hook (null when no track is loaded). */
     function setSongId(next, href) {
       const normalized = typeof next === 'string' && next !== '' ? next : null;
       if (shouldHoldAtBoundary(normalized)) {
@@ -796,14 +757,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       return Number.isFinite(media.currentTime) ? media.currentTime : null;
     }
 
-    /**
-     * The one-time vanilla seed: before any page reply has been applied, the
-     * element (converted to player scale) is all we know about the site volume.
-     * Afterwards the applied replies and the native volume pushes own the
-     * cache and the element must never overwrite it: on YTM the units differ,
-     * so re-seeding here ratchets every scroll-UP into a volume drop and then
-     * sticks at the floor.
-     */
+    /** YTM unit mismatch makes a re-seed ratchet scroll-UP into a drop; replies own the cache. */
     function readMediaVolume() {
       if (!media) return null;
       return playerVolumeFromElement(media.volume);
@@ -885,7 +839,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       saveChain = Promise.resolve();
     }
 
-    /** Re-reads what the page currently shows and re-syncs every derived bit. */
     function sync() {
       if (!started) return;
       if (!ui) installUi();
@@ -903,6 +856,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     }
 
     function bindMedia() {
+      mediaBindingDirty = false;
       const next = mediaProvider();
       if (next === media) return;
       const replaced = everBound;
@@ -949,17 +903,13 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
       mediaCleanup = [];
       media = null;
+      mediaBindingDirty = true;
     }
 
-    /**
-     * A source load is not an identity. The element never says which song its
-     * new resource belongs to, so a metadata event for the outgoing source would
-     * authorise a seek on it. It only makes the controller look at the URL
-     * again: confirmation stays with a push, or with the element observed back
-     * at its top when the restore runs.
-     */
+    /** The element never names its loaded song; only a push or a top-of-song read confirms it. */
     function handleSourceChange() {
       if (!started) return;
+      mediaBindingDirty = true;
       clearBoundaryHold();
       syncSong();
       syncTick();
@@ -1013,16 +963,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     }
 
 
-    /**
-     * Adopts the URL's song id and restores its saved section from the cache.
-     *
-     * Synchronous by design: the cache makes the lookup a plain read, so no edit,
-     * transition or second restore can interleave with it. While the cache is
-     * still loading the visit is marked pending and re-run once it lands.
-     *
-     * While the id is missing nothing seeks: the points are kept (the same song
-     * can come back) but the loop tick is stopped.
-     */
     function syncSong() {
       const identity = currentSongIdentity();
       const key = identity.key;
@@ -1119,14 +1059,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       tickTimer = null;
     }
 
-    /**
-     * The armed section is the latch. One transient `wanted` false (a song id
-     * that blips mid-transition) must never tear the backstop down for the rest
-     * of the song, so the interval follows the section and the handlers refuse
-     * to seek without an identity. Visibility is not a gate: a hidden tab may
-     * have only late element events and a throttled interval, and crossing B
-     * there still has to seek back to A.
-     */
     function syncTick() {
       if (started && (isLoopEngaged(currentState()) || (session.pendingRestore && session.restoreDeadlineAt > 0))) {
         if (tickTimer === null) tickTimer = timers.setInterval(handleTick, TICK_MS);
@@ -1144,7 +1076,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         syncPanel();
         return;
       }
-      bindMedia();
+      if (mediaBindingDirty || media === null || media.isConnected !== true) bindMedia();
       if (!media) return;
 
       const identity = currentSongIdentity();
@@ -1195,15 +1127,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * Applies the same decision as the backstop on the media's own events. It
-     * is what makes the loop a latch: `timeupdate` keeps firing every ~250 ms
-     * and `seeked` reports a landed seek, so a transient loss of identity or a
-     * throttled interval cannot leave an armed section silent for the rest of
-     * the song — including while the tab is hidden. Guards match the tick: no
-     * identity means no seek, and `resolveSeekTarget` itself refuses a paused
-     * or seeking player.
-     */
     function handleProgress() {
       if (!started || !media) return;
       const key = currentSongKey();
@@ -1300,7 +1223,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       return Boolean(storage) && typeof storage.saveVolume === 'function';
     }
 
-    /** Arms the coalescing window; the last wheel step inside it wins. */
     function scheduleVolumeSave(percent) {
       if (!canSaveVolume()) return;
       if (typeof percent !== 'number' || !Number.isFinite(percent)) return;
@@ -1312,7 +1234,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }, VOLUME_SAVE_MS);
     }
 
-    /** Writes now: the window elapsed, the page is going away, or the tab hid. */
     function flushVolumeSave() {
       if (volumeSaveTimer !== null) {
         timers.clearTimeout(volumeSaveTimer);
@@ -1409,7 +1330,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }, VOLUME_RESTORE_RETRY_MS);
     }
 
-    /** A user wheel step owns the volume: drop a restore that has not run. */
     function cancelPendingVolumeRestore() {
       volumeRestoreSettled = true;
       volumeRestoreTarget = null;
@@ -1468,11 +1388,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * Real input disowns every position this controller asked for: a retry must
-     * not fight a user seek. It never touches the points or the cache — a section
-     * that has not restored yet still restores when the cache lands.
-     */
     function onUserInput() {
       cancelSeekRetry();
       clearSettleCheck();
@@ -1490,11 +1405,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * Writes a position and retries a bounded number of times while the player
-     * ignores the write. `onLanded` runs whenever the position finally lands,
-     * first try or retry. A newer seek, user input, song change or stop cancels.
-     */
     function requestSeek(target, onLanded) {
       if (!media) return false;
       const value = Number(target);
@@ -1821,7 +1731,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       ui.status.classList.toggle('invalid', bad);
     }
 
-    /** Repaints from state; a dirty field keeps whatever is being typed. */
     function syncPanel() {
       if (!ui) return;
       ui.repeat.checked = active;
@@ -1849,7 +1758,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         return;
       }
 
-      // An adopted song whose identity is being re-read owns the transport.
       // A commit now would seek the reused element and save the edit to the
       // outgoing song. A dropped song (null key) can still vouch by press.
       if (session.identityPending && session.songKey !== null) {
@@ -1917,10 +1825,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * Another tab (or this one, echoed) changed the section list. The cache is
-     * the only source for restores, so this is what makes a save visible.
-     */
     function onStorageChange(sections) {
       if (!started) return;
       savedRevision += 1;
@@ -1931,11 +1835,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       syncPanel();
     }
 
-    /**
-     * Hands the write to the one ordered writer: the service worker when the
-     * content script supplies it (across every tab), else a local promise chain.
-     * The controller never read-modify-writes: it adopts the reply.
-     */
     function requestSectionSave(entry, mine) {
       if (storage && typeof storage.saveSection === 'function') {
         return Promise.resolve(storage.saveSection(entry));
@@ -2120,6 +2019,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     isLoopEngaged: isLoopEngaged,
     resolveSeekTarget: resolveSeekTarget,
     resolveEndSeekTarget: resolveEndSeekTarget,
+    sanitizeTime: sanitizeTime,
+    sanitizeEntry: sanitizeEntry,
     sanitizeSaved: sanitizeSaved,
     lookupSaved: lookupSaved,
     upsertSaved: upsertSaved,

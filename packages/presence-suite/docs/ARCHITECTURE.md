@@ -45,12 +45,16 @@ block; the UI only renders the friendly copy from `bridge-status.js`.
 
 ## Storage
 
+Areas below follow the actual `storage.local` / `storage.session` reads and writes in [background.js](../background.js) and [options.js](../options.js); key names come from [config.js](../config.js).
+
 | Key | Area | Shape |
 | --- | --- | --- |
-| `enabled` | local | `{ crunchy: boolean, "youtube-music": boolean }` |
-| `presenceStatus` | local + session | last published status, with `activities` and `hostSources` maps |
-| `presenceTabs` | session | per-source tab snapshot |
-| `listenSession` | session | minimal clock's `{ anchorMs, lastSeenMs, pausedAtMs }` |
+| `enabled` | local | `{ crunchy: boolean, "youtube-music": boolean }`, both defaulted on |
 | `clientId:<source>` | local | optional 17-20 digit override |
+| `presenceStatus` | local + session | last published status, with `activities` and `hostSources` maps |
+| `presenceTabs` | session | per-source tab snapshot across service-worker suspension |
+| `listenSession` | local | minimal clock's `{ anchorMs, lastSeenMs, pausedAtMs }` |
+| `trackTotals` | local | last known total per track, capped at 1000 entries |
+| `displaySettings` | local | `{ clock, listenButton, albumButton }` |
 
 Old `crpStatus` and `ytmpStatus` records are not read or rewritten.

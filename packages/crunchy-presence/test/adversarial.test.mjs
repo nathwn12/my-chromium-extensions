@@ -61,26 +61,29 @@ test("2: disabled sends one clear then stays silent; content gates media events"
   assert.match(contentSource, /report\(isKeepalive/, "report carries keepalive flag");
 });
 
-test("3: pause after a full window sends immediately", () => {
+test("3: a pause is counted like any other frame", () => {
   const sent = [];
   const scheduled = [];
   let now = 0;
   const limiter = createCoalescingLimiter({
     send: (v) => sent.push(v),
-    max: 4,
+    max: 5,
     windowMs: 20000,
     now: () => now,
     schedule: (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; },
   });
   const playing = (i) => ({ details: `p${i}`, timestamps: { start: 1, end: 2 } });
-  for (let i = 0; i < 4; i += 1) limiter.push(playing(i));
-  assert.deepEqual(sent.length, 4);
+  for (let i = 0; i < 5; i += 1) {
+    limiter.push(playing(i));
+    now += 1000;
+    if (scheduled.length) scheduled.shift().fn();
+  }
+  assert.equal(sent.length, 5, "the window is full");
   limiter.push({ details: "paused", state: "S1 E1" });
-  assert.deepEqual(sent.length, 5, "pause bypasses a full window");
-  assert.equal(sent.at(-1).details, "paused");
-  now = 1000;
-  limiter.push(playing(99));
-  assert.equal(sent.at(-1).details, "p99", "resume bypasses too");
+  assert.equal(sent.length, 5, "the pause cannot bypass the window");
+  now += 16000;
+  scheduled.shift().fn();
+  assert.equal(sent.at(-1).details, "paused", "the pause is replayed when a slot opens");
 });
 
 test("4: handshake ERROR rejects with the real reason and is fatal", async () => {
@@ -181,7 +184,8 @@ test("11: hashchange + observer replace the always-on poll", () => {
   assert.match(contentSource, /hashchange/, "hashchange covered");
   assert.match(contentSource, /MutationObserver/, "observer watches the player container");
   assert.match(contentSource, /#player-container/, "observes the player container");
-  assert.match(contentSource, /if \(!video\)/, "interval stops without a video");
+  assert.doesNotMatch(contentSource, /if \(!video\)/, "an SPA gap must not stop the poll");
+  assert.match(contentSource, /requestAnimationFrame\(flush\)/, "mutations coalesce to one body run per frame");
 });
 
 test("12: README states ad breaks freeze the episode card", () => {

@@ -47,17 +47,20 @@ export const hasChrome = Boolean(
 );
 
 
-/**
- * True when a playing video looks like an ad break: it is under a minute long
- * and less than half the episode length this tab has already reported. A short
- * episode or a missing prior duration never triggers it (safe false negative).
- */
-export function isAdBreak(video, knownDuration) {
-  if (!video || video.paused !== false) return false;
+/** A video length that disagrees with the known episode by more than 2x. */
+export function durationDisagrees(video, knownDuration) {
+  if (!video) return false;
   const duration = Number(video.duration);
   const known = Number(knownDuration);
-  if (!Number.isFinite(duration) || duration <= 0 || duration >= 60) return false;
-  return Number.isFinite(known) && known >= 120 && duration * 2 < known;
+  if (!Number.isFinite(duration) || duration <= 0) return false;
+  if (!Number.isFinite(known) || known <= 0) return false;
+  return duration * 2 < known || duration > known * 2;
+}
+
+/** An ad is a disagreement with no identity to explain it. */
+export function isAdBreak(video, knownDuration, hasIdentity = false) {
+  if (!video || video.paused !== false) return false;
+  return durationDisagrees(video, knownDuration) && !hasIdentity;
 }
 
 /** A tab counts only while it has a video and is either playing or on screen. */
@@ -288,7 +291,9 @@ export function resolveTab(entry, now = Date.now()) {
     tabId: entry.tabId ?? null,
     pageUrl: entry.pageUrl ?? null,
     hasVideo: Boolean(videoFrame),
-    adBreak: isAdBreak(videoFrame, entry.knownDuration),
+    adBreak: isAdBreak(videoFrame, entry.knownDuration, Boolean(videoFrame && hasIdentity(videoFrame))),
+    timingUnresolved: durationDisagrees(videoFrame, entry.knownDuration) &&
+      Boolean(videoFrame && hasIdentity(videoFrame)),
     visible: top ? top.visible !== false : byRecency[0].visible !== false,
     signals: [...new Set(frames.flatMap((frame) => frame.signals))],
     updatedAt: entry.updatedAt || 0,

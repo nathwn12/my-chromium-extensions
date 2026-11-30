@@ -16,10 +16,11 @@ const contentScript = read('content-script.js');
 const shared = read('shared.js');
 
 test('invariant: a wheel step writes the page player, so YTM own slider moves', () => {
-  const applyVolume = playerActions.slice(
-    playerActions.indexOf('function applyVolume('),
-    playerActions.indexOf('// -- sticky volume'),
-  );
+  const applyStart = playerActions.indexOf('function applyVolume(');
+  const applyEnd = playerActions.indexOf('function canSaveVolume(');
+  assert.ok(applyStart >= 0 && applyEnd > applyStart && applyEnd < playerActions.length,
+    'applyVolume must be bounded by a real marker, not indexOf === -1');
+  const applyVolume = playerActions.slice(applyStart, applyEnd);
   assert.match(applyVolume, /pageHook\.setVolume\(percent\)/);
   const wheel = playerActions.slice(
     playerActions.indexOf('function onWheel('),
@@ -32,10 +33,11 @@ test('invariant: a wheel step writes the page player, so YTM own slider moves', 
 });
 
 test('invariant: the stored volume is handed over exactly once per document', () => {
-  const restore = contentScript.slice(
-    contentScript.indexOf('function restoreStoredVolume('),
-    contentScript.indexOf('// Mute invariant'),
-  );
+  const restoreStart = contentScript.indexOf('function restoreStoredVolume(');
+  const restoreEnd = contentScript.indexOf('function syncAllMedia(');
+  assert.ok(restoreStart >= 0 && restoreEnd > restoreStart && restoreEnd < contentScript.length,
+    'restoreStoredVolume must be bounded by a real marker, not indexOf === -1');
+  const restore = contentScript.slice(restoreStart, restoreEnd);
   assert.match(restore, /if \(volumeRestoreSeeded\) return;/, 'the hand-off must latch itself');
   assert.match(
     restore,

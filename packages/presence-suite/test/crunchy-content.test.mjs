@@ -120,8 +120,8 @@ function boot({ isTop = true, withRaf = true } = {}) {
     return queued.length;
   };
   const flushTimeouts = (ms = 0) => {
-    const queued = timeouts.filter((entry) => entry.ms === ms && !entry.cleared);
-    for (const entry of queued) entry.fn();
+    const queued = timeouts.filter((entry) => entry.ms === ms && !entry.cleared && !entry.fired);
+    for (const entry of queued) { entry.fired = true; entry.fn(); }
     return queued.length;
   };
   const setVideo = (next) => { video = next; return next; };
@@ -180,32 +180,30 @@ test("a tick without a video keeps the interval alive; a later tick reports", ()
   assert.equal(h.messages.filter((m) => m.t === "presence-state").length, 1);
 });
 
-// Mutation under test: remove the dirty-flag/rAF coalescing and run checkUrl()
-// plus querySelector("video") directly in the MutationObserver callback. Five
-// synchronous mutations would then run five full observer bodies.
-test("continuous player mutations coalesce into one observer body per frame", () => {
+// Mutation under test: restore a per-mutation or per-animation-frame flush.
+// Five synchronous mutations would then run five full observer bodies.
+test("continuous player mutations coalesce into one observer body per 250ms", () => {
   const h = boot();
   const before = h.queryCalls.video;
   h.mutate(5);
-  assert.equal(h.rafs.length, 1, "five mutations schedule one frame, not five");
-  assert.equal(h.flushRafs(), 1);
+  const pending = h.timeouts.filter((entry) => !entry.cleared && !entry.fired);
+  assert.equal(pending.length, 1, "five mutations schedule one flush, not five");
+  assert.ok(pending[0].ms >= 250, "the flush is throttled to at least 250ms");
+  assert.equal(h.flushTimeouts(pending[0].ms), 1);
   assert.equal(h.queryCalls.video - before, 1, "one observer body ran");
 
-  // Existing behaviour is preserved: a video still restarts the poll and reports
-  // when the element changed.
+  h.mutate(5);
+  assert.equal(h.timeouts.filter((entry) => !entry.cleared && !entry.fired).length, 1, "still one flush");
+
   h.fireWindow("pagehide"); // stop the poll the way a real unload does
   h.messages.length = 0;
   h.setVideo(h.makeVideo());
   h.mutate(1);
-  h.flushRafs();
+  h.flushTimeouts(250);
   assert.equal(h.intervals.filter((entry) => !entry.cleared).length, 1, "poll restarted");
   assert.equal(h.messages.filter((m) => m.t === "presence-state").length, 1, "video change reported");
 
-  // Same coalescing on the fallback path when requestAnimationFrame is absent.
-  const fallback = boot({ withRaf: false });
-  const fallbackBefore = fallback.queryCalls.video;
-  fallback.mutate(5);
-  assert.equal(fallback.timeouts.filter((entry) => entry.ms === 0).length, 1);
-  assert.equal(fallback.flushTimeouts(0), 1);
-  assert.equal(fallback.queryCalls.video - fallbackBefore, 1);
+  const beforeQuiet = h.messages.length;
+  h.flushTimeouts(250);
+  assert.equal(h.messages.length - beforeQuiet, 0, "an unchanged URL and video publish nothing");
 });

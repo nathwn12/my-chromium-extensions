@@ -16,13 +16,15 @@ import { classifyBridgeFailure } from "./bridge-status.js";
 
 const ALARM_NAME = "crp-watchdog";
 const ALARM_PERIOD_MINUTES = 0.5; // 30s watchdog
-const MAX_UPDATES = 4;
+const MAX_UPDATES = 5;
 const UPDATE_WINDOW_MS = 20000;
+const MIN_GAP_MS = 1000;
 const MAX_TEXT = 128;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
 
 export const FRAME_TTL_MS = 120000;
+export const SESSION_TABS_KEY = "crpTabs";
 export const METADATA_FIELDS = [
   "series",
   "episodeTitle",
@@ -207,10 +209,10 @@ export function buildActivity(state, now = Date.now(), options = {}) {
     // is still in the future, and `end - start` stays the real episode length,
     // so the total is never rewritten to a shorter read.
     const atSec = Math.min(reportedSec, durationSec - 1);
-    const baseSec = Math.floor(now / 1000) * 1000;
+    const baseSec = Math.floor(now / 1000);
     activity.timestamps = {
-      start: Math.round(baseSec - atSec * 1000),
-      end: Math.round(baseSec + (durationSec - atSec) * 1000)
+      start: baseSec - atSec,
+      end: baseSec + (durationSec - atSec)
     };
   }
 
@@ -469,52 +471,39 @@ export function resolveTab(entry, now = Date.now()) {
   return resolved;
 }
 
-/**
- * Rolling-window limiter: at most `max` ordinary sends per `windowMs`,
- * newest wins. A null clear bypasses the bucket entirely — it is sent
- * immediately and never counted — so at most `max` ordinary sends plus
- * clears share a window (Discord allows 5/20 s; the worker sends at most
- * 4 ordinary). A pause/resume transition (timestamps appear or vanish)
- * bypasses the same way: a pause must not wait ~20 s while Discord
- * animates a live bar past the pause point. `schedule` is injectable so
- * tests never need real timers.
- */
+/** Every activity frame — including clears and forced republishes — spends one slot. */
 export function createCoalescingLimiter({
   send,
   max = MAX_UPDATES,
   windowMs = UPDATE_WINDOW_MS,
+  minGapMs = MIN_GAP_MS,
   now = () => Date.now(),
   schedule = (fn, ms) => setTimeout(fn, ms)
 }) {
   let sentAt = [];
+  let lastSentAt = -Infinity;
   let pending = null;
   let hasPending = false;
   let timer = null;
-  let lastHadTimestamps = null;
 
-  function markSent(payload) {
-    if (payload === null || payload === undefined) lastHadTimestamps = false;
-    else lastHadTimestamps = Boolean(payload.timestamps);
+  function nextSendAt(at) {
+    const afterGap = lastSentAt + minGapMs;
+    if (sentAt.length >= max) return Math.max(afterGap, sentAt[0] + windowMs + 1);
+    return afterGap;
   }
 
-  function sendBypass(payload) {
+  function emit(payload, at) {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pending = null;
+    hasPending = false;
+    sentAt.push(at);
+    lastSentAt = at;
     try {
       send(payload);
     } catch {
-    }
-    markSent(payload);
-  }
-
-  /** Drop any deferred payload and its timer before an immediate send. */
-  function cancelPending() {
-    pending = null;
-    hasPending = false;
-    if (timer) {
-      try {
-        clearTimeout(timer);
-      } catch {
-      }
-      timer = null;
     }
   }
 
@@ -523,47 +512,38 @@ export function createCoalescingLimiter({
     if (!hasPending) return;
     const at = now();
     sentAt = sentAt.filter((t) => at - t < windowMs);
-    if (sentAt.length >= max) {
-      timer = schedule(flush, Math.max(1, windowMs - (at - sentAt[0]) + 1));
+    if (sentAt.length >= max || at - lastSentAt < minGapMs) {
+      timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
       return;
     }
-    const payload = pending;
-    pending = null;
-    hasPending = false;
-    sentAt.push(at);
-    try {
-      send(payload);
-    } catch {
-    }
-    markSent(payload);
+    emit(pending, at);
   }
 
   return {
-    push(payload) {
-      if (payload === null) {
-        // A timestamped payload can only be pending after a live card. A clear
-        // that follows one is a pause: drop it before sending the null.
-        if (lastHadTimestamps === true) cancelPending();
-        sendBypass(payload);
-        return;
-      }
-      const had = Boolean(payload && payload.timestamps);
-      if (lastHadTimestamps !== null && had !== lastHadTimestamps) {
-        cancelPending();
-        sendBypass(payload);
-        return;
-      }
+    push(payload, { force = false } = {}) {
+      const at = now();
+      sentAt = sentAt.filter((t) => at - t < windowMs);
       pending = payload;
       hasPending = true;
-      if (!timer) flush();
+      if (sentAt.length < max && at - lastSentAt >= minGapMs) {
+        emit(payload, at);
+        return;
+      }
+      if (timer === null) timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
     },
     clear() {
-      cancelPending();
+      pending = null;
+      hasPending = false;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
     },
     /** Drop the rolling-window history so a reconnect republishes immediately. */
     resetWindow() {
       sentAt = [];
-      if (timer) {
+      lastSentAt = -Infinity;
+      if (timer !== null) {
         clearTimeout(timer);
         timer = null;
       }
@@ -577,7 +557,6 @@ export function createCoalescingLimiter({
     }
   };
 }
-
 /**
  * Pure status classifier used by the worker and its tests.
  *
@@ -795,6 +774,8 @@ if (hasChrome) {
   let stashedActivity = null;
   let hasStashed = false;
   let lastPersistedJson = "";
+  let lastTabsJson = "";
+  let tabsRestored = false;
   let lastPingAt = 0;
   let lastPongAt = 0;
 
@@ -827,12 +808,59 @@ if (hasChrome) {
     };
   }
 
+  function snapshotTabs() {
+    const out = {};
+    for (const [tabId, entry] of tabStates) out[tabId] = { entry, at: entry.updatedAt || 0 };
+    return out;
+  }
+
+  function persistTabs() {
+    if (!tabsRestored || !chromeApi.storage?.session) return;
+    const snapshot = snapshotTabs();
+    const json = JSON.stringify(snapshot);
+    if (json === lastTabsJson) return;
+    lastTabsJson = json;
+    try {
+      const write = chromeApi.storage.session.set({ [SESSION_TABS_KEY]: snapshot });
+      if (write && typeof write.catch === "function") write.catch(() => {});
+    } catch {
+    }
+  }
+
+  function hydrateTabs(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    let restoredAny = false;
+    for (const [key, record] of Object.entries(raw)) {
+      const tabId = Number(key);
+      const at = record && Number(record.at);
+      if (!Number.isInteger(tabId) || tabId < 0 || !record || typeof record.entry !== "object" || !record.entry) continue;
+      if (!Number.isFinite(at) || at <= 0) continue;
+      const entry = record.entry;
+      entry.restored = true;
+      tabStates.set(tabId, entry);
+      restoredAny = true;
+    }
+    return restoredAny;
+  }
+
+  async function restoreTabs() {
+    try {
+      if (!chromeApi.storage?.session?.get) return;
+      const stored = await chromeApi.storage.session.get(SESSION_TABS_KEY);
+      hydrateTabs(stored ? stored[SESSION_TABS_KEY] : null);
+    } catch {
+    } finally {
+      tabsRestored = true;
+    }
+  }
+
   function persist() {
     const status = statusPayload();
     const { updatedAt: _drop, ...stable } = status;
     const key = JSON.stringify([stable, lastExtract]);
     if (key === lastPersistedJson) return;
     lastPersistedJson = key;
+    persistTabs();
     const writes = [];
     try {
       if (chromeApi.storage && chromeApi.storage.session) {
@@ -1039,6 +1067,7 @@ if (hasChrome) {
   function resolvedTabs(now = Date.now()) {
     const out = {};
     for (const [tabId, entry] of [...tabStates]) {
+      if (entry.restored) continue;
       const resolved = resolveTab(entry, now);
       if (!resolved) {
         // A handoff hold must keep its frames so the other source can confirm.
@@ -1080,7 +1109,6 @@ if (hasChrome) {
       if (lastSentJson !== "null") {
         if (port) {
           limiter.push(null);
-          lastSentJson = "null";
         } else {
           stashedActivity = null;
           hasStashed = true;
@@ -1129,6 +1157,7 @@ if (hasChrome) {
     if (!carriesData) return;
 
     const entry = entryFor(tab);
+    entry.restored = false;
     const frameId = frameIdOf(sender);
     const trustedMetadata =
       frameId === 0 || isTrustedFrameUrl(sender.url, tab.url) || isTrustedFrameUrl(sender.url, entry.pageUrl);
@@ -1368,7 +1397,6 @@ if (hasChrome) {
         if (enabled) reconnect();
         else if (lastSentJson !== "null") {
           limiter.push(null);
-          lastSentJson = "null";
         }
       }
       if (changes.synopsis) {
@@ -1382,6 +1410,7 @@ if (hasChrome) {
 
   (async () => {
     await loadConfig();
+    await restoreTabs();
     armWatchdog();
     ensurePort();
     recompute();

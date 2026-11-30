@@ -8,7 +8,8 @@
  * `MAX_UPDATES` per `UPDATE_WINDOW_MS`. A playback rate that is not 1x keeps
  * the same ceiling but spaces its updates `RATE_INTERVAL_MS` apart, and biases
  * each anchor by half that interval's drift: Discord counts elapsed time in
- * wall time and has no field for the rate.
+ * wall time and has no field for the rate. Every frame, including a clear or
+ * a forced republish, spends one of the five slots.
  *
  * The pure helpers are exported so the test suite can import this file
  * without a `chrome` global; `createWorker` takes the API object, so the tests
@@ -40,10 +41,11 @@ import {
 export const SOURCE = SOURCE_YOUTUBE_MUSIC;
 export const SOURCES = Object.freeze([SOURCE_YOUTUBE_MUSIC]);
 
-export const MAX_UPDATES = 8;
+export const MAX_UPDATES = 5;
 export const UPDATE_WINDOW_MS = 20000;
 /** At most one ordinary update per this gap; a new track bypasses it. */
 export const MIN_GAP_MS = 1500;
+export const HARD_MIN_GAP_MS = 1000;
 /**
  * A playback rate that is not 1x is re-anchored once per this interval, under
  * the same 8-per-20 s ceiling that already lands today. The content script
@@ -85,10 +87,10 @@ const SENDABLE_BRIDGE_STATES = new Set([
  * `windowMs`, newest wins. A pending payload replaces the one before it, so a
  * burst of reports costs one deferred send instead of one per report.
  *
- * `urgent` spends a send ahead of the gap — a new track should not wait 1.5 s —
- * but never past the window ceiling. `force` (reconnect, clear) bypasses both.
- * `rateScaled` spaces ordinary sends `rateMinGapMs` apart for a non-1x playback;
- * the ceiling and window are shared, so only the floor changes.
+ * `urgent` skips the pacing floor — a new track should not wait 1.5 s — but
+ * never the 1 s hard gap or the window ceiling. `force` replays a clear without
+ * dedupe; it still spends a slot. `rateScaled` spaces ordinary sends
+ * `rateMinGapMs` apart for a non-1x playback; floor, ceiling and window are shared.
  * `schedule`/`cancel`/`now` are injectable so tests never need real timers.
  */
 export function createCoalescingLimiter({
@@ -105,12 +107,15 @@ export function createCoalescingLimiter({
   let lastSentAt = -Infinity;
   let pending = null;
   let hasPending = false;
+  let pendingUrgent = false;
+  let pendingOnSent = null;
   let timer = null;
   let floorMs = minGapMs;
 
   /** The instant a deferred payload may go: past the gap, and past the window if it is full. */
   function nextSendAt(at) {
-    const afterGap = lastSentAt + floorMs;
+    const floor = pendingUrgent ? HARD_MIN_GAP_MS : Math.max(HARD_MIN_GAP_MS, floorMs);
+    const afterGap = lastSentAt + floor;
     if (sentAt.length >= max) return Math.max(afterGap, sentAt[0] + windowMs);
     return afterGap;
   }
@@ -120,7 +125,7 @@ export function createCoalescingLimiter({
    * the old floor is rescheduled, so a rate change takes effect at once.
    */
   function useFloor(rateScaled) {
-    const next = rateScaled ? rateMinGapMs : minGapMs;
+    const next = Math.max(HARD_MIN_GAP_MS, rateScaled ? rateMinGapMs : minGapMs);
     if (next === floorMs) return;
     floorMs = next;
     if (timer !== null && hasPending) {
@@ -137,12 +142,16 @@ export function createCoalescingLimiter({
     }
     pending = null;
     hasPending = false;
+    pendingUrgent = false;
     sentAt.push(at);
     lastSentAt = at;
+    const onSent = pendingOnSent;
+    pendingOnSent = null;
     try {
       send(payload);
     } catch {
     }
+    if (onSent) onSent();
   }
 
   function flush() {
@@ -150,7 +159,8 @@ export function createCoalescingLimiter({
     if (!hasPending) return;
     const at = now();
     sentAt = sentAt.filter((t) => at - t < windowMs);
-    if (sentAt.length >= max || at - lastSentAt < floorMs) {
+    const floor = pendingUrgent ? HARD_MIN_GAP_MS : Math.max(HARD_MIN_GAP_MS, floorMs);
+    if (sentAt.length >= max || at - lastSentAt < floor) {
       timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
       return;
     }
@@ -158,19 +168,26 @@ export function createCoalescingLimiter({
   }
 
   return {
-    push(payload, { urgent = false, force = false, rateScaled = false } = {}) {
+    push(payload, { urgent = false, force = false, rateScaled = false, onSent = null } = {}) {
       useFloor(rateScaled);
       const at = now();
       pending = payload;
       hasPending = true;
+      pendingUrgent = urgent;
+      pendingOnSent = onSent;
       sentAt = sentAt.filter((t) => at - t < windowMs);
-      const gapOpen = at - lastSentAt >= floorMs;
+      const gapOpen = at - lastSentAt >= (urgent || force ? HARD_MIN_GAP_MS : floorMs);
       const room = sentAt.length < max;
-      if (force || (room && (gapOpen || urgent))) {
+      if (room && gapOpen) {
         emit(payload, at);
         return;
       }
-      if (timer === null) timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
+      if (urgent && timer !== null) {
+        cancel(timer);
+        timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
+      } else if (timer === null) {
+        timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
+      }
     },
     /**
      * Drop the deferred payload and its timer, leaving the send history
@@ -181,6 +198,8 @@ export function createCoalescingLimiter({
     cancelPending() {
       pending = null;
       hasPending = false;
+      pendingUrgent = false;
+      pendingOnSent = null;
       if (timer !== null) {
         cancel(timer);
         timer = null;
@@ -192,6 +211,8 @@ export function createCoalescingLimiter({
       lastSentAt = -Infinity;
       pending = null;
       hasPending = false;
+      pendingUrgent = false;
+      pendingOnSent = null;
       if (timer !== null) {
         cancel(timer);
         timer = null;
@@ -645,14 +666,10 @@ export function createWorker({
   }
 
 
-  /**
-   * Publish an explicit clear straight down the port and past the send
-   * budget: switching presence off must not wait for a limiter window, and
-   * closing the socket is not a clear the host is required to send.
-   */
+  /** An explicit clear still spends a send slot; the port closes once it lands. */
   function clearPresence() {
     if (!port) return;
-    post({ t: "activity", source: SOURCE_YOUTUBE_MUSIC, id: `${SOURCE_YOUTUBE_MUSIC}:${++sequence}`, activity: null });
+    limiterFor().push(null, { force: true, onSent: () => { if (!enabled) dropPort(); } });
   }
 
   /** Honour the enable toggle: off tears the port down and stays down. */
@@ -663,12 +680,11 @@ export function createWorker({
       return;
     }
     clearPresence();
-    if (limiter) limiter.reset();
     if (reconnectTimer !== null) {
       cancel(reconnectTimer);
       reconnectTimer = null;
     }
-    dropPort();
+    if (!limiter || !limiter.hasPending) dropPort();
     setBridge(BRIDGE.IDLE, null, {
       availability: AVAILABILITY.UNKNOWN,
       reason: null,

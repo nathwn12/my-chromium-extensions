@@ -162,7 +162,6 @@ for (const [source, toggle] of toggles) {
       toggle.checked = !next;
       savedEl.textContent = "Could not save. Reload and try again.";
     }
-    await load();
   });
 }
 
@@ -186,7 +185,6 @@ for (const [toggle, field, toValue] of displayToggles) {
       toggle.checked = !toggle.checked;
       savedEl.textContent = "Could not save. Reload and try again.";
     }
-    await load();
   });
 }
 
@@ -205,7 +203,6 @@ for (const [source, field] of clientFields) {
     } catch (_) {
       savedEl.textContent = "Could not save. Reload and try again.";
     }
-    await load();
   });
 }
 

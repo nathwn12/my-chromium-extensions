@@ -2516,11 +2516,15 @@ test('static: player-actions.js adds no second gain-based volume path', () => {
 
 test('static: the release zip list ships player-actions.js', () => {
   const lines = releaseWorkflow.split('\n');
-  const slowed = lines.find((line) => line.includes('slowed-reverb.zip'));
-  assert.ok(slowed, 'slowed-reverb zip line exists');
-  assert.equal(slowed.includes('shared.js player-actions.js content-script.js'), true);
+  const zipIndex = lines.findIndex((line) => line.includes('slowed-reverb.zip'));
+  assert.ok(zipIndex >= 0, 'slowed-reverb zip line exists');
+  const block = lines.slice(Math.max(0, zipIndex - 2), zipIndex + 1).join('\n');
+  assert.match(block, /payload\.mjs slowed-reverb/, 'the zip must ship the slowed-reverb payload list');
   const others = lines.filter((line) => line.includes('.zip') && !line.includes('slowed-reverb.zip'));
-  for (const line of others) assert.equal(line.includes('player-actions.js'), false);
+  for (const line of others) {
+    assert.equal(line.includes('player-actions.js'), false);
+    assert.equal(line.includes('payload.mjs slowed-reverb'), false);
+  }
 });
 
 test('static: the content script wires the player-actions module in one place', () => {

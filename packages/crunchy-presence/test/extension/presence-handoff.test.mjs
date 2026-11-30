@@ -179,13 +179,13 @@ const assertCoherent = (card, exp, label) => {
   assert.ok(card?.activity ?? card, `${label}: a card reached the worker boundary`);
   const a = card.activity ?? card;
   assert.equal(a.details, exp.series, `${label}: identity`);
-  assert.equal(a.timestamps?.start, Math.round(NOW - Math.floor(exp.position) * 1000), `${label}: timing`);
+  assert.equal(a.timestamps?.start, Math.floor(NOW / 1000) - Math.floor(exp.position), `${label}: timing`);
 };
 const isMixed = (card, stale, fresh) => {
   const a = card?.activity ?? card;
   if (!a) return false;
   return a.details === fresh.series &&
-    a.timestamps?.start === Math.round(NOW - Math.floor(stale.position) * 1000);
+    a.timestamps?.start === Math.floor(NOW / 1000) - Math.floor(stale.position);
 };
 
 function twoFrames() {

@@ -73,6 +73,14 @@ function fakeChrome(seedTotals) {
   });
   return {
     api, state, clock, port, worker,
+    flushTimers() {
+      for (;;) {
+        const due = timers.filter((timer) => timer.at <= clock.t).sort((a, b) => a.at - b.at)[0];
+        if (!due) return;
+        timers.splice(timers.indexOf(due), 1);
+        due.fn();
+      }
+    },
     activityOf() { return port.posts.filter((m) => m.t === "activity").at(-1)?.activity ?? null; },
     postsOf() { return port.posts.filter((m) => m.t === "activity"); },
   };
@@ -93,7 +101,7 @@ function replay(extra = {}) {
     title: null, channel: null, album: null, views: null, artworkUrl: null,
     artistUrl: null, albumUrl: null,
     mediaId: ID, trackUrl: WATCH_URL, pageUrl: WATCH_URL,
-    paused: false, duration: null, position: null, playbackRate: 1,
+    paused: false, duration: null, position: null, playbackRate: 1, at: BASE,
     ...extra,
   };
 }
@@ -161,7 +169,8 @@ test("partial live details override only the fields they own", async () => {
   assert.equal(card.state, "Warm Artist", "untouched artist stays warm");
   assert.equal(card.assets?.large_text, "Warm Album", "untouched album stays warm");
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, replay({ title: "Live Title", channel: "Live Artist", artworkUrl: ART }));
   card = fx.activityOf();
   assert.equal(card.details, "Live Title");
@@ -175,13 +184,15 @@ test("late seek positions are used directly; a real zero still gets a full timer
   sendYoutube(fx.worker, replay({ title: "Live Song" }));
   assert.equal("timestamps" in fx.activityOf(), false, "no cached playhead is invented");
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, replay({ title: "Live Song", position: 513 }));
   let card = fx.activityOf();
   assert.equal(Math.floor(BASE / 1000) - card.timestamps.start, 513, "the seek is stamped at 8:33");
   assert.equal(card.timestamps.end - card.timestamps.start, 1088, "the remembered total pairs with it");
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, replay({ title: "Live Song", position: 0 }));
   card = fx.activityOf();
   assert.equal(Math.floor((BASE + 20) / 1000) - card.timestamps.start, 0, "real zero starts at 0:00");
@@ -196,7 +207,8 @@ test("a title-only to timed upgrade adds no entry or extra play, and persists no
   assert.deepEqual(Object.keys(fx.state.local[TOTALS_KEY]), [KEY], "no second entry");
   assert.equal(fx.state.local[TOTALS_KEY][KEY].plays, 1, "no play while untimed");
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, replay({ title: "Live Title", artworkUrl: ART, channel: "New Artist", duration: 1088, position: 30 }));
   assert.ok(fx.activityOf().timestamps, "the timed upgrade publishes a full timer");
   const records = fx.state.local[TOTALS_KEY];
@@ -208,7 +220,8 @@ test("a title-only to timed upgrade adds no entry or extra play, and persists no
     assert.equal(Object.hasOwn(records[KEY], forbidden), false, forbidden + " is never persisted");
   }
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, replay({ title: "Live Title", artworkUrl: ART, channel: "New Artist", duration: 1088, position: 40 }));
   assert.equal(records[KEY].plays, 2, "a same-session rebuild is not a second play");
 });

@@ -4,6 +4,34 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-30
+
+- A saved application ID now takes effect. Both client-ID fields were stored
+  but never sent, so a custom application ID did nothing; changing or clearing
+  one now reconnects the bridge immediately.
+- Activity frames are capped at five per rolling 20 seconds with at least one
+  second between sends. Clears are counted and queued rather than bypassing
+  the cap, so a paused or disabled source cannot spend extra frames.
+- Crunchyroll timestamps now leave the extension in Unix seconds, matching
+  YouTube Music. A length that disagrees with the known episode by more than
+  2x is treated as an ad when unnamed; a named but unresolved length publishes
+  metadata without a timer.
+- A service-worker restart now publishes a hydrated playing tab as a text-only
+  card instead of clearing it, until the content script supplies a fresh
+  sample.
+- The YouTube Music poll reuses cached static metadata while only progress,
+  rate and paused state are re-read, and re-anchors non-1x playback at most
+  every 2.5 seconds.
+- Crunchyroll's mutation observer flushes at most once per 250 ms instead of
+  once per animation frame, and does no work when the URL and video node are
+  unchanged. The YouTube Music content script runs only in the top frame;
+  Crunchyroll keeps its player iframe.
+- Options toggles render from the storage-change event alone, so a save no
+  longer reads storage and status twice.
+- Added coverage for a clear while the bridge is down, a restored-only worker
+  boot, saved client IDs reaching the host, two tabs of one site, and two
+  profiles sharing one client ID.
+
 ## [1.3.2] - 2026-11-30
 
 - Crunchyroll presence no longer reads the YouTube Music display settings. The

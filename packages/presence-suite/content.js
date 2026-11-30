@@ -41,6 +41,7 @@
   const SOURCE = "youtube-music";
   const DRIFT_SECONDS = 2.5;
   const RATE_EPSILON = 0.01;
+  const RATE_INTERVAL_MS = 2500;
   const SPA_SETTLE_MS = 250;
   const FRESH_POSITION_SECONDS = 2;
   /** A clock-only total under this many seconds cannot be a real new track. */
@@ -51,6 +52,8 @@
   let lastTitle = null;
   let lastSample = null;
   let lastCredibleDuration = null;
+  let cachedTrack = null;
+  let lastReanchorAt = -Infinity;
   let pendingTiming = null;
   /** Local-only baseline: the last published timed sample. */
   let lastTimed = null;
@@ -241,6 +244,23 @@
     }
   }
 
+  function readFull() {
+    const state = readState();
+    if (state && state.mediaId) cachedTrack = { mediaId: state.mediaId, state };
+    else cachedTrack = null;
+    return state;
+  }
+
+  function readTickState() {
+    const id = watchId(href());
+    if (!id || !cachedTrack || cachedTrack.mediaId !== id || typeof EXTRACT.readTiming !== "function") {
+      return readFull();
+    }
+    const timing = EXTRACT.readTiming(document, navigator, location);
+    if (!timing) return readFull();
+    return { ...cachedTrack.state, ...timing };
+  }
+
   function gone() {
     if (!enabled) return;
     if (!reported) {
@@ -252,6 +272,7 @@
     reported = false;
     lastTitle = null;
     lastSample = null;
+    cachedTrack = null;
     /** Carry one guard across the blank page: a stale clock can survive it. */
     pendingTiming = { track: null, duration: lastCredibleDuration };
     send({ t: "presence-gone", source: SOURCE, scope: "tab" });
@@ -401,7 +422,7 @@
 
   function reportNow() {
     if (!enabled) return;
-    report(readState());
+    report(readFull());
   }
 
   /**
@@ -538,6 +559,7 @@
    * reporting them would spend the worker's send budget for nothing.
    */
   function reanchorDue(state) {
+    if (Date.now() - lastReanchorAt < RATE_INTERVAL_MS) return false;
     const last = lastSample;
     if (!last || last.paused || state.paused) return false;
     if (typeof state.position !== "number" || typeof last.position !== "number") return false;
@@ -597,7 +619,7 @@
   function tick() {
     if (!enabled) return;
     checkUrl();
-    const state = readState();
+    const state = readTickState();
     if (!showable(state)) {
       gone();
       return;
@@ -606,7 +628,11 @@
       report(state);
       return;
     }
-    if (drifted(state) || reanchorDue(state)) report(state);
+    if (drifted(state)) report(state);
+    else if (reanchorDue(state)) {
+      lastReanchorAt = Date.now();
+      report(state);
+    }
   }
 
   for (let i = 0; i < MEDIA_EVENTS.length; i += 1) {

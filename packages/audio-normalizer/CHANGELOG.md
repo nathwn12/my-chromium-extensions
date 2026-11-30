@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.0] - 2026-11-30
+
+### Fixed
+
+- After an extension update, tabs you already have open on enabled sites switch to the new code without you reloading them.
+- When a device change, Bluetooth handoff or AirPlay interruption stops the audio, the extension retries and the popup explains the problem instead of showing Active while nothing plays.
+- A site switched on just before a tab finishes loading keeps that setting even if the extension's background worker restarts in between.
+- Switching between a floating video and the main feed no longer discards the level the extension has learned; the level settles once the switch is over.
+- Single-page sites that change the URL without reloading are now followed as soon as the page changes the URL, with a safety check every two seconds for navigations a page hides from the normal hooks.
+- The popup keeps its status current and updates as soon as a setting changes, while polling less often than before.
+
+### Changed
+
+- The audio processor no longer sends meter updates unless something has asked for them, and its loudness measurement does less work per block without changing the target level or the peak ceiling.
+
 ## [5.8.0] - 2026-11-28
 
 ### Changed

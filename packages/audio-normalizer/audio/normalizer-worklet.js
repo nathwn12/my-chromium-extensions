@@ -173,6 +173,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.integratedLufs = -Infinity;
     this.hasGated = false;
     this.meanAbsRaw = 0;
+    this.sumBlocksAll = 0;
 
     this.pRingLev = new Float64Array(this.shortWin);
     this.sumShortLev = 0;
@@ -231,6 +232,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.appliedGainDb = 0;
     this.meterCounter = 0;
     this.lastAppliedResetGeneration = 0;
+    this.metering = false;
 
     this.rawScratch = new Float64Array(6);
     this.preScratch = new Float64Array(6);
@@ -271,6 +273,10 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         return;
       }
       if (data.type === 'start-normalizing') return;
+      if (data.type === 'set-metering') {
+        self.metering = data.enabled === true;
+        return;
+      }
       if (data.type === 'set-target-lufs') {
         const t = Number(data.targetLufs);
         if (Number.isFinite(t)) self.targetLufs = t;
@@ -299,63 +305,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     };
   }
 
-  resetMeasurementForModeSwitch() {
-    let ch, i;
-    for (ch = 0; ch < 6; ch++) {
-      const v = this.filtV[ch];
-      v[0] = 0; v[1] = 0; v[2] = 0; v[3] = 0; v[4] = 0;
-      const vL = this.filtVLev[ch];
-      vL[0] = 0; vL[1] = 0; vL[2] = 0; vL[3] = 0; vL[4] = 0;
-    }
-    this.pRing.fill(0);
-    this.pIndex = 0;
-    this.pCount = 0;
-    this.sumShort = 0;
-    this.sumBlock = 0;
-    this.hopCounter = 0;
-    this.blocks.fill(0);
-    this.blockWrite = 0;
-    this.blockCount = 0;
-    this.integratedEnergy = 0;
-    this.integratedLufs = -Infinity;
-    this.hasGated = false;
-    this.meanAbsRaw = 0;
-    this.pRingLev.fill(0);
-    this.sumShortLev = 0;
-    this.sumBlockLev = 0;
-    this.blocksLev.fill(0);
-    this.blockSampleLev.fill(0);
-    this.blockWriteLev = 0;
-    this.blockCountLev = 0;
-    this.integratedEnergyLev = 0;
-    this.integratedLufsLev = -Infinity;
-    this.hasGatedLev = false;
-    this.fastRing.fill(0);
-    this.fastIndex = 0;
-    this.fastCount = 0;
-    this.fastSum = 0;
-    this.warm = false;
-    this.momentaryLufs = -Infinity;
-    this.shortTermLufs = -Infinity;
-    this.telemetry.integratedLufs = -Infinity;
-    this.telemetry.shortTermLufs = -Infinity;
-    this.telemetry.momentaryLufs = -Infinity;
-    this.telemetry.warm = false;
-    this.meterMsg.integratedLufs = -Infinity;
-    this.meterMsg.shortTermLufs = -Infinity;
-    this.meterMsg.momentaryLufs = -Infinity;
-    this.meterMsg.warm = false;
-    this.telemetry.mode = this.mode;
-    this.meterMsg.mode = this.mode;
-  }
-
-  resetProgram() {
-    let folded = this.currentLoudnessDb + this.currentAgcDb;
-    if (!Number.isFinite(folded)) folded = 0;
-    if (folded > MAX_BOOST_DB) folded = MAX_BOOST_DB;
-    if (folded < -MAX_CUT_DB) folded = -MAX_CUT_DB;
-    this.currentLoudnessDb = folded;
-    this.currentAgcDb = 0;
+  clearMeasurementState() {
     let ch;
     for (ch = 0; ch < 6; ch++) {
       const v = this.filtV[ch];
@@ -376,6 +326,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.integratedLufs = -Infinity;
     this.hasGated = false;
     this.meanAbsRaw = 0;
+    this.sumBlocksAll = 0;
     this.pRingLev.fill(0);
     this.sumShortLev = 0;
     this.sumBlockLev = 0;
@@ -394,67 +345,47 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.warm = false;
     this.momentaryLufs = -Infinity;
     this.shortTermLufs = -Infinity;
-    this.appliedGainDb = this.currentLoudnessDb;
-    this.telemetry.normGainDb = this.currentLoudnessDb;
     this.telemetry.integratedLufs = -Infinity;
     this.telemetry.shortTermLufs = -Infinity;
     this.telemetry.momentaryLufs = -Infinity;
-    this.telemetry.truePeakDb = this.truePeakTrack > 0 ? 20 * Math.log10(this.truePeakTrack) : -Infinity;
-    this.telemetry.appliedGainDb = this.appliedGainDb;
-    this.telemetry.userTrimDb = this.trimCurrentDb;
-    this.telemetry.mode = this.mode;
     this.telemetry.warm = false;
     this.meterMsg.integratedLufs = -Infinity;
     this.meterMsg.shortTermLufs = -Infinity;
     this.meterMsg.momentaryLufs = -Infinity;
+    this.meterMsg.warm = false;
+  }
+
+  resetMeasurementForModeSwitch() {
+    this.clearMeasurementState();
+    this.telemetry.mode = this.mode;
+    this.meterMsg.mode = this.mode;
+  }
+
+  resetProgram() {
+    let folded = this.currentLoudnessDb + this.currentAgcDb;
+    if (!Number.isFinite(folded)) folded = 0;
+    if (folded > MAX_BOOST_DB) folded = MAX_BOOST_DB;
+    if (folded < -MAX_CUT_DB) folded = -MAX_CUT_DB;
+    this.currentLoudnessDb = folded;
+    this.currentAgcDb = 0;
+    this.clearMeasurementState();
+    this.appliedGainDb = this.currentLoudnessDb;
+    this.telemetry.normGainDb = this.currentLoudnessDb;
+    this.telemetry.truePeakDb = this.truePeakTrack > 0 ? 20 * Math.log10(this.truePeakTrack) : -Infinity;
+    this.telemetry.appliedGainDb = this.appliedGainDb;
+    this.telemetry.userTrimDb = this.trimCurrentDb;
+    this.telemetry.mode = this.mode;
     this.meterMsg.truePeakDb = this.telemetry.truePeakDb;
     this.meterMsg.appliedGainDb = this.appliedGainDb;
     this.meterMsg.normGainDb = this.currentLoudnessDb;
     this.meterMsg.userTrimDb = this.trimCurrentDb;
     this.meterMsg.mode = this.mode;
-    this.meterMsg.warm = false;
   }
 
   resetMeter() {
+    this.clearMeasurementState();
     let ch, i;
-    for (ch = 0; ch < 6; ch++) {
-      const v = this.filtV[ch];
-      v[0] = 0; v[1] = 0; v[2] = 0; v[3] = 0; v[4] = 0;
-      const vR = this.filtVLev[ch];
-      vR[0] = 0; vR[1] = 0; vR[2] = 0; vR[3] = 0; vR[4] = 0;
-    }
-    this.pRing.fill(0);
-    this.pIndex = 0;
-    this.pCount = 0;
-    this.sumShort = 0;
-    this.sumBlock = 0;
-    this.hopCounter = 0;
-    this.blocks.fill(0);
-    this.blockWrite = 0;
-    this.blockCount = 0;
-    this.integratedEnergy = 0;
-    this.integratedLufs = -Infinity;
-    this.hasGated = false;
-    this.meanAbsRaw = 0;
-    this.pRingLev.fill(0);
-    this.sumShortLev = 0;
-    this.sumBlockLev = 0;
-    this.blocksLev.fill(0);
-    this.blockSampleLev.fill(0);
-    this.blockWriteLev = 0;
-    this.blockCountLev = 0;
-    this.integratedEnergyLev = 0;
-    this.integratedLufsLev = -Infinity;
-    this.hasGatedLev = false;
-    this.fastRing.fill(0);
-    this.fastIndex = 0;
-    this.fastCount = 0;
-    this.fastSum = 0;
-    this.onsetCutDb = 0;
     this.totalFrames = 0;
-    this.warm = false;
-    this.momentaryLufs = -Infinity;
-    this.shortTermLufs = -Infinity;
     this.truePeakTrack = 0;
     this.currentLoudnessDb = 0;
     this.currentAgcDb = 0;
@@ -472,24 +403,16 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.rawScratch.fill(0);
     this.preScratch.fill(0);
     this.outScratch.fill(0);
-    this.telemetry.integratedLufs = -Infinity;
-    this.telemetry.shortTermLufs = -Infinity;
-    this.telemetry.momentaryLufs = -Infinity;
     this.telemetry.truePeakDb = -Infinity;
     this.telemetry.appliedGainDb = 0;
     this.telemetry.normGainDb = 0;
     this.telemetry.userTrimDb = this.trimCurrentDb;
     this.telemetry.mode = this.mode;
-    this.telemetry.warm = false;
-    this.meterMsg.integratedLufs = -Infinity;
-    this.meterMsg.shortTermLufs = -Infinity;
-    this.meterMsg.momentaryLufs = -Infinity;
     this.meterMsg.truePeakDb = -Infinity;
     this.meterMsg.appliedGainDb = 0;
     this.meterMsg.normGainDb = 0;
     this.meterMsg.userTrimDb = this.trimCurrentDb;
     this.meterMsg.mode = this.mode;
-    this.meterMsg.warm = false;
   }
 
   recomputeIntegrated() {
@@ -500,14 +423,12 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       this.meanAbsRaw = 0;
       return;
     }
-    let sum = 0;
-    let i;
-    for (i = 0; i < this.blockCount; i++) sum += this.blocks[i];
-    const meanAbs = sum / this.blockCount;
+    const meanAbs = this.sumBlocksAll / this.blockCount;
     this.meanAbsRaw = meanAbs;
     const relThresh = meanAbs * REL_GATE_FACTOR;
     let sumG = 0;
     let cntG = 0;
+    let i;
     for (i = 0; i < this.blockCount; i++) {
       const e = this.blocks[i];
       if (e >= relThresh) {
@@ -712,7 +633,9 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         this.meterMsg.userTrimDb = this.telemetry.userTrimDb;
         this.meterMsg.mode = this.telemetry.mode;
         this.meterMsg.warm = this.telemetry.warm;
-        try { this.port.postMessage(this.meterMsg); } catch (e) { /* harness stub never throws */ }
+        if (this.metering) {
+          try { this.port.postMessage(this.meterMsg); } catch {}
+        }
       }
       return true;
     }
@@ -887,16 +810,11 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         if (this.pCount >= this.blockSize) {
           const blockEnergy = this.sumBlock / this.blockSize;
           if (blockEnergy >= ABS_GATE_ENERGY) {
-            if (this.blockCount < MAX_BLOCKS) {
-              this.blocks[this.blockWrite] = blockEnergy;
-              this.blockWrite++;
-              if (this.blockWrite >= MAX_BLOCKS) this.blockWrite = 0;
-              this.blockCount++;
-            } else {
-              this.blocks[this.blockWrite] = blockEnergy;
-              this.blockWrite++;
-              if (this.blockWrite >= MAX_BLOCKS) this.blockWrite = 0;
-            }
+            this.sumBlocksAll += blockEnergy - (this.blockCount < MAX_BLOCKS ? 0 : this.blocks[this.blockWrite]);
+            if (this.blockCount < MAX_BLOCKS) this.blockCount++;
+            this.blocks[this.blockWrite] = blockEnergy;
+            this.blockWrite++;
+            if (this.blockWrite >= MAX_BLOCKS) this.blockWrite = 0;
             this.recomputeIntegrated();
           }
           const blockEnergyLev = this.sumBlockLev / this.blockSize;
@@ -1002,7 +920,9 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       this.meterMsg.userTrimDb = this.telemetry.userTrimDb;
       this.meterMsg.mode = this.telemetry.mode;
       this.meterMsg.warm = this.telemetry.warm;
-      try { this.port.postMessage(this.meterMsg); } catch (e) { /* stub-safe */ }
+      if (this.metering) {
+        try { this.port.postMessage(this.meterMsg); } catch {}
+      }
     }
     return true;
   }

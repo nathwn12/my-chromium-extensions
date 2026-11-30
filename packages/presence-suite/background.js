@@ -20,6 +20,8 @@ import {
   CLOCK_MINIMAL,
   DEFAULT_CLIENT_ID,
   DEFAULT_TRANSPORT,
+  clientIdKey,
+  clientIdToPersist,
   ENABLED_KEY,
   HOST_NAME,
   LISTEN_SESSION_KEY,
@@ -61,9 +63,9 @@ export const ALARM_NAME = "presence-watchdog";
 export const ALARM_PERIOD_MINUTES = 0.5;
 export const TAB_TTL_MS = 30 * 60 * 1000;
 export const PONG_TIMEOUT_MS = 10000;
-export const MAX_UPDATES = 8;
+export const MAX_UPDATES = 5;
 export const UPDATE_WINDOW_MS = 20000;
-export const MIN_GAP_MS = 1500;
+export const MIN_GAP_MS = 1000;
 /** Playback rates off 1x are re-anchored on this cadence. */
 export const RATE_INTERVAL_MS = 2500;
 /** Minimal mode keeps one listening clock across songs; this is the stop window. */
@@ -104,10 +106,9 @@ export const SOURCE_LIST = SOURCES;
 const SENDABLE = new Set([BRIDGE.CONNECTED, BRIDGE.CONNECTING, BRIDGE.WAITING]);
 
 /**
- * Paced limiter: at most max sends per windowMs, with a minGapMs floor for
- * a caller that does not mark a payload urgent. Newest wins; a pending
- * payload replaces the previous one. urgent skips the gap but never the
- * window cap; force bypasses both so a toggle-off clear goes out at once.
+ * At most `max` frames per `windowMs`, with `minGapMs` between any two
+ * sends. A newer ordinary payload replaces the pending one; a clear is
+ * queued and sent in turn. Force and urgent never bypass either limit.
  */
 export function createCoalescingLimiter({
   send,
@@ -122,7 +123,17 @@ export function createCoalescingLimiter({
   let lastSentAt = -Infinity;
   let pending = null;
   let hasPending = false;
+  const clears = [];
   let timer = null;
+  let lastFlushAt = -Infinity;
+
+  function isClear(payload) {
+    return Boolean(payload) && typeof payload === "object" && payload.activity === null;
+  }
+
+  function hasQueued() {
+    return hasPending || clears.length > 0;
+  }
 
   function nextSendAt(at) {
     const afterGap = lastSentAt + minGapMs;
@@ -132,52 +143,71 @@ export function createCoalescingLimiter({
 
   function emit(payload, at) {
     if (timer !== null) { cancel(timer); timer = null; }
-    pending = null;
-    hasPending = false;
     sentAt.push(at);
     lastSentAt = at;
     try { send(payload); } catch (_) {}
   }
 
+  function take() {
+    if (clears.length) return clears.shift();
+    if (!hasPending) return undefined;
+    const payload = pending;
+    pending = null;
+    hasPending = false;
+    return payload;
+  }
+
+  function arm(at) {
+    if (timer === null) timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
+  }
+
   function flush() {
     timer = null;
-    if (!hasPending) return;
+    if (!hasQueued()) return;
     const at = now();
+    if (at === lastFlushAt) return;
+    lastFlushAt = at;
     sentAt = sentAt.filter((t) => at - t < windowMs);
-    if (sentAt.length >= max || at - lastSentAt < minGapMs) {
-      timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
-      return;
-    }
-    emit(pending, at);
+    if (sentAt.length >= max || at - lastSentAt < minGapMs) { arm(at); return; }
+    const payload = take();
+    if (payload === undefined) return;
+    emit(payload, at);
+    if (hasQueued()) arm(at);
   }
 
   return {
-    push(payload, { force = false, urgent = false } = {}) {
+    push(payload) {
       const at = now();
-      pending = payload;
-      hasPending = true;
       sentAt = sentAt.filter((t) => at - t < windowMs);
-      const gapOpen = at - lastSentAt >= minGapMs;
-      if (force || (sentAt.length < max && (gapOpen || urgent))) {
-        emit(payload, at);
+      if (isClear(payload)) clears.push(payload);
+      else { pending = payload; hasPending = true; }
+      if (sentAt.length < max && at - lastSentAt >= minGapMs) {
+        const next = take();
+        if (next !== undefined) {
+          emit(next, at);
+          if (hasQueued()) arm(at);
+        }
         return;
       }
-      if (timer === null) timer = schedule(flush, Math.max(1, nextSendAt(at) - at));
+      arm(at);
     },
     cancelPending() {
       pending = null;
       hasPending = false;
+      clears.length = 0;
       if (timer !== null) { cancel(timer); timer = null; }
     },
     reset() {
       sentAt = [];
       lastSentAt = -Infinity;
+      lastFlushAt = -Infinity;
       pending = null;
       hasPending = false;
+      clears.length = 0;
       if (timer !== null) { cancel(timer); timer = null; }
     },
     get pending() { return pending; },
-    get hasPending() { return hasPending; },
+    get hasPending() { return hasQueued(); },
   };
 }
 
@@ -269,6 +299,7 @@ export function createWorker({
   const tabs = new Map(SOURCES.map((source) => [source, new Map()]));
   const enabled = enabledMap(null);
   let settings = resolveSettings(null);
+  let clientIds = {};
   /**
    * storage.local[LISTEN_SESSION_KEY] is the authority for the minimal clock.
    * It outlives the worker, an extension reload and a browser restart, so the
@@ -316,6 +347,12 @@ export function createWorker({
   let hydrated = false;
   let tabsReadable = true;
   let lastIdleStage = null;
+
+  function helloMessage() {
+    const message = { t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: DEFAULT_TRANSPORT };
+    if (Object.keys(clientIds).length) message.clientIds = { ...clientIds };
+    return message;
+  }
 
   function status() {
     const activities = {};
@@ -560,7 +597,7 @@ export function createWorker({
     disconnectHandler = () => onPortDisconnect(port);
     port.onDisconnect.addListener(disconnectHandler);
     setBridge(BRIDGE.CONNECTING, null, { availability: AVAILABILITY.UNKNOWN, reason: null, reasonKind: null });
-    post({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: DEFAULT_TRANSPORT });
+    post(helloMessage());
   }
 
   function push(force = false) {
@@ -580,7 +617,7 @@ export function createWorker({
       if (desired[source] === undefined) continue;
       const json = JSON.stringify(desired[source]);
       if (!force && json === lastSent[source]) continue;
-      limiter.push({ source, activity: desired[source] }, { force, urgent: !force });
+      limiter.push({ source, activity: desired[source] });
       lastSent[source] = json;
     }
   }
@@ -937,7 +974,7 @@ export function createWorker({
     return out;
   }
 
-  function youtubeActivity(entry, at, listenAnchorMs, keepSessionClock = false) {
+  function youtubeActivity(entry, at, listenAnchorMs, keepSessionClock = false, noTimestamps = false) {
     const { state, trusted } = withGuardedTotals(SOURCE_YOUTUBE_MUSIC, entry.state);
     const bias = rateBiasMs(state);
     const sampled = sampleAt(entry, entry.at);
@@ -948,7 +985,8 @@ export function createWorker({
     // sample; cache ownership still reads the real paused one.
     const wireState = keepSessionClock ? { ...state, paused: false } : state;
     const activity = buildYoutube(bias ? { ...wireState, at: anchor } : wireState, anchor, options);
-    if (activity?.timestamps && state.paused === false) {
+    if (noTimestamps && activity?.timestamps) delete activity.timestamps;
+    if (activity?.timestamps && !noTimestamps && state.paused === false) {
       markTimed(SOURCE_YOUTUBE_MUSIC, state);
       if (trusted) rememberTotal(SOURCE_YOUTUBE_MUSIC, state, state.duration);
     }
@@ -996,7 +1034,7 @@ export function createWorker({
     // A warm card is eligible only when the exact current ID can fill its
     // title; an arbitrary title or a stale page ID never promotes a tab.
     const youtubeEntries = [...tabs.get(SOURCE_YOUTUBE_MUSIC).values()]
-      .filter((entry) => !entry.restored && entry.state && (keepPaused || entry.state.paused === false))
+      .filter((entry) => entry.state && (keepPaused || entry.state.paused === false))
       .map((entry) => ({
         ...entry,
         state: withCachedMetadata(SOURCE_YOUTUBE_MUSIC, entry.state),
@@ -1009,7 +1047,7 @@ export function createWorker({
     const crunchyUsable = Boolean(bestCrunchy) && !bestCrunchy.adBreak &&
       bestCrunchy.paused === false;
 
-    const playing = validPlayingSample(bestYoutube?.state)
+    const playing = bestYoutube && !bestYoutube.restored && validPlayingSample(bestYoutube.state)
       ? bestYoutube.state
       : crunchyUsable && validPlayingSample(bestCrunchy) ? bestCrunchy : null;
     const stage = evaluateListenSession(playing, at);
@@ -1021,7 +1059,7 @@ export function createWorker({
     const keepSessionClock = settings.clock === CLOCK_MINIMAL && anchorMs !== null;
 
     desired[SOURCE_YOUTUBE_MUSIC] = stage === "clear" ? null
-      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock) : null;
+      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock, Boolean(bestYoutube.restored)) : null;
     desired[SOURCE_CRUNCHY] = stage === "clear" ? null
       : crunchyUsable ? crunchyActivity(bestCrunchy, at) : null;
 
@@ -1173,6 +1211,16 @@ export function createWorker({
         persist();
       }
     }
+    let idsChanged = false;
+    for (const source of SOURCES) {
+      const key = clientIdKey(source);
+      if (!changes[key]) continue;
+      const value = clientIdToPersist(changes[key].newValue, source);
+      if (typeof value === "string") clientIds[source] = value;
+      else delete clientIds[source];
+      idsChanged = true;
+    }
+    if (idsChanged && port) post(helloMessage());
   }
 
   function handleMessage(message, sender, sendResponse) {
@@ -1192,16 +1240,26 @@ export function createWorker({
     }
   }
 
+  function storedClientIds(stored) {
+    const out = {};
+    for (const source of SOURCES) {
+      const value = clientIdToPersist(stored ? stored[clientIdKey(source)] : undefined, source);
+      if (typeof value === "string") out[source] = value;
+    }
+    return out;
+  }
+
   async function loadConfig() {
     let stored = null;
     try {
-      stored = await api.storage.local.get([ENABLED_KEY, SETTINGS_KEY]);
+      stored = await api.storage.local.get([ENABLED_KEY, SETTINGS_KEY, ...SOURCES.map((source) => clientIdKey(source))]);
     } catch (_) {
       stored = null;
     }
     const map = stored && stored[ENABLED_KEY];
     for (const source of SOURCES) enabled[source] = resolveEnabled(map, source);
     settings = resolveSettings(stored && stored[SETTINGS_KEY]);
+    clientIds = storedClientIds(stored);
   }
 
   function armWatchdog() {

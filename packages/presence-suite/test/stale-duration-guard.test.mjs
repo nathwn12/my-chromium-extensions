@@ -73,12 +73,20 @@ function fakeChrome(seedTotals) {
   });
   return {
     api, state, clock, timers, port, worker,
+    flushTimers() {
+      for (;;) {
+        const due = timers.filter((timer) => timer.at <= clock.t).sort((a, b) => a.at - b.at)[0];
+        if (!due) return;
+        timers.splice(timers.indexOf(due), 1);
+        due.fn();
+      }
+    },
     async start() { await worker.start(); },
     feed(overrides = {}) {
       const state = {
         title: "Song Name", channel: "An Artist", paused: false,
         mediaId: ID, trackUrl: WATCH, pageUrl: WATCH,
-        duration: null, position: 0,
+        duration: null, position: 0, at: BASE,
         ...overrides,
       };
       worker.handleState(
@@ -149,10 +157,15 @@ test("a stale read without a measured playhead gains no timestamps and changes n
   // No playhead at all is never a fresh play: no pair may be invented and the
   // remembered total stays authoritative for the card when a head returns.
   fx.feed({ duration: 200, position: null });
+  fx.clock.t += 1010;
+  fx.flushTimers();
   assert.equal("timestamps" in (fx.activity() ?? {}), false, "no playhead means no invented timestamps");
   assert.equal(fx.state.local[TOTALS_KEY][KEY].total, 1088, "the stale read cannot overwrite the cache");
 
-  fx.clock.t += 10;
+  fx.clock.t += 1010;
+  fx.flushTimers();
   fx.feed({ duration: null, position: 31 });
+  fx.clock.t += 1010;
+  fx.flushTimers();
   assert.equal(spanOf(fx.activity()), 1088, "the remembered total is still the outgoing total");
 });

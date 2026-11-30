@@ -32,6 +32,17 @@ function fakeChrome(t = BASE) {
   const state = { local: {}, session: {} };
   const writes = [];
   const installed = [];
+  const timers = [];
+  let nextHandle = 1;
+  const schedule = (fn, ms) => {
+    const handle = nextHandle++;
+    timers.push({ handle, at: clock.t + ms, fn });
+    return handle;
+  };
+  const cancel = (handle) => {
+    const index = timers.findIndex((timer) => timer.handle === handle);
+    if (index >= 0) timers.splice(index, 1);
+  };
   const port = {
     posts: [],
     onMessage: { addListener() {}, removeListener() {} },
@@ -68,7 +79,19 @@ function fakeChrome(t = BASE) {
     alarms: { create() {}, get() { return null; }, onAlarm: { addListener() {} } },
     tabs: { onRemoved: { addListener() {} } },
   };
-  return { api, state, port, clock, writes, installed };
+  return {
+    api, state, port, clock, writes, installed, schedule, cancel,
+    flushTimers() {
+      const target = clock.t;
+      for (;;) {
+        const due = timers.filter((timer) => timer.at <= target).sort((a, b) => a.at - b.at)[0];
+        if (!due) { clock.t = target; return; }
+        clock.t = due.at;
+        timers.splice(timers.indexOf(due), 1);
+        due.fn();
+      }
+    },
+  };
 }
 
 function musicState(extra = {}) {
@@ -88,7 +111,7 @@ function sendMusic(worker, state, url = WATCH) {
 }
 
 async function workerAt(fx) {
-  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t, schedule: fx.schedule, cancel: fx.cancel });
   await worker.start();
   return worker;
 }
@@ -99,7 +122,7 @@ async function wiredAt(fx) {
   fx.api.runtime.onMessage.addListener = (fn) => listeners.message.push(fn);
   fx.api.alarms.onAlarm.addListener = (fn) => listeners.alarm.push(fn);
   fx.port.onMessage.addListener = (fn) => listeners.port.push(fn);
-  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t });
+  const worker = createWorker({ chrome: fx.api, now: () => fx.clock.t, schedule: fx.schedule, cancel: fx.cancel });
   wire(worker, fx.api);
   await worker.start();
   return { worker, listeners };
@@ -284,8 +307,8 @@ test("a watchdog alarm during boot hydration cannot re-anchor the stored session
   // Crunchyroll no longer reads the YouTube Music listening anchor: its card
   // carries its own full elapsed/end pair from the tab's measured playhead.
   assert.deepEqual(activityOf(fx)?.timestamps, {
-    start: fx.clock.t - 10_000,
-    end: fx.clock.t + 110_000,
+    start: Math.floor(fx.clock.t / 1000) - 10,
+    end: Math.floor(fx.clock.t / 1000) + 110,
   }, "the Crunchyroll card keeps its own bar, independent of the YouTube Music anchor");
 });
 
@@ -466,8 +489,12 @@ test("paused past five minutes posts a clear and the next play re-anchors", asyn
 
   fx.clock.t += 1_000;
   sendMusic(worker, musicState({ position: 21, at: fx.clock.t }));
-  assert.equal(stored(fx).anchorMs, fx.clock.t, "the next play starts a fresh anchor");
-  assert.equal(activityOf(fx).timestamps.start, Math.floor(fx.clock.t / 1000));
+  const anchor = fx.clock.t;
+  const start = Math.floor(fx.clock.t / 1000);
+  fx.clock.t += 1_000;
+  fx.flushTimers();
+  assert.equal(stored(fx).anchorMs, anchor, "the next play starts a fresh anchor");
+  assert.equal(activityOf(fx).timestamps.start, start);
 });
 
 test("paused keepalives do not restart the five-minute idle window", async () => {
@@ -507,6 +534,8 @@ test("extension reload over local storage resumes the same anchor inside the gra
   fx.clock.t = BASE + 4_000;
   const reloaded = await workerAt(fx); // fresh worker, same local storage
   sendMusic(reloaded, musicState({ position: 14, at: fx.clock.t }));
+  fx.clock.t += 1_000;
+  fx.flushTimers();
   assert.equal(stored(fx).anchorMs, BASE, "a reload inside the 10 s grace keeps the exact anchor");
   assert.equal(activityOf(fx).timestamps.start, SEC, "the same whole-second stamp goes out");
   assert.equal(stored(fx).lastSeenMs, BASE + 4_000);
@@ -521,9 +550,12 @@ test("a browser restart with yesterday's local anchor starts a fresh anchor", as
   fx.clock.t = BASE;
   const worker = await workerAt(fx); // a new browser session over the same disk storage
   sendMusic(worker, musicState());
+  fx.clock.t += 3_000;
+  fx.flushTimers();
   assert.ok(BASE - yesterday > IDLE_CLEAR_MS, "the stored stamp is older than the idle window");
   assert.equal(stored(fx).anchorMs, BASE, "yesterday's timer is not resurrected");
   assert.equal(stored(fx).lastSeenMs, BASE);
+
   assert.equal(activityOf(fx).timestamps.start, SEC);
 });
 

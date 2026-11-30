@@ -7,6 +7,9 @@
   const BOOTSTRAP_READ_TIMEOUT_MS = 2000;
   const BOOTSTRAP_READ_ATTEMPTS = 2;
   const PENDING_ATTR = 'data-tab-normalizer-pending';
+  const NAV_CHANNEL = 'tab-normalizer-v5';
+  const NAV_SIGNAL = 'tn-spa-navigation';
+  const SPA_FALLBACK_MS = 2000;
 
   const contentShared = globalThis.TabNormalizerShared;
 
@@ -347,6 +350,16 @@
     window.addEventListener('popstate', onPopState);
     listenerRemovers.push(() => window.removeEventListener('popstate', onPopState));
 
+    const onWindowNavigation = (event) => {
+      if (!event || event.source !== window) return;
+      const data = event.data;
+      if (!data || data.channel !== NAV_CHANNEL || data.type !== NAV_SIGNAL) return;
+      refreshLocationState();
+      if (state.siteKey) scheduleSync('spa-navigation');
+    };
+    window.addEventListener('message', onWindowNavigation);
+    listenerRemovers.push(() => window.removeEventListener('message', onWindowNavigation));
+
     const onHashChange = () => {
       refreshLocationState();
       if (state.siteKey) scheduleSync('hashchange');
@@ -502,8 +515,8 @@
       if (location.href === lastHref) return;
       lastHref = location.href;
       refreshLocationState();
-      if (state.siteKey) scheduleSync('spa-navigation');
-    }, 5000);
+      if (state.siteKey) scheduleSync('spa-navigation-fallback');
+    }, SPA_FALLBACK_MS);
   }
 
   function stopSpaWatch() {

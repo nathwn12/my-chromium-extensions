@@ -65,8 +65,8 @@ test("full activity: WATCHING, capped text, artwork, button, timestamps while pl
     },
     buttons: [{ label: "Watch on Crunchyroll", url: TAB_URL }],
     timestamps: {
-      start: NOW - 754_000,
-      end: NOW + (1440 - 754) * 1000
+      start: Math.floor(NOW / 1000) - 754,
+      end: Math.floor(NOW / 1000) + (1440 - 754)
     }
   });
 });
@@ -143,13 +143,13 @@ test("every timestamped frame ends in the future with the real duration as its s
       assert.ok(activity.timestamps, `${label} at +${sentAt - NOW}ms still carries timestamps`);
       const { start, end } = activity.timestamps;
       assert.ok(
-        end > Math.floor(sentAt / 1000) * 1000,
+        end > Math.floor(sentAt / 1000),
         `${label}: pair is born expired: ${JSON.stringify(activity)}`
       );
       assert.ok(end > start, `${label}: end must follow start: ${JSON.stringify(activity)}`);
       assert.equal(
         end - start,
-        1440 * 1000,
+        1440,
         `${label}: the span must stay the real episode length: ${JSON.stringify(activity)}`
       );
     }
@@ -183,17 +183,17 @@ test("a missing playhead carries no timer; a real zero still stamps", () => {
   const zero = buildActivity(playing({ position: 0 }), NOW);
   assert.deepEqual(
     zero.timestamps,
-    { start: NOW, end: NOW + 1440 * 1000 },
+    { start: Math.floor(NOW / 1000), end: Math.floor(NOW / 1000) + 1440 },
     "a measured zero still reads from 0:00"
   );
 });
 
 test("timestamps clamp a position past the end without a dead pair", () => {
   const activity = buildActivity(playing({ position: 9999, duration: 1440 }), NOW);
-  assert.equal(activity.timestamps.start, NOW - 1_439_000);
-  assert.equal(activity.timestamps.end, NOW + 1_000);
-  assert.ok(activity.timestamps.end > NOW, "a playing read past the end is never born expired");
-  assert.equal(activity.timestamps.end - activity.timestamps.start, 1440 * 1000);
+  assert.equal(activity.timestamps.start, Math.floor(NOW / 1000) - 1_439);
+  assert.equal(activity.timestamps.end, Math.floor(NOW / 1000) + 1);
+  assert.ok(activity.timestamps.end > Math.floor(NOW / 1000), "a playing read past the end is never born expired");
+  assert.equal(activity.timestamps.end - activity.timestamps.start, 1440);
 });
 
 test("a much smaller same-episode duration cannot collapse the known length", () => {
@@ -318,8 +318,8 @@ test("top-frame metadata merged with the iframe video report", () => {
     large_text: "The Beginning"
   });
   assert.deepEqual(activity.timestamps, {
-    start: NOW - 754_000,
-    end: NOW + (1440 - 754) * 1000
+    start: Math.floor(NOW / 1000) - 754,
+    end: Math.floor(NOW / 1000) + (1440 - 754)
   });
 });
 
@@ -350,13 +350,13 @@ test("a crp-gone video frame is replaced by whatever frames remain", () => {
   assert.equal(merged.series, "Frieren");
 });
 
-test("limiter caps ordinary payloads at max and coalesces the newest value", () => {
+test("limiter caps five per window and coalesces the newest deferred value", () => {
   const sent = [];
   const scheduled = [];
   let now = 0;
   const limiter = createCoalescingLimiter({
     send: (value) => sent.push(value),
-    max: 4,
+    max: 5,
     windowMs: 20000,
     now: () => now,
     schedule: (fn, ms) => {
@@ -365,15 +365,22 @@ test("limiter caps ordinary payloads at max and coalesces the newest value", () 
     }
   });
 
-  for (const value of ["a", "b", "c", "d", "e", "f", "g"]) limiter.push(value);
-  assert.deepEqual(sent, ["a", "b", "c", "d"]);
+  for (const value of ["a", "b", "c", "d", "e", "f", "g"]) {
+    limiter.push(value);
+    now += 1000;
+    if (scheduled.length) scheduled.shift().fn();
+  }
+  assert.deepEqual(sent, ["a", "b", "c", "d", "e"]);
   assert.equal(limiter.pending, "g");
 
   now = 20000;
   scheduled.shift().fn();
-  assert.deepEqual(sent, ["a", "b", "c", "d", "g"]);
+  assert.deepEqual(sent, ["a", "b", "c", "d", "e", "g"]);
 
   limiter.push("h");
+  assert.deepEqual(sent.at(-1), "g", "a frame inside the 1s gap waits");
+  now += 1000;
+  scheduled.shift().fn();
   assert.deepEqual(sent.at(-1), "h");
 });
 
@@ -427,8 +434,8 @@ test("a synopsis replaces the timer line and adds season/episode to details when
   assert.equal(activity.details, "Frieren: Beyond Journey's End · S1 E5");
   assert.equal(activity.state, synopsis);
   assert.deepEqual(activity.timestamps, {
-    start: NOW - 754_000,
-    end: NOW + (1440 - 754) * 1000
+    start: Math.floor(NOW / 1000) - 754,
+    end: Math.floor(NOW / 1000) + (1440 - 754)
   });
 
   const sparse = buildActivity(playing({ synopsis, seasonNumber: null, episodeNumber: null }), NOW, {

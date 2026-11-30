@@ -56,19 +56,46 @@
    * naming one. `getVideoData().video_id` is the player's own answer for the
    * media that is loaded, in song mode and video mode alike.
    */
-  function playerSong() {
+  function playerVisible(player) {
     try {
-      if (typeof document.querySelectorAll === 'function') {
-        const players = document.querySelectorAll('#movie_player');
-        if (players && typeof players.length === 'number' && players.length !== 1) return null;
-      }
-      const player = document.querySelector('#movie_player');
+      if (typeof player.getClientRects === 'function' && player.getClientRects().length > 0) return true;
+      if (typeof player.getBoundingClientRect === 'function' && player.getBoundingClientRect().width > 0) return true;
+      if (player.offsetParent !== undefined && player.offsetParent !== null) return true;
+    } catch {
+    }
+    return false;
+  }
+
+  function readableSong(player) {
+    try {
       if (!player || typeof player.getVideoData !== 'function') return null;
       const data = player.getVideoData();
       if (!data || typeof data !== 'object') return null;
       const videoId = typeof data.video_id === 'string' && data.video_id !== '' ? data.video_id : null;
       if (videoId === null) return null;
-      return { videoId: videoId, title: typeof data.title === 'string' ? data.title : '' };
+      return {
+        videoId: videoId,
+        title: typeof data.title === 'string' ? data.title : '',
+        visible: playerVisible(player),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function playerSong() {
+    try {
+      let best = null;
+      if (typeof document.querySelectorAll === 'function') {
+        const players = document.querySelectorAll('#movie_player');
+        for (let i = 0; i < players.length; i++) {
+          const song = readableSong(players[i]);
+          if (song && (!best || (song.visible && !best.visible))) best = song;
+        }
+      } else {
+        best = readableSong(document.querySelector('#movie_player'));
+      }
+      return best;
     } catch {
       return null;
     }
@@ -99,9 +126,11 @@
   function postSong(reason, force) {
     const song = playerSong();
     const videoId = song ? song.videoId : null;
-    if (!force && state.songPosted && state.lastSongId === videoId) return;
+    const href = location.href;
+    if (!force && state.songPosted && state.lastSongId === videoId && state.lastSongHref === href) return;
     state.songPosted = true;
     state.lastSongId = videoId;
+    state.lastSongHref = href;
     emit('SLRA_SONG', reason, { token: pageToken(), videoId, title: song ? song.title : '' });
   }
 
@@ -250,6 +279,7 @@
   const state = {
     listenersReady: false,
     lastSongId: null,
+    lastSongHref: '',
     songPosted: false,
     sliderHideTimer: null,
     lastPostedVolume: null,
@@ -315,9 +345,9 @@
       state.volumePollTimer = setInterval(() => postVolume('poll'), VOLUME_POLL_MS);
     }
 
-    document.addEventListener('videodatachange', () => postSong('videodatachange', true), true);
-    document.addEventListener('loadedmetadata', () => postSong('loadedmetadata', true), true);
-    window.addEventListener('yt-navigate-finish', () => postSong('yt-navigate-finish', true), true);
+    document.addEventListener('videodatachange', () => postSong('videodatachange', false), true);
+    document.addEventListener('loadedmetadata', () => postSong('loadedmetadata', false), true);
+    window.addEventListener('yt-navigate-finish', () => postSong('yt-navigate-finish', false), true);
 
     state.listenersReady = true;
   }

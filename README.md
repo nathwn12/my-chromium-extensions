@@ -45,11 +45,13 @@ Then, per extension:
 - **Slowed Reverb** — start a track on YouTube Music, then click the icon.
 - **Crunchy Presence** — with Discord desktop running, open an episode; the popup shows bridge status.
 - **YouTube Music Presence** — with Discord desktop running, open YouTube Music and turn presence on with the popup switch. The choice persists across refreshes and Discord reconnects.
+- **Presence Suite (YouTube Music)** — with Discord desktop running, open YouTube Music; both sources start on, and the popup has one switch per site. See the [Presence Suite guide](packages/presence-suite/README.md).
+- **Presence Suite (Crunchyroll)** — open an episode on Crunchyroll; the same popup lists the Watching side. Settings, timing and the full contract are in the [Presence Suite guide](packages/presence-suite/README.md).
 
 ## Configure it
 
 - **Audio Normalizer** — one gain slider (-12 to +12 dB), a Reset button that zeroes the gain for the site and leaves the switch on, plus a per-site exclude button; the setting is per site.
-- **Slowed Reverb** — speed runs 0.7x to 1.3x and reverb runs 0 to 100 percent.
+- **Slowed Reverb** — speed runs 0.60x to 1.30x, the range set by the speed slider's `min` and `max` in [popup.html](packages/slowed-reverb/popup.html); [shared.js](packages/slowed-reverb/shared.js) rejects anything outside it. Reverb runs 0 to 100 percent.
 - **Native hosts** — `install-host.mjs` writes the registration for one presence extension. `--check` verifies it without writing. Re-run the installer after a host update.
 - **Wiring check** — `node scripts/verify-integration.mjs` reads the tree and installs nothing.
 
@@ -99,6 +101,7 @@ One command bumps every version source for one or more packages — `manifest.js
 
 ## Links
 
+- [Troubleshooting](TROUBLESHOOTING.md)
 - [Issues](https://github.com/nathwn12/my-chromium-extensions/issues)
 - [Releases](https://github.com/nathwn12/my-chromium-extensions/releases)
 - [MIT](LICENSE)

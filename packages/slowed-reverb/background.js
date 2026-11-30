@@ -11,6 +11,8 @@ const {
   capSaved,
   mergeSavedLists,
   sanitizeSaved,
+  sanitizeTime,
+  sanitizeEntry,
   upsertSaved,
 } = self.SlowedReverbPlayerActions;
 
@@ -29,24 +31,8 @@ const tabSessionById = new Map();
 let playerSectionSaveChain = Promise.resolve();
 let settingsWriteChain = Promise.resolve();
 
-function normalizeSectionTime(value) {
-  if (value === null) return null;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
-  return value;
-}
-
-/** Mirrors the engine's sanitizer but keeps both-null: that is a forget. */
-function normalizeSectionEntry(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  if (typeof entry.videoId !== 'string' || entry.videoId === '') return null;
-  const startSeconds = normalizeSectionTime(entry.startSeconds);
-  const endSeconds = normalizeSectionTime(entry.endSeconds);
-  if (startSeconds === undefined || endSeconds === undefined) return null;
-  return { videoId: entry.videoId, startSeconds, endSeconds };
-}
-
 function queuePlayerSectionSave(entry) {
-  const normalized = normalizeSectionEntry(entry);
+  const normalized = sanitizeEntry(entry, true);
   if (normalized === null) return Promise.reject(new Error('Invalid section entry.'));
   playerSectionSaveChain = playerSectionSaveChain
     .catch(() => [])
@@ -71,8 +57,8 @@ function isPlainObject(value) {
 function isValidSectionEntry(entry) {
   if (!isPlainObject(entry)) return false;
   if (typeof entry.videoId !== 'string' || entry.videoId === '') return false;
-  const startSeconds = normalizeSectionTime(entry.startSeconds);
-  const endSeconds = normalizeSectionTime(entry.endSeconds);
+  const startSeconds = sanitizeTime(entry.startSeconds);
+  const endSeconds = sanitizeTime(entry.endSeconds);
   if (startSeconds === undefined || endSeconds === undefined) return false;
   return startSeconds !== null || endSeconds !== null;
 }
@@ -86,7 +72,7 @@ function validateSectionImport(entries) {
     if (!isValidSectionEntry(entry)) return { error: 'invalid_entry', index };
     if (seen.has(entry.videoId)) return { error: 'duplicate_entry', index };
     seen.add(entry.videoId);
-    batch.push(normalizeSectionEntry(entry));
+    batch.push(sanitizeEntry(entry, true));
   }
   return { batch };
 }

@@ -12,6 +12,7 @@
 !PRIVACY_POLICY.md
 !STORE_SUBMISSION.md
 !docs/RESEARCH.md
+!docs/DELETION_LOG.md
 *.zip
 /.agnes/
 /output/
