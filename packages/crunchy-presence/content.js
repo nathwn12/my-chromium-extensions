@@ -19,7 +19,6 @@
     "loadedmetadata",
     "play",
     "pause",
-    "seeking",
     "seeked",
     "ended",
     "ratechange"
@@ -180,7 +179,12 @@
       clearInterval(pollTimer);
       pollTimer = null;
     }
-    send({ kind: "crp-gone", scope: "tab" });
+    let isTop = false;
+    try {
+      isTop = window.top === window;
+    } catch {
+    }
+    send({ kind: "crp-gone", scope: isTop ? "tab" : "frame" });
   });
 
   window.addEventListener("pageshow", () => {
@@ -210,10 +214,6 @@
     if (!enabled) return;
     checkUrl();
     const video = document.querySelector("video");
-    if (!video) {
-      stopPoll();
-      return;
-    }
     if (video && video !== lastVideo) report(false);
     if (video && Date.now() - lastReportAt >= cadenceFor(video)) report(true);
   }
@@ -221,7 +221,12 @@
   try {
     const target =
       document.querySelector("#player-container") || document.documentElement || document;
-    const observer = new MutationObserver(() => {
+    let dirty = false;
+    let scheduled = false;
+    const flush = () => {
+      scheduled = false;
+      if (!dirty) return;
+      dirty = false;
       if (!enabled) return;
       checkUrl();
       const video = document.querySelector("video");
@@ -229,6 +234,16 @@
         startPoll();
         if (video !== lastVideo) report(false);
       }
+    };
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+      else setTimeout(flush, 0);
+    };
+    const observer = new MutationObserver(() => {
+      dirty = true;
+      schedule();
     });
     if (target && typeof observer.observe === "function") {
       observer.observe(target, { childList: true, subtree: true });

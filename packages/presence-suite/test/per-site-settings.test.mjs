@@ -104,9 +104,9 @@ test("minimal displaySettings still emits a fully detailed Crunchyroll card", as
   assert.equal(card.details, "Dragon Ball Super", "details is the series name only");
   assert.equal(card.state, "S1E8 - Beerus", "badge plus episode title, no progress clock");
   assert.deepEqual(card.timestamps, {
-    start: BASE - 60_000,
-    end: BASE + 180_000,
-  }, "full elapsed/end timestamps ignore the minimal clock");
+    start: Math.floor(BASE / 1000) - 60,
+    end: Math.floor(BASE / 1000) + 180,
+  }, "integer-second elapsed/end timestamps ignore the minimal clock");
   assert.deepEqual(card.assets, {
     large_image: "https://img.crunchyroll.com/art.jpg",
     large_text: "Dragon Ball Super · S1",

@@ -25,9 +25,8 @@ export const TRANSPORTS = Object.freeze({ AUTO: "auto", IPC: "ipc", ARRPC: "arrp
 const TRANSPORT = Object.freeze({ IPC: "discord-ipc", ARRPC: "arrpc", MIXED: "mixed" });
 const PREFERENCES = new Set(Object.values(TRANSPORTS));
 
-const DEFAULT_RECONNECT_MS = 1000;
-const DEFAULT_MAX_RECONNECT_MS = 5_000;
-const RECONNECT_JITTER = 0.3;
+export const RECONNECT = Object.freeze({ baseMs: 1000, maxMs: 5_000, jitter: 0.3 });
+const CLIENT_ID_RE = /^\d{17,20}$/;
 
 function stderrLogger() {
   const write = (args) => process.stderr.write(`[presence-suite] ${args.join(" ")}\n`);
@@ -92,9 +91,9 @@ export function createHost({
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   logger = null,
-  reconnectDelayMs = DEFAULT_RECONNECT_MS,
-  maxReconnectDelayMs = DEFAULT_MAX_RECONNECT_MS,
-  randomImpl = Math.random,
+  reconnectDelayMs = RECONNECT.baseMs,
+  maxReconnectDelayMs = RECONNECT.maxMs,
+  randomImpl = () => 0.5,
   clientOptions = {},
   ipcOptions = {},
   clientId = DEFAULT_CLIENT_ID,
@@ -113,6 +112,7 @@ export function createHost({
       clientTransport: null,
       transport: null,
       lastActivity: undefined,
+      pendingClear: false,
       clientId: SOURCE_META[source].clientId,
       state: "idle",
       queue: Promise.resolve(),
@@ -277,10 +277,10 @@ export function createHost({
 
   function scheduleReconnect(source, entry, delay = entry.reconnectDelay) {
     if (closed || entry.reconnectTimer !== null) return;
-    if (entry.lastActivity === undefined || entry.lastActivity === null) return;
+    if ((entry.lastActivity === undefined || entry.lastActivity === null) && !entry.pendingClear) return;
 
     // Jitter keeps several hosts from retrying in lockstep after a restart.
-    const jitter = 1 + (randomImpl() * 2 - 1) * RECONNECT_JITTER;
+    const jitter = 1 + (randomImpl() * 2 - 1) * RECONNECT.jitter;
     const wait = Math.min(Math.round(delay * jitter), maxReconnectDelayMs);
     const timer = setTimeoutImpl(() => {
       entry.reconnectTimer = null;
@@ -344,6 +344,7 @@ export function createHost({
       if (closed) return;
 
       if (result.ok) {
+        if (activity === null) entry.pendingClear = false;
         entry.state = "connected";
         ack(source, id, true);
         return;
@@ -367,6 +368,12 @@ export function createHost({
       if (!connect.ok) {
         reportConnectFailure(source, entry, connect);
         return;
+      }
+      // A clear sent while Discord was down wins the replay slot: it goes on
+      // the wire before any remembered activity, never after it.
+      if (entry.pendingClear) {
+        await entry.client.setActivity(null);
+        entry.pendingClear = false;
       }
       if (entry.lastActivity === null || entry.lastActivity === undefined) return;
       // A finished pair would land as an elapsed-only card; the worker
@@ -399,24 +406,21 @@ export function createHost({
       publish("rejected", `unsupported transport ${String(message.transport)}`, "error");
       return;
     }
-    let clientIdsChanged = false;
-    if (message.clientIds && typeof message.clientIds === "object") {
+    // Each hello states the full identity set: a source absent from clientIds
+    // uses the host-level id, and a malformed value is ignored, never fatal.
+    const idsOf = () => [...sources.values()].map((entry) => entry.clientId).join("|");
+    const before = idsOf();
+    for (const entry of sources.values()) entry.clientId = resolved;
+    if (message.clientIds && typeof message.clientIds === "object" && !Array.isArray(message.clientIds)) {
       for (const [source, value] of Object.entries(message.clientIds)) {
         const entry = sources.get(source);
         if (!entry) continue;
         const text = typeof value === "string" ? value.trim() : "";
-        if (!text) continue;
-        const sourceId = resolveClientId(text, source);
-        if (sourceId !== text) {
-          publish("rejected", "invalid client id", "error");
-          return;
-        }
-        if (entry.clientId !== sourceId) {
-          entry.clientId = sourceId;
-          clientIdsChanged = true;
-        }
+        if (!CLIENT_ID_RE.test(text)) continue;
+        entry.clientId = text;
       }
     }
+    const clientIdsChanged = idsOf() !== before;
 
     // A per-source id change needs the same full reset as a host-level one;
     // closing a client without resetting state leaves a connected zombie.
@@ -457,6 +461,7 @@ export function createHost({
     }
 
     entry.lastActivity = activity;
+    if (activity === null) entry.pendingClear = true;
     entry.queue = entry.queue.then(() => deliver(source, entry, activity, id));
     return entry.queue;
   }
@@ -533,6 +538,7 @@ async function main(argv) {
       }
     },
     logger: stderrLogger(),
+    randomImpl: Math.random,
     clientOptions: overrides.clientOptions,
     ipcOptions: overrides.ipcOptions,
   });

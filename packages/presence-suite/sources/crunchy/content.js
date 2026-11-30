@@ -226,15 +226,13 @@
     if (video && Date.now() - lastReportAt >= cadenceFor(video)) report(true);
   }
 
+  const OBSERVER_FLUSH_MS = 250;
   try {
     const target =
       document.querySelector("#player-container") || document.documentElement || document;
-    let dirty = false;
     let scheduled = false;
     const flush = () => {
       scheduled = false;
-      if (!dirty) return;
-      dirty = false;
       if (!enabled) return;
       checkUrl();
       const video = document.querySelector("video");
@@ -246,18 +244,9 @@
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
-      // The player mutates continuously: checking the URL and DOM on every
-      // mutation is wasteful. Coalesce to one body run per animation frame.
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(flush);
-      } else {
-        setTimeout(flush, 0);
-      }
+      setTimeout(flush, OBSERVER_FLUSH_MS);
     };
-    const observer = new MutationObserver(() => {
-      dirty = true;
-      schedule();
-    });
+    const observer = new MutationObserver(schedule);
     if (target && typeof observer.observe === "function") {
       observer.observe(target, { childList: true, subtree: true });
     }

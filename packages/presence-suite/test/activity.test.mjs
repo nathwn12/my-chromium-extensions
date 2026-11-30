@@ -110,10 +110,10 @@ test("crunchy activity: details is the series and state is badge plus episode ti
 test("crunchy activity: start/end maths at 0 and mid-episode keep the real duration", () => {
   const base = { series: "Series", paused: false, duration: 240 };
   const zero = buildCrunchy({ ...base, position: 0 }, NOW);
-  assert.deepEqual(zero.timestamps, { start: NOW, end: NOW + 240000 });
+  assert.deepEqual(zero.timestamps, { start: SEC, end: SEC + 240 });
   const mid = buildCrunchy({ ...base, position: 60 }, NOW);
-  assert.deepEqual(mid.timestamps, { start: NOW - 60000, end: NOW + 180000 });
-  assert.equal(mid.timestamps.end - mid.timestamps.start, 240000);
+  assert.deepEqual(mid.timestamps, { start: SEC - 60, end: SEC + 180 });
+  assert.equal(mid.timestamps.end - mid.timestamps.start, 240);
 });
 
 // Mutation: drop Math.min(reportedSec, durationSec - 1) and use reportedSec directly.
@@ -123,8 +123,8 @@ test("crunchy activity: at/past the end the end stays future and the total stays
       { series: "Series", paused: false, duration: 240, position },
       NOW
     );
-    assert.equal(activity.timestamps.end - activity.timestamps.start, 240000, "position " + position);
-    assert.ok(activity.timestamps.end > NOW, "position " + position);
+    assert.equal(activity.timestamps.end - activity.timestamps.start, 240, "position " + position);
+    assert.ok(activity.timestamps.end > SEC, "position " + position);
   }
 });
 

@@ -27,8 +27,8 @@ export const TRANSPORTS = Object.freeze({ AUTO: "auto", IPC: "ipc", ARRPC: "arrp
 const TRANSPORT = Object.freeze({ IPC: "discord-ipc", ARRPC: "arrpc", MIXED: "mixed" });
 const PREFERENCES = new Set(Object.values(TRANSPORTS));
 
-const DEFAULT_RECONNECT_MS = 1000;
-const DEFAULT_MAX_RECONNECT_MS = 30_000;
+export const RECONNECT = Object.freeze({ baseMs: 1000, maxMs: 5_000, jitter: 0.3 });
+const CLIENT_ID_RE = /^\d{17,20}$/;
 
 /**
  * Whether a remembered activity may be replayed after a reconnect. Only a
@@ -36,7 +36,7 @@ const DEFAULT_MAX_RECONNECT_MS = 30_000;
  * an elapsed-only card. A missing or junk end is not proof of staleness, so it
  * stays replayable. Ends below 1e12 are seconds; larger ones are milliseconds.
  */
-function isReplayable(activity, now = Date.now()) {
+export function isReplayable(activity, now = Date.now()) {
   if (!activity || typeof activity !== "object" || Array.isArray(activity)) return true;
   const timestamps = activity.timestamps;
   if (!timestamps || typeof timestamps !== "object" || Array.isArray(timestamps)) return true;
@@ -92,8 +92,9 @@ export function createHost({
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   logger = null,
-  reconnectDelayMs = DEFAULT_RECONNECT_MS,
-  maxReconnectDelayMs = DEFAULT_MAX_RECONNECT_MS,
+  reconnectDelayMs = RECONNECT.baseMs,
+  maxReconnectDelayMs = RECONNECT.maxMs,
+  randomImpl = () => 0.5,
   clientOptions = {},
   ipcOptions = {},
   clientId = DEFAULT_CLIENT_ID,
@@ -112,6 +113,8 @@ export function createHost({
       clientTransport: null,
       transport: null,
       lastActivity: undefined,
+      pendingClear: false,
+      clientId: currentClientId,
       state: "idle",
       queue: Promise.resolve(),
       reconnectTimer: null,
@@ -184,7 +187,7 @@ export function createHost({
 
     let client = null;
     const options = {
-      clientId: currentClientId,
+      clientId: entry.clientId ?? currentClientId,
       source,
       logger,
       onClose: (info) => onClientClose(source, entry, client, info),
@@ -273,10 +276,13 @@ export function createHost({
     }
   }
 
-  function scheduleReconnect(source, entry, delay = entry.reconnectDelay) {
+  function scheduleReconnect(source, entry, baseDelay = entry.reconnectDelay) {
     if (closed || entry.reconnectTimer !== null) return;
-    if (entry.lastActivity === undefined || entry.lastActivity === null) return;
+    if ((entry.lastActivity === undefined || entry.lastActivity === null) && !entry.pendingClear) return;
 
+    // The shared 5 s backoff with +/-30% jitter keeps hosts out of lockstep.
+    const jitter = 1 + (randomImpl() * 2 - 1) * RECONNECT.jitter;
+    const delay = Math.min(Math.round(baseDelay * jitter), maxReconnectDelayMs);
     const timer = setTimeoutImpl(() => {
       entry.reconnectTimer = null;
       entry.reconnectDelay = Math.min(entry.reconnectDelay * 2, maxReconnectDelayMs);
@@ -289,6 +295,7 @@ export function createHost({
   function onClientClose(source, entry, client, info) {
     if (closed || entry.client !== client) return;
     entry.state = "waiting";
+    entry.reconnectDelay = reconnectDelayMs;
     publish(entry.clientTransport === TRANSPORT.IPC ? "discord-closed" : "arrpc-closed", info?.reason ?? null);
     scheduleReconnect(source, entry);
   }
@@ -335,6 +342,7 @@ export function createHost({
       if (closed) return;
 
       if (result.ok) {
+        if (activity === null) entry.pendingClear = false;
         entry.state = "connected";
         ack(source, id, true);
         return;
@@ -358,6 +366,12 @@ export function createHost({
       if (!connect.ok) {
         reportConnectFailure(source, entry, connect);
         return;
+      }
+      // A clear sent while Discord was down wins the replay slot: it goes on
+      // the wire before any remembered activity, never after it.
+      if (entry.pendingClear) {
+        await entry.client.setActivity(null);
+        entry.pendingClear = false;
       }
       if (entry.lastActivity === null || entry.lastActivity === undefined) return;
       // A finished pair would land as an elapsed-only card; the worker
@@ -390,7 +404,22 @@ export function createHost({
       publish("rejected", `unsupported transport ${String(message.transport)}`, "error");
       return;
     }
-    if (resolved === currentClientId && transport === preference) return;
+    // Each hello states the full identity set: a source absent from clientIds
+    // uses the host-level id, and a malformed value is ignored, never fatal.
+    const idsOf = () => [...sources.values()].map((entry) => entry.clientId).join("|");
+    const before = idsOf();
+    for (const entry of sources.values()) entry.clientId = resolved;
+    if (message.clientIds && typeof message.clientIds === "object" && !Array.isArray(message.clientIds)) {
+      for (const [source, value] of Object.entries(message.clientIds)) {
+        const entry = sources.get(source);
+        if (!entry) continue;
+        const text = typeof value === "string" ? value.trim() : "";
+        if (!CLIENT_ID_RE.test(text)) continue;
+        entry.clientId = text;
+      }
+    }
+    const clientIdsChanged = idsOf() !== before;
+    if (resolved === currentClientId && transport === preference && !clientIdsChanged) return;
 
     currentClientId = resolved;
     preference = transport;
@@ -426,6 +455,7 @@ export function createHost({
     }
 
     entry.lastActivity = activity;
+    if (activity === null) entry.pendingClear = true;
     entry.queue = entry.queue.then(() => deliver(source, entry, activity, id));
     return entry.queue;
   }
@@ -1024,6 +1054,7 @@ async function main(argv) {
       }
     },
     logger: stderrLogger(),
+    randomImpl: Math.random,
     clientOptions: overrides.clientOptions,
     ipcOptions: overrides.ipcOptions,
   });

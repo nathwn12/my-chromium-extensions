@@ -6,35 +6,19 @@
 
 ## Install
 
-Clone the repo, then load it as an unpacked extension:
+Load `packages/slowed-reverb` unpacked in `chrome://extensions` with Developer mode on, or load the `manifest.json` folder from an unzipped release. The shared walkthrough is in the [root install guide](../../README.md#install). There is no build step: the repo folder itself is the install source, and reloading the extension after a pull is all that is needed.
 
-```sh
-git clone https://github.com/nathwn12/my-chromium-extensions.git
-cd my-chromium-extensions/packages/slowed-reverb
-```
+For a repeatable copy, use a tagged release from [Releases](https://github.com/nathwn12/my-chromium-extensions/releases) rather than pinning a commit. The permissions and the one supported site are declared in [manifest.json](manifest.json).
 
-Open `chrome://extensions`, switch on Developer mode, choose Load unpacked, and select the repo folder holding `manifest.json`. For a public release, download the zip, unzip it anywhere and **Load unpacked** the folder containing `manifest.json` instead; see the [root README](../../README.md).
+### Requirements
 
-Once it loads, open a YouTube Music tab, start playback, and click the extension icon. You need Chrome or Brave on desktop before any of this works.
+Chrome or Brave on desktop with Developer mode access, and `music.youtube.com` for playback. The development toolchain is documented once in the [root requirements](../../README.md#requirements); this package declares no engine range of its own.
 
-### Offline or pinned
-
-Pin one exact commit for a repeatable install:
-
-```sh
-git clone https://github.com/nathwn12/my-chromium-extensions.git
-git -C my-chromium-extensions checkout cbfa27d3d53aca4d585d81cf4cf88876ba0684e0
-```
-
-The package path is unchanged: `packages/slowed-reverb`.
-
-There is no hosted page, so the repo folder itself is the install source. Reload the extension from `chrome://extensions` after you pull new commits.
-
-## Use it
+## Use
 
 Start a song on YouTube Music, then click the extension icon.
 
-Drag the large slider to set speed from 0.7x to 1.3x.
+Drag the large slider to set speed from 0.60x to 1.30x. Those are the `min` and `max` of the speed slider in [popup.html](popup.html); [shared.js](shared.js) rejects values outside that range.
 
 Drag the smaller slider to set reverb from 0 percent to 100 percent.
 
@@ -50,29 +34,33 @@ Open the **Repeat** panel on the player, type **From** and **To**, or press **No
 
 The `↺` button restores the previous range for the current song, including after a mistaken Clear; it is disabled when there is nothing to restore.
 
+The same panel carries a **Lock pitch** checkbox, created in [player-actions.js](player-actions.js); tick it when the pitch should stay put while the speed changes.
+
 ### Wheel volume
 
 Scroll over the player bar or the player panel to move YouTube Music's own volume in 5 percent steps. A small percentage appears above the player while you scroll and fades after a moment.
 
 ## What you get
 
-- You slow audio from 0.7x to 1.3x in 0.01 steps without pitch distortion.
+- You slow audio from 0.60x to 1.30x in 0.01 steps without pitch distortion.
 - You dial Dattorro plate reverb from 0 to 100 percent.
 - You keep per-site memory: speed, reverb, and Active state persist.
 - You repeat a saved From-To section per song, with one-step restore.
 - You read a dark popup with a live tab-status indicator.
 - You stay local: audio never leaves your machine, with no uploads and no accounts.
 
-## Requirements
+## Checks
 
-- You run Chrome or Brave on desktop with Developer mode access.
-- You listen on `music.youtube.com`.
-- You skip the build step: there is none, and you need no account.
-- You install Node 26 only if you want to run the optional `bun run lint` and `bun run test` checks.
+From this package directory:
+
+```sh
+bun run test
+bun run lint
+```
 
 ## Links
 
 - Repository: https://github.com/nathwn12/my-chromium-extensions/tree/main/packages/slowed-reverb
-- Privacy policy: PRIVACY_POLICY.md
-- Changelog: CHANGELOG.md
+- Privacy policy: [PRIVACY_POLICY.md](PRIVACY_POLICY.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - License: MIT, see [LICENSE](LICENSE)

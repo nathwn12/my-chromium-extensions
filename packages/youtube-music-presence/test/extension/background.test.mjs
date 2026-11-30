@@ -246,7 +246,7 @@ test("a newer payload replaces the deferred one: only the newest is sent", () =>
   assert.equal(limiter.hasPending, false);
 });
 
-test("an urgent push inside the gap sends at once and drops the deferred payload", () => {
+test("an urgent push skips the pacing floor but not the 1s hard gap", () => {
   const clock = fakeClock();
   const { limiter, sent } = makeLimiter(clock);
 
@@ -258,11 +258,13 @@ test("an urgent push inside the gap sends at once and drops the deferred payload
 
   assert.deepEqual(
     sent.map((payload) => payload.details),
-    ["one", "new track"],
-    "the track change does not wait for the gap"
+    ["one"],
+    "a new track cannot publish twice in the same second"
   );
-  assert.equal(limiter.hasPending, false);
+  assert.equal(limiter.pending.details, "new track", "the newest payload replaces the deferred one");
 
+  clock.advance(800);
+  assert.deepEqual(sent.map((payload) => payload.details), ["one", "new track"]);
   clock.advance(MIN_GAP_MS * 2);
   assert.equal(sent.length, 2, "the replaced payload never fires later");
 });
@@ -300,17 +302,18 @@ test("after the window ceiling a ninth push waits for the window to open", () =>
 
   for (let i = 1; i <= MAX_UPDATES; i += 1) {
     limiter.push({ details: `send ${i}` }, { urgent: true });
+    if (i < MAX_UPDATES) clock.advance(1000);
   }
   assert.equal(sent.length, MAX_UPDATES);
 
-  limiter.push({ details: "ninth" }, { urgent: true });
+  limiter.push({ details: "sixth" }, { urgent: true });
   assert.equal(sent.length, MAX_UPDATES, "the ceiling binds even for an urgent push");
 
-  clock.advance(UPDATE_WINDOW_MS - 1);
+  clock.advance(UPDATE_WINDOW_MS - 4000 - 1);
   assert.equal(sent.length, MAX_UPDATES);
   clock.advance(1);
   assert.equal(sent.length, MAX_UPDATES + 1);
-  assert.equal(sent.at(-1).details, "ninth");
+  assert.equal(sent.at(-1).details, "sixth");
 });
 
 test("a forced push bypasses both the gap and the window", () => {
@@ -319,14 +322,16 @@ test("a forced push bypasses both the gap and the window", () => {
 
   for (let i = 1; i <= MAX_UPDATES; i += 1) {
     limiter.push({ details: `send ${i}` }, { urgent: true });
+    if (i < MAX_UPDATES) clock.advance(1000);
   }
   clock.advance(10);
   limiter.push({ details: "clear" }, { force: true });
 
-  assert.equal(sent.length, MAX_UPDATES + 1);
+  assert.equal(sent.length, MAX_UPDATES, "a forced clear is counted, not bypassed");
+  clock.advance(UPDATE_WINDOW_MS);
   assert.equal(sent.at(-1).details, "clear");
 
-  clock.advance(100);
+  clock.advance(10);
   limiter.push({ details: "after" });
   assert.equal(sent.length, MAX_UPDATES + 1, "an ordinary push still waits for the gap");
 });
@@ -671,14 +676,14 @@ test("a rate-scaled stream still spends only eight updates per 20 s", () => {
   }
   assert.equal(sent.length, MAX_UPDATES, "2.5 s apart fills the window exactly");
 
-  limiter.push({ details: "ninth" }, { rateScaled: true });
-  assert.equal(sent.length, MAX_UPDATES, "a ninth inside the window is deferred");
+  limiter.push({ details: "sixth" }, { rateScaled: true });
+  assert.equal(sent.length, MAX_UPDATES, "a sixth inside the window is deferred");
 
   clock.advance(RATE_INTERVAL_MS - 1);
   assert.equal(sent.length, MAX_UPDATES, "the window is still full");
-  clock.advance(1);
+  clock.advance(UPDATE_WINDOW_MS);
   assert.equal(sent.length, MAX_UPDATES + 1);
-  assert.equal(sent.at(-1).details, "ninth");
+  assert.equal(sent.at(-1).details, "sixth");
 });
 
 test("at 1x the ninth update inside twenty seconds is still deferred", async () => {
@@ -698,7 +703,7 @@ test("a track change at 1.5x still publishes at once", async () => {
   sendState(chrome, 1, musicState({ playbackRate: 1.5, position: 10 }));
   assert.equal(activities(port).length, 1);
 
-  clock.advance(200);
+  clock.advance(1000);
   sendState(
     chrome,
     1,
@@ -709,7 +714,7 @@ test("a track change at 1.5x still publishes at once", async () => {
   assert.equal(frames.at(-1).activity.details, "Next Song");
   assert.equal(
     frames.at(-1).activity.timestamps.start,
-    Math.floor((BASE + 700 - 625) / 1000) - 10,
+    Math.floor((BASE + 1500 - 625) / 1000) - 10,
     "the urgent send carries the same bias"
   );
 });
@@ -720,13 +725,13 @@ test("a new track 200 ms after the last publish goes out at once", async () => {
   sendState(chrome, 1, musicState({ title: "Song A" }));
   assert.equal(activities(port).length, 1);
 
-  clock.advance(200);
+  clock.advance(1000);
   sendState(chrome, 1, musicState({ title: "Song B", mediaId: "song456" }));
   let frames = activities(port);
   assert.equal(frames.length, 2, "a different identity is urgent");
   assert.equal(frames.at(-1).activity.details, "Song B");
 
-  clock.advance(200);
+  clock.advance(1000);
   sendState(chrome, 1, musicState({ title: "Song B", album: "Another Album", mediaId: "song456" }));
   frames = activities(port);
   assert.equal(frames.length, 3, "a new album line is urgent too");
@@ -777,7 +782,7 @@ test("ten urgent changes in one window never exceed the send budget", async () =
   const { chrome, clock, port } = await boot();
   connect(port);
   for (let i = 1; i <= 10; i += 1) {
-    clock.advance(200);
+    clock.advance(1000);
     sendState(chrome, i, musicState({ title: `Song ${i}`, mediaId: `media${i}` }));
   }
   assert.equal(activities(port).length, MAX_UPDATES, "urgency never spends past the ceiling");
@@ -904,12 +909,14 @@ test("a changed activity while reconnect handshake is held replaces the stale on
 });
 
 test("a tab-scoped gone clears Music presence", async () => {
-  const { chrome, port } = await boot();
+  const { chrome, clock, port } = await boot();
   connect(port);
   sendState(chrome, 1, musicState());
   assert.equal(activities(port).length, 1);
 
+  clock.advance(1000);
   sendGone(chrome, 1);
+  clock.advance(1000);
   const frames = activities(port);
   assert.equal(frames.length, 2);
   assert.equal(frames.at(-1).source, "youtube-music");
@@ -917,12 +924,14 @@ test("a tab-scoped gone clears Music presence", async () => {
 });
 
 test("a closed tab drops its state", async () => {
-  const { chrome, port } = await boot();
+  const { chrome, clock, port } = await boot();
   connect(port);
   sendState(chrome, 7, musicState());
   assert.equal(activities(port).length, 1);
 
+  clock.advance(1000);
   chrome.tabs.onRemoved.fire(7);
+  clock.advance(1000);
   assert.equal(activities(port).at(-1).activity, null);
 });
 
@@ -1061,6 +1070,7 @@ test("turning presence off clears Music, closes the port and stays closed", asyn
   sendState(chrome, 1, musicState());
   const before = activities(port).length;
 
+  clock.advance(1000);
   chrome.storage.onChanged.fire({ enabled: { newValue: false } }, "local");
 
   const clears = activities(port).slice(before);
@@ -1356,12 +1366,14 @@ test("a live report publishes while a stale snapshot stays silent", async () => 
 });
 
 test("a paused report clears own presence instead of publishing a card", async () => {
-  const { chrome, port, worker } = await boot();
+  const { chrome, clock, port, worker } = await boot();
   connect(port);
   sendState(chrome, 1, musicState());
   assert.equal(presence(port).at(-1).activity.details, "A Song");
 
+  clock.advance(1000);
   sendState(chrome, 1, musicState({ paused: true }));
+  clock.advance(1000);
   assert.deepEqual(
     presence(port).map((frame) => frame.activity.details),
     ["A Song"],
@@ -1370,7 +1382,9 @@ test("a paused report clears own presence instead of publishing a card", async (
   assert.equal(activities(port).at(-1).activity, null, "own presence is cleared once");
   assert.equal(worker.status().activities["youtube-music"], null);
 
+  clock.advance(1000);
   sendState(chrome, 1, musicState({ title: "Back On", paused: false, position: 3 }));
+  clock.advance(1000);
   assert.equal(presence(port).at(-1).activity.details, "Back On", "resume republishes");
   assert.ok(presence(port).at(-1).activity.timestamps, "resumed card carries a timer again");
 });

@@ -169,8 +169,11 @@ test("first trustworthy total after a fast Next burst reaches wire without pacin
   // Two rapid Nexts: B and C each publish metadata-only while A's total is stale.
   page.next(PAGE_B, "Song B");
   page.feed(chrome);
+  clock.advance(1000);
   page.next(PAGE_C, "Song C");
   page.feed(chrome);
+  clock.advance(1000);
+  clock.advance(1000);
 
   const before = wireLog.length;
   const sampleAt = clock.now();
@@ -204,12 +207,13 @@ test("a timing latch cannot bypass the rolling send ceiling", async () => {
   const clock = fakeClock();
   const { chrome, wireLog, page } = await boot(clock);
 
-  // Spend the 8-per-20s window on urgent identity changes at t=0.
-  for (let i = 0; i < 7; i += 1) {
+  // Spend the 5-per-20s window on identity changes, 1s apart.
+  for (let i = 0; i < 4; i += 1) {
     page.next(`https://music.youtube.com/watch?v=${String(i).padStart(11, "b")}`, `Burst ${i}`);
     page.feed(chrome);
+    clock.advance(1000);
   }
-  assert.equal(wireLog.length, 8, "the window is full: A plus seven urgent changes");
+  assert.equal(wireLog.length, 5, "the window is full: A plus four urgent changes");
 
   // A trustworthy total for the newest track is urgent but capped by room.
   const before = wireLog.length;
@@ -218,7 +222,7 @@ test("a timing latch cannot bypass the rolling send ceiling", async () => {
   assert.equal(wireLog.length, before, "a full window defers even an urgent timing latch");
 
   const elapsed = clock.stepUntil(() => wireLog.length > before, 25000);
-  assert.ok(elapsed >= 20000 - 1, `the upgrade waits for the window to free (waited ${elapsed}ms)`);
+  assert.ok(elapsed >= 16000 - 1, `the upgrade waits for the window to free (waited ${elapsed}ms)`);
   assert.equal(wireLog.at(-1).span, 144, "the newest valid pair wins once room opens");
 });
 
@@ -232,10 +236,13 @@ test("ownership guards still hold through pause, loop and rate on the final trac
   const { chrome, wireLog, page } = await boot(clock);
   page.next(PAGE_B, "Song B");
   page.feed(chrome);
+  clock.advance(1000);
   page.next(PAGE_C, "Song C");
   page.feed(chrome);
+  clock.advance(1000);
   page.timed(0, 144, "https://media.example/c");
   page.feed(chrome);
+  clock.advance(1000);
   assert.equal(wireLog.at(-1).span, 144);
 
   // An incomplete read for the same confirmed track never re-borrows a total.
@@ -281,11 +288,14 @@ test("an urgent first-total latch keeps the sample anchor across a second bounda
   const { chrome, wireLog, page } = await boot(clock);
   page.next(PAGE_B, "Song B");
   page.feed(chrome);
+  clock.advance(1000);
   page.next(PAGE_C, "Song C");
   page.feed(chrome);
+  clock.advance(1000);
 
   // Content samples C's trusted pair 900 ms into the second; delivery is late
   // by 800 ms and lands in the next second, still inside the skew window.
+  clock.advance(1000);
   page.timed(0, 144, "https://media.example/c");
   const sampledAt = clock.now();
   clock.advance(800);
@@ -314,13 +324,17 @@ test("clear and reconnect keep lastSentTimed aligned with the wire", async () =>
   const { chrome, wireLog, page } = await boot(clock);
   page.next(PAGE_B, "Song B");
   page.feed(chrome);
+  clock.advance(1000);
   page.next(PAGE_C, "Song C");
   page.feed(chrome);
+  clock.advance(1000);
   page.timed(0, 144, "https://media.example/c");
   page.feed(chrome);
+  clock.advance(1000);
   assert.equal(wireLog.at(-1).span, 144, "the wire carries a timed C before the clear");
 
-  // Presence off posts null straight down the port, bypassing deliver().
+  clock.advance(1000);
+  // Presence off clears through the same budget; the port closes once it lands.
   chrome.storage.onChanged.fire({ enabled: { newValue: false } }, "local");
   assert.equal(wireLog.at(-1).details, null, "an explicit clear went on the wire");
 
@@ -339,6 +353,7 @@ test("clear and reconnect keep lastSentTimed aligned with the wire", async () =>
 
   // First trusted pair for the same identity: still urgent after the cycle.
   // Feed the already-timed sample directly; an identical poll would be deduped.
+  clock.advance(1000);
   const before = wireLog.length;
   const sampleAt = clock.now();
   chrome.runtime.onMessage.fire(

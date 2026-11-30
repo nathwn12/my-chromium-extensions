@@ -89,21 +89,24 @@ test("limiter: max per window holds the third payload until the window edge", ()
   assert.deepEqual(h.sent, ["a", "b", "c"]);
 });
 
-// Mutation: ignore the force option in push (treat forced pushes as ordinary).
-test("limiter: force bypasses both the min gap and the window cap", () => {
+// Mutation: let a forced clear skip the gap or the window cap.
+test("limiter: a forced clear still waits for the gap and counts against the window", () => {
   const gap = harness();
   gap.limiter.push("first");
   gap.setClock(10);
   gap.limiter.push("forced", { force: true });
+  assert.deepEqual(gap.sent, ["first"]);
+  assert.equal(gap.jobs.length, 1);
+  gap.advance(100);
   assert.deepEqual(gap.sent, ["first", "forced"]);
-  assert.equal(gap.jobs.length, 0);
 
   const capped = harness({ max: 1, windowMs: 1000, minGapMs: 0 });
   capped.limiter.push("one");
   capped.setClock(1);
   capped.limiter.push("two", { force: true });
+  assert.deepEqual(capped.sent, ["one"]);
+  capped.advance(1000);
   assert.deepEqual(capped.sent, ["one", "two"]);
-  assert.equal(capped.jobs.length, 0);
 });
 
 // Mutation: make cancelPending a no-op (leave pending and timer alive).

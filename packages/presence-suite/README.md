@@ -7,9 +7,7 @@
 One MV3 extension and one native messaging host publish Discord rich presence
 for two sites: **YouTube Music** (Listening) and **Crunchyroll** (Watching).
 
-## What it replaces
-
-Presence Suite supersedes the two single-site extensions:
+**What it replaces.** Presence Suite supersedes the two single-site extensions:
 
 - **YouTube Music Presence** — music-only cards, the `ytmp-*` messages and
   `ytmpStatus` storage keys, and the `com.nathwn12.youtube_music_presence` host.
@@ -24,46 +22,37 @@ ID changed.
 
 ## Install
 
-1. Open your browser's extensions page and enable developer mode.
-2. Choose **Load unpacked** and select `packages/presence-suite`.
-3. Install the native host from the package directory:
-   `node scripts/install-host.mjs`
-4. Verify it: `node scripts/install-host.mjs --check --json`.
+Load `packages/presence-suite` unpacked in development, or load the `manifest.json` folder from an unzipped release: the shared walkthrough is in the [root install guide](../../README.md#install), which covers both paths. There is no store listing, and no build step. The extension is local-only and never uploads anything.
 
-The host installer writes `host.cmd` and `host-manifest.json` into a
-per-user local application-data folder named `presence_suite` and registers
-the host for Chrome, Edge and Brave. It derives the extension ID from the
-manifest key, so the registration is tied to this unpacked copy.
+The native messaging host is registered once. From this package directory:
 
-There is **no store listing**. Install from this repository with Load unpacked;
-the extension is local-only and never uploads anything.
+```sh
+node scripts/install-host.mjs
+node scripts/install-host.mjs --check --json
+```
 
-## UI kit
+The installer writes `host.cmd` and `host-manifest.json` into a per-user local application-data folder named `presence_suite` and registers the host for Chrome, Edge and Brave. It derives the extension ID from the manifest key, so the registration is tied to this unpacked copy. From an unzipped release folder run `node scripts/install-host.mjs` instead; from the repository root, prefix the path with `packages/presence-suite/`.
 
-The popup and options styles are vendored in `ui-kit/` from `packages/ui-kit` at
-copy time; there is no build step for extensions. When the shared kit changes,
-update every vendored copy (this package, `packages/ui-kit` and each sibling
-extension) so they stay in sync.
+### Requirements
 
-## Per-site knobs
+Chromium 120 or newer and the Discord desktop app, signed in and running on Windows 10 or 11. The installer needs a Node runtime: the package declares `>=22` in [package.json](package.json) `engines`, and the repository's development toolchain is documented in the [root requirements](../../README.md#requirements). The native host name is `com.nathwn12.presence_suite`; one host speaks both application IDs, selected by the source registry in [config.js](config.js).
 
-Both sources are **on by default**. No configuration is needed for a fresh
-install.
+## Use
 
-- The popup lists both sources. Each row has its own switch: turning one off
-  stops that site's card and leaves the other site running. The pill at the top
-  shows the shared bridge state and the reason line shows friendly status copy.
-- Settings (the options tab) has an enabled switch and an optional application
-  ID for each source, plus a read-only diagnostics block. An application ID is
-  17-20 digits; leave it empty to use that source's built-in ID. The Display
-  switches are described below.
-- The worker reads the switch map from `storage.local` immediately, so a
-  change in either surface takes effect without a reload.
+### Per-site knobs
+
+Both sources are **on by default**; [config.js](config.js) `enabledMap` defaults each missing switch to on. No configuration is needed for a fresh install.
+
+- The popup lists both sources. Each row has its own switch: turning one off stops that site's card and leaves the other site running. The pill at the top shows the shared bridge state and the reason line shows friendly status copy.
+- Settings (the options tab) has an enabled switch and an optional application ID for each source, plus a read-only diagnostics block. An application ID is 17-20 digits; leave it empty to use that source's built-in ID. The Display switches are described below.
+- The worker reads the switch map from `storage.local` immediately, so a change in either surface takes effect without a reload.
 
 Storage keys are new and shared: `enabled` is a map
 (`{ crunchy: true, "youtube-music": true }`) in local storage,
 `presenceStatus` holds the last published status, and `presenceTabs` is the
-session-storage tab snapshot used across service-worker restarts.
+session-storage tab snapshot used across service-worker restarts. The full
+key/area table, including the clock, display and remembered-total keys, is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#storage).
 
 **Migration note:** the old `crpStatus` and `ytmpStatus` records are left
 untouched. The first release does no auto-migration and does not delete them;
@@ -87,7 +76,7 @@ field: a missing or unreadable field falls back on its own rather than
 discarding the whole record, so a partial or corrupt stored value still gives
 the minimal clock and both buttons on unless a field was saved explicitly.
 
-## Timing
+### Timing
 
 There are two clock modes, chosen by the Detailed clock switch in Settings:
 
@@ -142,7 +131,12 @@ After a reconnect the host replays the last activity only while its end
 is still in the future, since an expired pair reaches Discord as an elapsed-only
 card. A minimal activity has no end, so the replay guard does not apply to it.
 
-## Privacy
+## What you get
+
+One host for both sites, one switch per source, and a card that follows the
+playing tab without uploading browsing data.
+
+### Privacy
 
 Presence Suite is local-only: it reads page metadata from the two enabled sites
 on this machine and sends the activity through Chrome native messaging to the
@@ -151,22 +145,18 @@ browsing data, runs analytics or contacts a remote server. Settings stay in
 `chrome.storage.local`; see [PRIVACY_POLICY.md](PRIVACY_POLICY.md) for the full
 policy.
 
-## Hosts and requirements
+### Permissions
 
-- Native messaging host name: `com.nathwn12.presence_suite`. One host speaks
-  both application IDs, selected by the source registry in `config.js`.
-- Requirements: Chromium 120 or newer, the Discord desktop app, a Node runtime
-  for the installer, and the registered native host.
-- Browser permissions are exactly `nativeMessaging`, `storage` and
-  `alarms`, plus the two site host permissions. No tabs, cookies, downloads
-  or scripting permission is requested.
-
-See `docs/ARCHITECTURE.md` for the worker/message design and
-`docs/INSTALL.md` for host setup details.
+The permissions and host permissions requested by this build are declared in
+[manifest.json](manifest.json). Raw native diagnostics stay in
+`status.detail` for the options diagnostics block; the UI only renders the
+friendly copy from [bridge-status.js](bridge-status.js).
 
 ## Checks
 
-```
+From this package directory:
+
+```sh
 bun run test
 bun run selftest
 node scripts/install-host.mjs --check --json
@@ -180,4 +170,12 @@ node scripts/install-host.mjs --check --json
 
 - Root README: [README.md](../../README.md)
 - Native host installer: [install-host.mjs](scripts/install-host.mjs)
+- Worker, messages and storage: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Host setup: [docs/INSTALL.md](docs/INSTALL.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
+- License: [LICENSE](LICENSE) (MIT)
+
+The popup and options styles are vendored in `ui-kit/` from `packages/ui-kit` at
+copy time; there is no build step for extensions. When the shared kit changes,
+update every vendored copy (this package, `packages/ui-kit` and each sibling
+extension) so they stay in sync.

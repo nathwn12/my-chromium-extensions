@@ -88,6 +88,15 @@ jobs:
       - name: Version coherence
         if: steps.scope.outputs.code == 'true'
         run: node scripts/check-versions.mjs
+      - name: UI kit parity
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/ui-kit-check.mjs
+      - name: Native vendored parity
+        if: steps.scope.outputs.code == 'true'
+        run: node scripts/native-check.mjs
+      - name: Release tooling tests
+        if: steps.scope.outputs.code == 'true'
+        run: bun run test:scripts
       - name: Version bump against PR base
         if: steps.scope.outputs.code == 'true'
         shell: bash
@@ -100,7 +109,7 @@ jobs:
             exit 0
           fi
           git fetch --no-tags --depth=1 origin "$BASE"
-          node scripts/check-version-bump.mjs --base "$BASE" --allow-unversioned ui-kit
+          node scripts/check-version-bump.mjs --base "$BASE" --allow-unversioned ui-kit --allow-unversioned native-core
       - name: Lint (slowed-reverb)
         if: steps.scope.outputs.code == 'true'
         working-directory: packages/slowed-reverb

@@ -20,8 +20,7 @@ class DelayLine {
     return this.buf[(t + this.offset) & this.mask];
   }
 
-  readTap(t, name) {
-    const off = this.taps[name];
+  readTapAt(t, off) {
     return off !== undefined ? this.buf[(t + off) & this.mask] : 0;
   }
 
@@ -77,7 +76,11 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
         this.decayDiff2Amt = Math.min(Math.max(this.decayAmt + 0.15, 0.25), 0.50);
       }
       if (Number.isFinite(p.damping)) this.dampingAmt = this.clamp(p.damping, 0, 0.99);
-      if (Number.isFinite(p.wetGain)) this.wetTarget = this.clamp(p.wetGain, 0, 4);
+      if (Number.isFinite(p.wetGain)) {
+        const wasDry = this.wetGain === 0 && this.wetTarget === 0;
+        this.wetTarget = this.clamp(p.wetGain, 0, 4);
+        if (wasDry && this.wetTarget > 0) this.primeFromPreBuf();
+      }
     }
   }
 
@@ -121,12 +124,16 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     this.dampingAmt = 0.95;
     this.wetGain = 0;
     this.wetTarget = 0;
+    this.wasDry = true;
     this.preFilter = 0;
     this.damping = [0, 0];
     this.hpf = 0;
     this.wetLpf = [0, 0];
     this.preBuf = new Float32Array(Math.ceil(sampleRate * 0.1));
     this.preIdx = 0;
+    this.histBuf = new Float32Array(Math.ceil(sampleRate));
+    this.histIdx = 0;
+    this.histFilled = false;
     this.flushCount = 0;
 
     this.inDiff = INPUT_DIFF_MS.map((ms) => this.allpassLine(ms));
@@ -206,6 +213,86 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     }
   }
 
+  primeFromPreBuf() {
+    const len = this.histBuf.length;
+    const count = this.histFilled ? len : this.histIdx;
+    if (count === 0) return;
+    const first = this.histFilled ? this.histIdx : 0;
+    let live = false;
+    for (let i = 0; i < len; i++) {
+      if (this.histBuf[i] !== 0) {
+        live = true;
+        break;
+      }
+    }
+    if (!live) return;
+    for (let k = 0; k < count; k++) {
+      this.tankSample(this.histBuf[(first + k) % len]);
+      this.t++;
+    }
+  }
+
+  inputSample(L, R, i, pdFloat) {
+    this.preBuf[this.preIdx] = L && R ? (L[i] + R[i]) * 0.5 : 0;
+    this.preIdx = (this.preIdx + 1) % this.preBuf.length;
+    let rPos = this.preIdx - pdFloat;
+    if (rPos < 0) rPos += this.preBuf.length;
+    const r0 = Math.floor(rPos);
+    const rFrac = rPos - r0;
+    const rA = this.preBuf[r0 % this.preBuf.length];
+    const rB = this.preBuf[(r0 + 1) % this.preBuf.length];
+    const x = rA + (rB - rA) * rFrac;
+    this.histBuf[this.histIdx] = x;
+    this.histIdx = (this.histIdx + 1) % this.histBuf.length;
+    if (this.histIdx === 0) this.histFilled = true;
+    return x;
+  }
+
+  tankSample(x) {
+    this.preFilter += (x - this.preFilter) * this.preFilterAmt;
+    x = this.preFilter;
+
+    this.hpf += this.hpfCoeff * (x - this.hpf);
+    x = x - this.hpf;
+
+    for (let j = 0; j < 4; j++) {
+      const d = this.inDiff[j];
+      const g = j < 2 ? this.inputDiff1Amt : this.inputDiff2Amt;
+      x = this.allpassAp(d.buf, d.mask, d.off, g, x);
+    }
+
+    this.modPhase += this.modDir * this.lfoInc;
+    if (this.modPhase >= this.modDepth) {
+      this.modPhase = this.modDepth;
+      this.modDir = -1;
+    } else if (this.modPhase <= -this.modDepth) {
+      this.modPhase = -this.modDepth;
+      this.modDir = 1;
+    }
+    this.modDelay1.offset = this.modDelay1.base + this.modPhase;
+    this.modDelay2.offset = this.modDelay2.base + this.modPhase;
+
+    let x1 = x + this.postDampDL[1].read(this.t) * this.decayAmt;
+    x1 = this.allpassMod(this.modDelay1, -this.decayDiff1Amt, x1);
+    this.preDampDL[0].write(this.t, x1);
+    x1 = this.preDampDL[0].read(this.t);
+    this.damping[0] += (x1 - this.damping[0]) * this.dampingAmt;
+    x1 = this.damping[0];
+    x1 *= this.decayAmt;
+    x1 = this.allpassDL(this.decayDiff2[0], this.decayDiff2Amt, x1);
+    this.postDampDL[0].write(this.t, x1);
+
+    let x2 = x + this.postDampDL[0].read(this.t) * this.decayAmt;
+    x2 = this.allpassMod(this.modDelay2, -this.decayDiff1Amt, x2);
+    this.preDampDL[1].write(this.t, x2);
+    x2 = this.preDampDL[1].read(this.t);
+    this.damping[1] += (x2 - this.damping[1]) * this.dampingAmt;
+    x2 = this.damping[1];
+    x2 *= this.decayAmt;
+    x2 = this.allpassDL(this.decayDiff2[1], this.decayDiff2Amt, x2);
+    this.postDampDL[1].write(this.t, x2);
+  }
+
   process(inputs, outputs) {
     const inp = inputs[0];
     const out = outputs[0];
@@ -221,97 +308,79 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     const wetAlpha = 1 - Math.exp(-1 / (0.005 * sr));
     const pdFloat = Math.min(this.preBuf.length - 1, Math.max(0, this.predelay * sr * 0.1));
     const lpfCoeff = this.lpfCoeff;
-    const hpfCoeff = this.hpfCoeff;
     const dry = this.wetGain === 0 && this.wetTarget === 0;
 
     this.flushCount += 1;
-    if (this.flushCount % 64 === 0) this.flushDenormals();
+    if (!dry) {
+      if (this.flushCount % 64 === 0) this.flushDenormals();
+    } else if (!this.wasDry) {
+      this.flushDenormals();
+    }
+    this.wasDry = dry;
+
+    if (dry) {
+      for (let i = 0; i < n; i++) {
+        this.inputSample(L, R, i, pdFloat);
+        outL[i] = 0;
+        outR[i] = 0;
+      }
+      return true;
+    }
+
+    const p0 = this.preDampDL[0].taps;
+    const p1 = this.preDampDL[1].taps;
+    const d0 = this.decayDiff2[0].taps;
+    const d1 = this.decayDiff2[1].taps;
+    const o0 = this.postDampDL[0].taps;
+    const o1 = this.postDampDL[1].taps;
+    const p0o1 = p0.out1;
+    const p0o2 = p0.out2;
+    const p0o3 = p0.out3;
+    const p1o1 = p1.out1;
+    const p1o2 = p1.out2;
+    const p1o3 = p1.out3;
+    const d0o1 = d0.out1;
+    const d0o2 = d0.out2;
+    const d1o1 = d1.out1;
+    const d1o2 = d1.out2;
+    const o0o1 = o0.out1;
+    const o0o2 = o0.out2;
+    const o1o1 = o1.out1;
+    const o1o2 = o1.out2;
+    const preDamp0 = this.preDampDL[0];
+    const preDamp1 = this.preDampDL[1];
+    const decay2_0 = this.decayDiff2[0];
+    const decay2_1 = this.decayDiff2[1];
+    const postDamp0 = this.postDampDL[0];
+    const postDamp1 = this.postDampDL[1];
 
     for (let i = 0; i < n; i++) {
-      let x = hasInput ? (L[i] + R[i]) * 0.5 : 0;
+      const x = this.inputSample(L, R, i, pdFloat);
 
-      this.preBuf[this.preIdx] = x;
-      this.preIdx = (this.preIdx + 1) % this.preBuf.length;
-      let rPos = this.preIdx - pdFloat;
-      if (rPos < 0) rPos += this.preBuf.length;
-      const r0 = Math.floor(rPos);
-      const rFrac = rPos - r0;
-      const rA = this.preBuf[r0 % this.preBuf.length];
-      const rB = this.preBuf[(r0 + 1) % this.preBuf.length];
-      x = rA + (rB - rA) * rFrac;
-
-      this.preFilter += (x - this.preFilter) * this.preFilterAmt;
-      x = this.preFilter;
-
-      this.hpf += hpfCoeff * (x - this.hpf);
-      x = x - this.hpf;
-
-      for (let j = 0; j < 4; j++) {
-        const d = this.inDiff[j];
-        const g = j < 2 ? this.inputDiff1Amt : this.inputDiff2Amt;
-        x = this.allpassAp(d.buf, d.mask, d.off, g, x);
-      }
-
-      this.modPhase += this.modDir * this.lfoInc;
-      if (this.modPhase >= this.modDepth) {
-        this.modPhase = this.modDepth;
-        this.modDir = -1;
-      } else if (this.modPhase <= -this.modDepth) {
-        this.modPhase = -this.modDepth;
-        this.modDir = 1;
-      }
-      this.modDelay1.offset = this.modDelay1.base + this.modPhase;
-      this.modDelay2.offset = this.modDelay2.base + this.modPhase;
-
-      let x1 = x + this.postDampDL[1].read(this.t) * this.decayAmt;
-      x1 = this.allpassMod(this.modDelay1, -this.decayDiff1Amt, x1);
-      this.preDampDL[0].write(this.t, x1);
-      x1 = this.preDampDL[0].read(this.t);
-      this.damping[0] += (x1 - this.damping[0]) * this.dampingAmt;
-      x1 = this.damping[0];
-      x1 *= this.decayAmt;
-      x1 = this.allpassDL(this.decayDiff2[0], this.decayDiff2Amt, x1);
-      this.postDampDL[0].write(this.t, x1);
-
-      let x2 = x + this.postDampDL[0].read(this.t) * this.decayAmt;
-      x2 = this.allpassMod(this.modDelay2, -this.decayDiff1Amt, x2);
-      this.preDampDL[1].write(this.t, x2);
-      x2 = this.preDampDL[1].read(this.t);
-      this.damping[1] += (x2 - this.damping[1]) * this.dampingAmt;
-      x2 = this.damping[1];
-      x2 *= this.decayAmt;
-      x2 = this.allpassDL(this.decayDiff2[1], this.decayDiff2Amt, x2);
-      this.postDampDL[1].write(this.t, x2);
-
+      this.tankSample(x);
       this.wetGain += (this.wetTarget - this.wetGain) * wetAlpha;
       if (Math.abs(this.wetGain) < 1e-6) this.wetGain = 0;
 
-      if (dry) {
-        outL[i] = 0;
-        outR[i] = 0;
-      } else {
-        const wL = (this.preDampDL[1].readTap(this.t, 'out1')
-              + this.preDampDL[1].readTap(this.t, 'out2')
-              - this.decayDiff2[1].readTap(this.t, 'out2')
-              + this.postDampDL[1].readTap(this.t, 'out2')
-              - this.preDampDL[0].readTap(this.t, 'out3')
-              - this.decayDiff2[0].readTap(this.t, 'out1')
-              + this.postDampDL[0].readTap(this.t, 'out1'));
-        const wR = (this.preDampDL[0].readTap(this.t, 'out1')
-              + this.preDampDL[0].readTap(this.t, 'out2')
-              - this.decayDiff2[0].readTap(this.t, 'out2')
-              + this.postDampDL[0].readTap(this.t, 'out2')
-              - this.preDampDL[1].readTap(this.t, 'out3')
-              - this.decayDiff2[1].readTap(this.t, 'out1')
-              + this.postDampDL[1].readTap(this.t, 'out1'));
+      const wL = (preDamp1.readTapAt(this.t, p1o1)
+            + preDamp1.readTapAt(this.t, p1o2)
+            - decay2_1.readTapAt(this.t, d1o2)
+            + postDamp1.readTapAt(this.t, o1o2)
+            - preDamp0.readTapAt(this.t, p0o3)
+            - decay2_0.readTapAt(this.t, d0o1)
+            + postDamp0.readTapAt(this.t, o0o1));
+      const wR = (preDamp0.readTapAt(this.t, p0o1)
+            + preDamp0.readTapAt(this.t, p0o2)
+            - decay2_0.readTapAt(this.t, d0o2)
+            + postDamp0.readTapAt(this.t, o0o2)
+            - preDamp1.readTapAt(this.t, p1o3)
+            - decay2_1.readTapAt(this.t, d1o1)
+            + postDamp1.readTapAt(this.t, o1o1));
 
-        this.wetLpf[0] += lpfCoeff * (wL - this.wetLpf[0]);
-        this.wetLpf[1] += lpfCoeff * (wR - this.wetLpf[1]);
+      this.wetLpf[0] += lpfCoeff * (wL - this.wetLpf[0]);
+      this.wetLpf[1] += lpfCoeff * (wR - this.wetLpf[1]);
 
-        outL[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[0]));
-        outR[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[1]));
-      }
-
+      outL[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[0]));
+      outR[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[1]));
       this.t++;
     }
 

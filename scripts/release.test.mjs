@@ -77,6 +77,11 @@ function fixture({ versions = { alpha: "1.2.3", beta: "2.4.5" }, overrides = {},
   for (const [rel, content] of Object.entries(overrides)) writeFileSync(join(dir, rel), content);
 
   assert.equal(git(["init", "-q"], dir).status, 0);
+  // Detach from the machine's global core.hooksPath: a commit-message hook must
+  // not decide whether the release CLI works.
+  const noHooks = join(base, "nohooks");
+  mkdirSync(noHooks, { recursive: true });
+  assert.equal(git(["config", "core.hooksPath", noHooks], dir).status, 0);
   assert.equal(git(["add", "-A"], dir).status, 0);
   assert.equal(git(["commit", "-qm", "init"], dir).status, 0);
   let remoteDir = null;

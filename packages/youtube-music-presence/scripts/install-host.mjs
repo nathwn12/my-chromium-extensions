@@ -29,19 +29,30 @@ export const REGISTRY_ROOTS = Object.freeze([
 ]);
 
 /** Default registry runner: one `reg` child process, no shell. */
+export const REG_TIMEOUT_MS = 10_000;
+
+/** A hung reg.exe is a named error, never an unbounded wait. */
+export function regError(args, error) {
+  const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT';
+  const wrapped = timedOut
+    ? new Error(`reg ${args[0]} timed out after ${REG_TIMEOUT_MS} ms`)
+    : new Error(
+        `reg ${args[0]} failed (${error?.code ?? 'unknown'}): ${
+          (error?.stderr || error?.stdout || error?.message).toString().trim().split('\n')[0]
+        }`,
+      );
+  wrapped.name = timedOut ? 'RegTimeoutError' : 'Error';
+  wrapped.code = timedOut ? 'REG_TIMEOUT' : (typeof error?.code === 'number' ? error.code : null);
+  wrapped.stdout = (error?.stdout ?? '').toString();
+  return wrapped;
+}
+
 export async function defaultExec(args) {
   try {
-    const { stdout, stderr } = await execFileAsync('reg', args, { windowsHide: true });
+    const { stdout, stderr } = await execFileAsync('reg', args, { windowsHide: true, timeout: REG_TIMEOUT_MS });
     return { stdout, stderr, code: 0 };
   } catch (error) {
-    const wrapped = new Error(
-      `reg ${args[0]} failed (${error.code ?? 'unknown'}): ${
-        (error.stderr || error.stdout || error.message).toString().trim().split('\n')[0]
-      }`,
-    );
-    wrapped.code = typeof error.code === 'number' ? error.code : null;
-    wrapped.stdout = (error.stdout ?? '').toString();
-    throw wrapped;
+    throw regError(args, error);
   }
 }
 

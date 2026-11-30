@@ -24,8 +24,16 @@ import { ArRpcClient } from './arrpc.mjs';
 import { statusMessage, validateActivity, validateMessage } from './protocol.mjs';
 import { classifyBridgeFailure } from '../bridge-status.js';
 
-const CONNECT_RETRY_START = 1_000;
-const CONNECT_RETRY_MAX = 30_000;
+export const RECONNECT = Object.freeze({ baseMs: 1_000, maxMs: 5_000, jitter: 0.3 });
+const CLIENT_ID_RE = /^\d{17,20}$/;
+
+/** A hello may name one id per source; malformed values never fail the hello. */
+function clientIdFromHello(message) {
+  const ids = message.clientIds;
+  const per = ids && typeof ids === 'object' && !Array.isArray(ids) ? ids.crunchy : undefined;
+  const text = typeof per === 'string' ? per.trim() : '';
+  return CLIENT_ID_RE.test(text) ? text : message.clientId;
+}
 
 export class Host {
   constructor(options = {}) {
@@ -39,7 +47,9 @@ export class Host {
     this.seq = 0;
     this.closing = false;
     this.retryTimer = null;
-    this.retryDelay = CONNECT_RETRY_START;
+    this.retryDelay = RECONNECT.baseMs;
+    this.randomImpl = options.randomImpl ?? (() => 0.5);
+    this.pendingClear = false;
 
     this.preference = null;
     this.transport = null;
@@ -184,19 +194,22 @@ export class Host {
   }
 
   async onHello(message) {
+    const clientId = clientIdFromHello(message);
+    this.currentClientId = clientId ?? this.currentClientId;
     const preference = message.transport ?? 'auto';
     const sameClient =
       this.client &&
       !this.client.closed &&
-      this.client.clientId === message.clientId &&
+      this.client.clientId === clientId &&
       this.preference === preference;
     if (this.client && !sameClient) {
       this.client.close();
       this.client = null;
       this.transport = null;
+      this.retryDelay = RECONNECT.baseMs;
     }
     this.preference = preference;
-    if (!this.client && !this.createClient(message.clientId)) {
+    if (!this.client && !this.createClient(clientId)) {
       this.transport = 'arrpc';
       this.log('arrpc transport requested, but this host has no arRPC client wired');
       this.write(
@@ -221,7 +234,7 @@ export class Host {
     }
 
     try {
-      await this.connectClient(message.clientId);
+      await this.connectClient(clientId);
     } catch (error) {
       this.emitFailure(error);
       if (!error || !error.fatal) this.scheduleConnectRetry();
@@ -229,7 +242,7 @@ export class Host {
       return;
     }
 
-    this.retryDelay = CONNECT_RETRY_START;
+    this.retryDelay = RECONNECT.baseMs;
     if (this.lastActivity === undefined) {
       this.write(
         statusMessage('connected', {
@@ -239,6 +252,10 @@ export class Host {
         }),
       );
       return;
+    }
+    if (this.pendingClear) {
+      await this.client.setActivity(null);
+      this.pendingClear = false;
     }
     const result = isReplayable(this.lastActivity)
       ? await this.client.setActivity(this.lastActivity)
@@ -296,13 +313,18 @@ export class Host {
   async onActivity(message) {
     const id =
       typeof message.id === 'string' && message.id.length > 0 ? message.id : this.nextId();
-    this.lastActivity = message.activity ?? null;
+    const activity = message.activity ?? null;
+    this.lastActivity = activity;
+    if (activity === null) this.pendingClear = true;
     if (!this.client) {
+      // The pending clear is replayed by the next hello's connect, which is
+      // the only place a client id (and therefore a client) exists.
       this.write({ t: 'ack', id, ok: false, error: 'not connected' });
       return;
     }
-    const result = await this.client.setActivity(message.activity ?? null);
+    const result = await this.client.setActivity(activity);
     if (result.ok) {
+      if (activity === null) this.pendingClear = false;
       this.write({
         t: 'ack',
         id,
@@ -316,8 +338,10 @@ export class Host {
 
   scheduleConnectRetry() {
     if (this.closing || this.retryTimer) return;
-    const delay = this.retryDelay;
-    this.retryDelay = Math.min(Math.round(this.retryDelay * 2), CONNECT_RETRY_MAX);
+    // The shared 5 s backoff with +/-30% jitter keeps hosts out of lockstep.
+    const jitter = 1 + (this.randomImpl() * 2 - 1) * RECONNECT.jitter;
+    const delay = Math.min(Math.round(this.retryDelay * jitter), RECONNECT.maxMs);
+    this.retryDelay = Math.min(Math.round(this.retryDelay * 2), RECONNECT.maxMs);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.enqueue(async () => {
@@ -334,7 +358,7 @@ export class Host {
           this.scheduleConnectRetry();
           return;
         }
-        this.retryDelay = CONNECT_RETRY_START;
+        this.retryDelay = RECONNECT.baseMs;
         if (this.lastActivity === undefined) {
           this.write(
             statusMessage('connected', {
@@ -344,6 +368,10 @@ export class Host {
             }),
           );
           return;
+        }
+        if (this.pendingClear) {
+          await this.client.setActivity(null);
+          this.pendingClear = false;
         }
         const activity = this.lastActivity;
         const result = isReplayable(activity)
@@ -781,7 +809,7 @@ async function main() {
     process.exit(result.ok ? 0 : 1);
   }
 
-  const host = new Host();
+  const host = new Host({ randomImpl: Math.random });
   process.stdout.on('error', () => process.exit(0));
   process.stdin.on('error', () => process.exit(0));
   host.start(process.stdin);

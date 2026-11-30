@@ -45,6 +45,7 @@
     pageSongId: null,
     pageSongPushed: false,
     pageSongHref: null,
+    lastActionsSongKey: null,
     lastTrustedSliderAt: 0,
     songPushSeq: 0,
     songQuerySeq: 0,
@@ -383,7 +384,7 @@
         state.pageSongPushed = true;
         state.pageSongId = pushedId;
         state.pageSongHref = pushedHref;
-        if (playerActions) playerActions.setSongId(state.pageSongId, state.pageSongHref);
+        pushSongToActions(state.pageSongId, state.pageSongHref);
       }
 
       if (data.type === 'SLRA_SONG_STATE') {
@@ -410,7 +411,7 @@
           }
           state.pageSongPushed = true;
           state.pageSongId = data.videoId;
-          if (playerActions) playerActions.setSongId(state.pageSongId, state.pageSongHref);
+          pushSongToActions(state.pageSongId, state.pageSongHref);
           return;
         }
         invalidatePlayerSongIdentity();
@@ -442,7 +443,10 @@
     });
 
     ['yt-navigate-start', 'yt-navigate-finish', 'yt-page-data-updated', 'spfdone'].forEach((eventName) => {
-      window.addEventListener(eventName, () => revive(eventName), true);
+      window.addEventListener(eventName, () => {
+        if (eventName === 'yt-navigate-start') state.lastActionsSongKey = null;
+        revive(eventName);
+      }, true);
     });
 
     state.lifecycleListenersReady = true;
@@ -461,19 +465,22 @@
     ensureSafetyPoll();
   }
 
+  const MEDIA_HOST_SELECTOR = '#movie_player,ytmusic-player-bar,ytmusic-player,ytd-player,ytd-app,[data-slra-media-host]';
+
   function isMediaNode(node) {
-    if (!node) return false;
+    if (!node || node.nodeType === 3 || node.nodeType === 8) return false;
     if (node instanceof HTMLMediaElement) return true;
     const tag = node.tagName;
     if (typeof tag === 'string') {
       const upper = tag.toUpperCase();
       if (upper === 'VIDEO' || upper === 'AUDIO') return true;
     }
-    if (typeof node.querySelectorAll === 'function') {
-      try {
-        if (node.querySelectorAll('audio,video').length > 0) return true;
-      } catch {
-      }
+    try {
+      if (typeof node.matches === 'function' && !node.matches(MEDIA_HOST_SELECTOR)) return false;
+      if (typeof node.querySelector === 'function' && node.querySelector('audio,video') !== null) return true;
+      if (typeof node.querySelectorAll === 'function' && node.querySelectorAll('audio,video').length > 0) return true;
+    } catch {
+      return false;
     }
     return false;
   }
@@ -643,6 +650,14 @@
     }
   }
 
+  function pushSongToActions(id, href) {
+    if (!playerActions) return;
+    const key = String(id === null || id === undefined ? '' : id) + '\u0000' + String(href || '');
+    if (state.lastActionsSongKey === key) return;
+    state.lastActionsSongKey = key;
+    playerActions.setSongId(id, href);
+  }
+
   function sameSongSourceConfirmed(id, href) {
     if (typeof id !== 'string' || id === '') return false;
     if (!(state.pageSongPushed && state.pageSongId === id)) return false;
@@ -784,8 +799,8 @@
       if (media.isConnected) return media;
     }
     try {
-      const video = document.querySelector('video');
-      return video instanceof HTMLMediaElement ? video : null;
+      const media = document.querySelector('audio,video');
+      return media instanceof HTMLMediaElement ? media : null;
     } catch {
       return null;
     }
@@ -793,6 +808,7 @@
 
   function ensurePlayerActions() {
     if (playerActions || state.retired) return playerActions;
+    state.lastActionsSongKey = null;
     const api = globalThis.SlowedReverbPlayerActions;
     if (!api || typeof api.createPlayerActions !== 'function') return null;
     try {
@@ -831,7 +847,7 @@
       playerActions = null;
       return null;
     }
-    if (state.pageSongPushed) playerActions.setSongId(state.pageSongId, state.pageSongHref);
+    if (state.pageSongPushed) pushSongToActions(state.pageSongId, state.pageSongHref);
     void playerActions.start();
     return playerActions;
   }
@@ -839,6 +855,7 @@
   function stopPlayerActions() {
     const current = playerActions;
     playerActions = null;
+    state.lastActionsSongKey = null;
     for (const pending of pendingVolumeRequests.values()) {
       clearTimeout(pending.timer);
       pending.resolve({ volume: null, applied: false, source: 'none' });
@@ -864,6 +881,7 @@
   const MUTE_CORRECTION_WINDOW_MS = 1000;
   const MUTE_CORRECTION_BUDGET = 8;
   const MUTE_COOLDOWN_MS = 1000;
+  const RATE_CORRECTION_MS = 50;
 
   function startRateWatchdog() {
     stopRateWatchdog();
@@ -1030,10 +1048,14 @@
       resetHandler: null,
       loadHandler: null,
       volumeHandler: null,
+      rateTimer: null,
+      ratePending: false,
+      lastRateCorrectionAt: 0,
     };
 
-    controller.rateHandler = () => {
-      if (controller.internalRateWrite) return;
+    function applyRateCorrection() {
+      controller.ratePending = false;
+      controller.lastRateCorrectionAt = Date.now();
       if (shouldBeActiveForController(controller)) {
         const intended = intendedPlaybackState(controller, state.settings.slow, state.settings.lockPitch);
         const rateDiffers = media.playbackRate !== intended.intendedRate || !pitchStateMatches(media, intended.intendedPitch);
@@ -1059,6 +1081,21 @@
         controller.originalRate = media.playbackRate;
         controller.originalPitch = readPitchState(media);
       }
+    }
+
+    controller.rateHandler = () => {
+      if (controller.internalRateWrite) return;
+      controller.ratePending = true;
+      if (controller.rateTimer !== null) return;
+      const elapsed = Date.now() - controller.lastRateCorrectionAt;
+      if (elapsed >= RATE_CORRECTION_MS) {
+        applyRateCorrection();
+        return;
+      }
+      controller.rateTimer = setTimeout(() => {
+        controller.rateTimer = null;
+        if (controller.ratePending) applyRateCorrection();
+      }, RATE_CORRECTION_MS - elapsed);
     };
 
     controller.resetHandler = () => {
@@ -1493,6 +1530,11 @@
   }
 
   function isMediaReadyForAttach(media) {
+    try {
+      if (media && (media.mediaKeys || (typeof media.encrypted === 'function' && media.encrypted()))) return false;
+    } catch {
+      return false;
+    }
     return Boolean(
       media &&
       !media.paused &&
@@ -1816,6 +1858,10 @@
     }
 
     if (removeCompletely) {
+      if (controller.rateTimer !== null) {
+        clearTimeout(controller.rateTimer);
+        controller.rateTimer = null;
+      }
       if (controller.rateHandler) {
         controller.media.removeEventListener('ratechange', controller.rateHandler);
         controller.rateHandler = null;

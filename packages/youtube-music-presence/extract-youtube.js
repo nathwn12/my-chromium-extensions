@@ -777,7 +777,12 @@
     const album = dom.album || (session && session.album);
     const artwork = (session && session.artwork) || dom.artwork || (ld && ld.artwork);
 
-    if (!title) return null;
+    if (!title) {
+      const warmIdEligible = source === "youtube-music" &&
+        playbackState === "playing" && !clockConflict &&
+        Boolean(mediaId) && Boolean(dom.trackId) && dom.trackId === mediaId;
+      if (!warmIdEligible) return null;
+    }
 
     const trackId = dom.trackId || mediaId;
     const trackUrl = trackId ? "https://music.youtube.com/watch?v=" + trackId : null;

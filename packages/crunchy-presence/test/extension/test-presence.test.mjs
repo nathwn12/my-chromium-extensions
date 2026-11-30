@@ -177,19 +177,23 @@ test("the test presence keeps the timer line while the synopsis option is off", 
 });
 
 test("a deferred test presence never reaches the host", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     const harness = await boot({ synopsis: true });
-    for (const position of [700, 710, 720, 730]) {
+    for (const [i, position] of [700, 710, 720, 730].entries()) {
       harness.report({ position, paused: false });
       await settle();
+      if (i < 3) {
+        mock.timers.tick(1000);
+        await settle();
+      }
     }
-    assert.equal(harness.activityPosts().length, 4, "the 4-per-20 s window is full");
+    assert.equal(harness.activityPosts().length, 4, "the 5-per-20 s window holds four 1s-spaced sends");
 
     harness.report({ position: 740, paused: false });
     await settle();
     const beforeTest = harness.activityPosts().length;
-    assert.equal(beforeTest, 4, "a fifth ordinary report is deferred, not sent");
+    assert.equal(beforeTest, 4, "a fifth ordinary report inside the gap is deferred, not sent");
 
     const response = harness.testPresence();
     assert.equal(response.queued, true, "the options page is told the push is queued");
@@ -213,27 +217,35 @@ test("a deferred limiter push does not record the activity as sent", () => {
 });
 
 test("pause clears presence and resume republishes the live card", async () => {
-  const harness = await boot();
-  harness.report({ paused: false, position: 754 });
-  await settle();
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    const harness = await boot();
+    harness.report({ paused: false, position: 754 });
+    await settle();
 
-  const playing = harness.activityPosts().at(-1);
-  assert.equal(playing.activity.type, 3, "active playback publishes a watching card");
-  assert.ok(playing.activity.timestamps, "the playing card carries a timer");
+    const playing = harness.activityPosts().at(-1);
+    assert.equal(playing.activity.type, 3, "active playback publishes a watching card");
+    assert.ok(playing.activity.timestamps, "the playing card carries a timer");
 
-  harness.report({ paused: true, position: 760 });
-  await settle();
-  assert.equal(
-    harness.activityPosts().at(-1).activity,
-    null,
-    "pausing clears this extension's own presence"
-  );
+    mock.timers.tick(1000);
+    harness.report({ paused: true, position: 760 });
+    await settle();
+    assert.equal(
+      harness.activityPosts().at(-1).activity,
+      null,
+      "pausing clears this extension's own presence"
+    );
 
-  harness.report({ paused: false, position: 770 });
-  await settle();
-  const resumed = harness.activityPosts().at(-1);
-  assert.equal(resumed.activity.type, 3, "resuming republishes a watching card");
-  assert.ok(resumed.activity.timestamps, "the resumed card carries a timer");
+    mock.timers.tick(1000);
+    harness.report({ paused: false, position: 770 });
+    await settle();
+    const resumed = harness.activityPosts().at(-1);
+    assert.equal(resumed.activity.type, 3, "resuming republishes a watching card");
+    assert.ok(resumed.activity.timestamps, "the resumed card carries a timer");
+  } finally {
+    mock.timers.reset();
+    delete globalThis.chrome;
+  }
 });
 
 test("a deferred playing payload never flushes after a pause clear", async () => {
@@ -242,11 +254,15 @@ test("a deferred playing payload never flushes after a pause clear", async () =>
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     const harness = await boot();
-    for (const position of [700, 710, 720, 730]) {
+    for (const [i, position] of [700, 710, 720, 730].entries()) {
       harness.report({ position, paused: false });
       await settle();
+      if (i < 3) {
+        mock.timers.tick(1000);
+        await settle();
+      }
     }
-    assert.equal(harness.activityPosts().length, 4, "the window is full");
+    assert.equal(harness.activityPosts().length, 4, "four 1s-spaced reports are on the wire");
 
     harness.report({ position: 740, paused: false });
     await settle();
@@ -254,18 +270,15 @@ test("a deferred playing payload never flushes after a pause clear", async () =>
 
     harness.report({ position: 750, paused: true });
     await settle();
-    const afterPause = harness.activityPosts();
-    assert.equal(afterPause.length, 5, "the pause posts one immediate clear");
-    assert.equal(afterPause.at(-1).activity, null, "the clear is the last post");
+    assert.equal(harness.activityPosts().length, 4, "the clear is deferred too, and replaces it");
 
     mock.timers.tick(20001);
     await settle();
-    assert.equal(
-      harness.activityPosts().length,
-      5,
-      "the deferred playing payload never follows the clear"
-    );
+    const afterPause = harness.activityPosts();
+    assert.equal(afterPause.length, 5, "the clear reaches the host once a slot opens");
+    assert.equal(afterPause.at(-1).activity, null, "the clear is the last post");
 
+    mock.timers.tick(1000);
     harness.report({ position: 760, paused: false });
     await settle();
     const resumed = harness.activityPosts();
@@ -278,17 +291,24 @@ test("a deferred playing payload never flushes after a pause clear", async () =>
 });
 
 test("a playing tab wins over a paused tab and stays published", async () => {
-  const harness = await boot();
-  harness.report({ series: "Paused Show", paused: true, visible: true }, 1);
-  await settle();
-  assert.equal(harness.activityPosts().at(-1).activity, null, "a paused tab alone clears");
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try {
+    const harness = await boot();
+    harness.report({ series: "Paused Show", paused: true, visible: true }, 1);
+    await settle();
+    assert.equal(harness.activityPosts().at(-1).activity, null, "a paused tab alone clears");
 
-  harness.report(
-    { series: "Playing Show", paused: false, position: 30, duration: 1440, visible: false },
-    2
-  );
-  await settle();
-  const published = harness.activityPosts().at(-1).activity;
-  assert.equal(published.details, "Playing Show", "the playing candidate wins over the paused one");
-  assert.ok(published.timestamps, "the winning card is the live one");
+    mock.timers.tick(1000);
+    harness.report(
+      { series: "Playing Show", paused: false, position: 30, duration: 1440, visible: false },
+      2
+    );
+    await settle();
+    const published = harness.activityPosts().at(-1).activity;
+    assert.equal(published.details, "Playing Show", "the playing candidate wins over the paused one");
+    assert.ok(published.timestamps, "the winning card is the live one");
+  } finally {
+    mock.timers.reset();
+    delete globalThis.chrome;
+  }
 });

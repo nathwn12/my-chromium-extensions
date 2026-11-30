@@ -12,9 +12,10 @@
  * Every visible value comes from the extractor: the series name in details,
  * the season/episode badge and episode title in state, the JSON-LD artwork as
  * the cover, and the episode/series URLs as buttons. Missing values are
- * omitted, never filled with a placeholder. Both timestamps go out whenever
- * a finite position and duration exist, so Discord draws the progress bar
- * itself; no progress clock is duplicated into the text lines.
+ * omitted, never filled with a placeholder. Timestamps are integer Unix
+ * seconds on the wire, like YouTube Music's builder, and go out only when a
+ * finite position and duration exist and the length is not ad-unresolved;
+ * no progress clock is duplicated into the text lines.
  */
 
 import { SOURCE_CRUNCHY, SOURCE_META } from "../../config.js";
@@ -117,19 +118,17 @@ export function buildActivity(state, now) {
     ? Number.NaN
     : Number(state.position);
   const duration = Number(state.duration);
-  if (Number.isFinite(duration) && duration > 0 && Number.isFinite(position)) {
+  if (
+    state.timingUnresolved !== true &&
+    Number.isFinite(duration) && duration > 0 && Number.isFinite(position)
+  ) {
     const durationSec = Math.floor(duration);
     if (durationSec >= 1) {
-      // Discord's clock is wall time: start is when this episode began, end is
-      // start + the real length. Stop one whole second short at the boundary
-      // so the pair is never born expired; the span still reads the full
-      // duration and Discord, not the text, draws the bar.
-      const elapsedSec = Math.max(0, Math.floor(position));
-      const atSec = Math.min(elapsedSec, durationSec - 1);
-      const baseMs = Math.floor(at / 1000) * 1000;
+      const elapsedSec = Math.min(Math.max(0, Math.floor(position)), durationSec - 1);
+      const atSec = Math.floor(at / 1000);
       activity.timestamps = {
-        start: Math.round(baseMs - atSec * 1000),
-        end: Math.round(baseMs + (durationSec - atSec) * 1000),
+        start: atSec - elapsedSec,
+        end: atSec + (durationSec - elapsedSec),
       };
     }
   }

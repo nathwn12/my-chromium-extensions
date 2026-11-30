@@ -522,8 +522,8 @@ function main() {
   const blocks12 = Math.floor(srProbe * 5 / 128);
   console.log('     flush calls during 5 s dry: ' + flushes12 + ' / ' + blocks12 + ' blocks');
   check(
-    '12. denormal flush is throttled off the dry fast path',
-    flushes12 > 0 && flushes12 <= Math.ceil(blocks12 / 8),
+    '12. denormal flush is skipped entirely while the tank is dry',
+    flushes12 === 0,
     flushes12 + ' flushes in ' + blocks12 + ' blocks'
   );
 

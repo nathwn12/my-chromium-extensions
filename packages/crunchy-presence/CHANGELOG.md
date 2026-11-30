@@ -4,6 +4,12 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+- An ad or player iframe unloading no longer clears a still-playing episode: only the top frame's unload ends the whole tab.
+- Presence frames — including clears and pauses — now share a five-per-20-second budget with at least one second between sends.
+- Episode timers were 1000x in the future; they now show the real elapsed time. Update the local host with this release too, since it must read the same unit.
+- An extension service-worker restart keeps the watched-tab snapshot in session storage; restored cards stay unconfirmed until a fresh player report arrives.
+- A temporary missing player during site navigation no longer silences the tab, and player-bar mutations no longer trigger a DOM scan per mutation. Dragging the seek bar no longer floods reports; the completed seek still updates the card.
+
 ## [1.2.9] - 2026-11-30
 
 - An episode card whose time has already run out is no longer shown again after Discord reconnects.

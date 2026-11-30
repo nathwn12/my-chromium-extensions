@@ -93,6 +93,7 @@ function coldState(mediaId) {
     paused: false,
     position: 0,
     duration: null,
+    at: BASE,
     mediaId,
     pageUrl: WATCH_URL,
   };
@@ -156,8 +157,11 @@ test("no cache fails closed and the first live total goes out without waiting", 
   sendYoutube(fx.worker, coldState("track-B"));
   assert.equal("timestamps" in activityOf(fx.port), false, "no total means no invented range");
 
-  fx.clock.t += 10; // well inside the 1.5 s gap
+  fx.clock.t += 1010;
+  fx.flushTimers();
   sendYoutube(fx.worker, { ...coldState("track-B"), duration: 200 });
+  fx.clock.t += 1010;
+  fx.flushTimers();
   assert.equal(spanOf(activityOf(fx.port)), 200);
   assert.equal(
     fx.port.posts.filter((message) => message.t === "activity").length,
@@ -283,6 +287,8 @@ test("corrupt storage and identityless states fail closed", async () => {
   );
 
   sendYoutube(fx.worker, noIdentity);
+  fx.clock.t += 1010;
+  fx.flushTimers();
   assert.equal("timestamps" in activityOf(fx.port), false, "no identity means nothing is borrowed");
 });
 

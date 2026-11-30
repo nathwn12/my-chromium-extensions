@@ -2,3 +2,7 @@
 # in every checkout. Without this, a Windows checkout rewrites LF to CRLF and the
 # pin fails (run 45730818471).
 scripts/docs-check.mjs text eol=lf
+
+# Vendored ui-kit stylesheets are hash-gated by scripts/ui-kit-check.mjs, so a
+# Windows checkout must not rewrite their bytes (4 drift findings, run-local).
+packages/*/ui-kit/*.css text eol=lf

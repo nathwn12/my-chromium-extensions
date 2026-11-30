@@ -4,6 +4,10 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+- All activity frames — clears and forced republishes included — share a five-per-20-second budget with at least one second between sends. A new track still jumps ahead of the pacing floor, but never past that hard gap.
+- A cold replay with no page title can publish when the current video id agrees between the page URL and the player link; no title, total or playhead is invented.
+- A read whose total is withheld now keeps the last credited track length and advances the playhead instead of dropping the timer bar.
+
 ## [1.1.24] - 2026-11-30
 
 - An expired track card is no longer re-sent after Discord reconnects.

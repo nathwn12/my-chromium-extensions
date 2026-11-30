@@ -182,7 +182,7 @@ test("a 0.8x report inside 10 s re-anchors the worker on the media clock", () =>
   const initial = workerSide.sent.at(-1);
   assert.ok(initial, "the boot report reaches the worker");
   const oldStart = initial.activity.timestamps.start;
-  assert.equal(oldStart, NOW - START_POS * 1000, "initial anchor is sendNow - position");
+  assert.equal(oldStart, Math.floor(NOW / 1000) - START_POS, "initial anchor is sendNow - position, in seconds");
 
   clock.advance(10000);
   drain();
@@ -198,7 +198,7 @@ test("a 0.8x report inside 10 s re-anchors the worker on the media clock", () =>
   assert.ok(fresh,
     `the worker must emit a re-anchored frame within ~5 s; frames: ${frameLine(workerSide)}`);
   const expectedStart =
-    Math.floor(fresh.at / 1000) * 1000 - Math.floor(positionAt(fresh.at)) * 1000;
+    Math.floor(fresh.at / 1000) - Math.floor(positionAt(fresh.at));
   assert.equal(fresh.activity.timestamps.start, expectedStart,
     `start must track sendNow - mediaPosition at 0.8x; frames: ${frameLine(workerSide)}`);
   assert.notEqual(fresh.activity.timestamps.start, oldStart,

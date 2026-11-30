@@ -64,7 +64,10 @@ test("buildActivity timestamps are stable within one position second", () => {
   const a = buildActivity(base({ position: 754.1 }), NOW);
   const b = buildActivity(base({ position: 754.9 }), NOW + 400);
   assert.deepEqual(a.timestamps, b.timestamps);
-  assert.deepEqual(a.timestamps, { start: NOW - 754_000, end: NOW + (1440 - 754) * 1000 });
+  assert.deepEqual(a.timestamps, {
+    start: Math.floor(NOW / 1000) - 754,
+    end: Math.floor(NOW / 1000) + (1440 - 754)
+  });
 });
 
 test("buildActivity start is stable as position advances with the clock", () => {
@@ -138,7 +141,7 @@ test("watchdog checks for an existing alarm before creating", () => {
 test("limiter resetWindow releases a queued republish at once", () => {
   const sent = [];
   const scheduled = [];
-  const now = 0;
+  let now = 0;
   const limiter = createCoalescingLimiter({
     send: (v) => sent.push(v),
     max: 2,
@@ -152,10 +155,12 @@ test("limiter resetWindow releases a queued republish at once", () => {
   limiter.push("a");
   assert.deepEqual(sent, ["a"]);
   limiter.push("b");
+  assert.deepEqual(sent, ["a"], "the 1s gap holds the second frame");
+  now = 1000;
+  scheduled.shift().fn();
   assert.deepEqual(sent, ["a", "b"]);
   limiter.push("c");
   assert.deepEqual(sent, ["a", "b"]);
-  assert.equal(scheduled.length, 1);
   limiter.resetWindow();
   assert.deepEqual(sent, ["a", "b", "c"]);
 });
@@ -166,7 +171,7 @@ test("content script handles bfcache restore and paused keepalive", () => {
   assert.match(contentSource, /lastReportAt/);
 });
 
-test("pause after a burst of position reports is delivered in the same tick", () => {
+test("a pause is paced like any other frame and replaces the queued update", () => {
   assert.doesNotMatch(contentSource, /timeupdate/);
   const sent = [];
   const scheduled = [];
@@ -185,21 +190,23 @@ test("pause after a burst of position reports is delivered in the same tick", ()
   limiter.push({ paused: false, position: 20 });
   now = 500;
   limiter.push({ paused: true, position: 20 });
+  assert.deepEqual(sent, [{ paused: false, position: 10 }]);
+  assert.deepEqual(limiter.pending, { paused: true, position: 20 });
+  now = 1000;
+  scheduled.shift().fn();
   assert.deepEqual(sent, [
     { paused: false, position: 10 },
-    { paused: false, position: 20 },
     { paused: true, position: 20 }
   ]);
-  assert.equal(scheduled.length, 0);
 });
 
-test("null clear after four rapid non-null updates is delivered immediately", () => {
+test("the fifth frame in a window can be a clear; a sixth waits", () => {
   const sent = [];
   const scheduled = [];
   let now = 0;
   const limiter = createCoalescingLimiter({
-    send: (v) => sent.push(v),
-    max: 4,
+    send: (v) => sent.push({ at: now, value: v }),
+    max: 5,
     windowMs: 20000,
     now: () => now,
     schedule: (fn, ms) => {
@@ -207,18 +214,22 @@ test("null clear after four rapid non-null updates is delivered immediately", ()
       return scheduled.length;
     }
   });
-  for (const value of ["u1", "u2", "u3", "u4"]) limiter.push(value);
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4"]);
-  assert.equal(limiter.hasPending, false);
+  for (let i = 0; i < 4; i += 1) {
+    limiter.push("u" + (i + 1));
+    if (i < 3) now += 1000;
+  }
+  assert.deepEqual(sent.map((frame) => frame.value), ["u1", "u2", "u3", "u4"]);
   limiter.push(null);
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4", null]);
-  assert.equal(limiter.hasPending, false);
-  limiter.push("u5");
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4", null]);
-  assert.equal(limiter.pending, "u5");
-  now = 20000;
+  assert.equal(sent.length, 4, "a clear inside the 1s gap is deferred");
+  assert.equal(limiter.pending, null);
+  now += 1000;
   scheduled.shift().fn();
-  assert.deepEqual(sent, ["u1", "u2", "u3", "u4", null, "u5"]);
+  assert.equal(sent.length, 5, "five frames including the clear fill the window");
+  limiter.push("u5");
+  assert.deepEqual(sent.map((frame) => frame.value), ["u1", "u2", "u3", "u4", null]);
+  now += 16000;
+  scheduled.shift().fn();
+  assert.deepEqual(sent.map((frame) => frame.value), ["u1", "u2", "u3", "u4", null, "u5"]);
 });
 
 test("a 1 Hz stream no longer fills the bucket (the old cadence is gone)", () => {
@@ -229,11 +240,11 @@ test("a 1 Hz stream no longer fills the bucket (the old cadence is gone)", () =>
     "loadedmetadata",
     "play",
     "pause",
-    "seeking",
     "seeked",
     "ended",
     "ratechange"
   ]) {
     assert.match(contentSource, new RegExp(`"${name}"`));
   }
+  assert.doesNotMatch(contentSource, /"seeking"/, "a drag tick must not run a full extract");
 });
