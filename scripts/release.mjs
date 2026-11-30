@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import { buildPlan, validatePackageName } from "./release-lib.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const FLAGS = new Set(["--dry-run", "--commit", "--tag", "--push"]);
+const FLAGS = new Set(["--dry-run", "--commit", "--release"]);
 const EXPLICIT_VERSION = /^\d+\.\d+\.\d+$/;
 const USAGE =
-  "usage: node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--dry-run] [--commit] [--tag] [--push]";
+  "usage: node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--dry-run] [--commit]\n" +
+  "       node scripts/release.mjs <package> <x.y.z> --release";
 
 function fail(message) {
   console.error(`release: ${message}`);
@@ -38,9 +39,13 @@ function parseArgs(args) {
   for (const pkg of pkgs) {
     try { validatePackageName(pkg); } catch (error) { fail(error.message); }
   }
-  if (flags.has("--tag") && !flags.has("--commit")) fail("--tag requires --commit");
-  if (flags.has("--push") && (!flags.has("--commit") || !flags.has("--tag"))) {
-    fail("--push requires --commit and --tag");
+  if (flags.has("--release")) {
+    if (pkgs.length !== 1 || !EXPLICIT_VERSION.test(bump)) {
+      fail("--release needs exactly one package and its current x.y.z: release.mjs <package> <x.y.z> --release");
+    }
+    for (const flag of ["--dry-run", "--commit"]) {
+      if (flags.has(flag)) fail(`--release cannot be combined with ${flag}`);
+    }
   }
   return { pkgs, bump, flags, dryRun: flags.has("--dry-run") };
 }
@@ -62,16 +67,79 @@ function readInputs(root, pkgs) {
   return files;
 }
 
-function git(args, root) {
-  const command = ["git", ...args].join(" ");
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
-  if (result.error) fail(`${command} failed: ${result.error.message}`);
-  if (result.status !== 0) fail(`${command} failed with exit ${result.status}: ${(result.stderr ?? "").trim()}`);
+function run(command, args, root) {
+  const text = [command, ...args].join(" ");
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true });
+  if (result.error) fail(`${text} failed: ${result.error.message}`);
+  if (result.status !== 0) fail(`${text} failed with exit ${result.status}: ${(result.stderr ?? "").trim()}`);
   return result.stdout ?? "";
+}
+
+function attempt(command, args, root) {
+  return spawnSync(command, args, { cwd: root, encoding: "utf8", windowsHide: true });
+}
+
+function git(args, root) {
+  return run("git", args, root);
 }
 
 const { pkgs, bump, flags, dryRun } = parseArgs(process.argv.slice(2));
 const files = readInputs(ROOT, pkgs);
+
+if (flags.has("--release")) {
+  const pkg = pkgs[0];
+  const tag = `${pkg}@${bump}`;
+  const head = git(["rev-parse", "HEAD"], ROOT).trim();
+  const manifestRel = `packages/${pkg}/manifest.json`;
+  let manifest;
+  try { manifest = JSON.parse(files[manifestRel]); }
+  catch (error) { fail(`${manifestRel} is not JSON: ${error.message}`); }
+  if (manifest.version !== bump) {
+    fail(`requested version ${bump} does not match ${manifestRel} version ${manifest.version}; bump, commit and push first`);
+  }
+  const dirty = git(["status", "--porcelain"], ROOT).split("\n").map((line) => line.trim()).filter(Boolean);
+  if (dirty.length > 0) {
+    fail(`refusing to dispatch: working tree is dirty (${dirty.length} path(s): ${dirty.slice(0, 5).join(", ")}); commit or stash first`);
+  }
+  const dispatchArgs = ["workflow", "run", "release.yml", "-R", "nathwn12/my-chromium-extensions", "-f", `product=${pkg}`, "-f", `tag=${tag}`, "-f", `sha=${head}`];
+  const dispatch = attempt("gh", dispatchArgs, ROOT);
+  if (dispatch.error || dispatch.status !== 0) {
+    console.error(`release: gh workflow run failed: ${(dispatch.stderr ?? dispatch.error?.message ?? "").trim()}`);
+    console.error(`release: stable pointer ${pkg} was NOT moved`);
+    process.exit(1);
+  }
+  const id = /actions\/runs\/(\d+)/.exec(dispatch.stdout ?? "")?.[1];
+  if (!id) {
+    console.error("release: workflow run URL was missing from gh output; stable pointer was NOT moved");
+    process.exit(1);
+  }
+  console.log(`dispatched ${tag} at ${head}: run ${id}`);
+  const watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);
+  if (watch.error || watch.status !== 0) {
+    console.error(`release: workflow run ${id} did not succeed: ${(watch.stderr ?? watch.error?.message ?? "").trim()}`);
+    console.error(`release: stable pointer ${pkg} was NOT moved`);
+    process.exit(1);
+  }
+  const view = attempt("gh", ["release", "view", tag, "-R", "nathwn12/my-chromium-extensions", "--json", "tagName,isDraft,assets"], ROOT);
+  let published;
+  try { published = JSON.parse(view.stdout ?? ""); }
+  catch { published = null; }
+  const assetNames = (published?.assets ?? []).map((asset) => asset.name);
+  if (view.status !== 0 || published?.tagName !== tag || published?.isDraft !== false || !assetNames.includes(`${pkg}.zip`)) {
+    console.error(`release: readback disagrees for ${tag}: expected a published release with ${pkg}.zip`);
+    console.error(`release: stable pointer ${pkg} was NOT moved`);
+    process.exit(1);
+  }
+  const ref = attempt("gh", ["api", `repos/nathwn12/my-chromium-extensions/git/ref/tags/${tag.replace("@", "%40")}`, "--jq", ".object.type + \" \" + .object.sha"], ROOT);
+  const refText = (ref.stdout ?? "").trim();
+  if (ref.status !== 0 || refText !== `commit ${head}`) {
+    console.error(`release: ${tag} readback points at ${refText || "(unknown)"}, expected commit ${head}`);
+    console.error(`release: stable pointer ${pkg} was NOT moved`);
+    process.exit(1);
+  }
+  console.log(`verified ${tag} at ${head} (run ${id}); the workflow moves the stable pointer last`);
+  process.exit(0);
+}
 let plan;
 try { plan = buildPlan({ pkgs, bump, date: new Date().toISOString().slice(0, 10), files }); }
 catch (error) { fail(error.message); }
@@ -107,24 +175,15 @@ if (dryRun) {
   }
 }
 
-const commands = [
-  plan.commands.add,
-  plan.commands.commit,
-  ...plan.commands.tag,
-  ...plan.commands.push,
-];
+const commands = [plan.commands.add, plan.commands.commit];
 console.log(dryRun ? "would run:" : "run:");
 for (const command of commands) console.log(`  ${command}`);
+for (const pkg of pkgs) {
+  console.log(`note: ${pkg} is a stable pointer overwritten in place by the release workflow; the published artifact is the versioned ${pkg}@<version> release created by .github/workflows/release.yml`);
+}
 
 if (dryRun) process.exit(0);
 if (flags.has("--commit")) {
   git(["add", ...plan.writes.map((write) => write.path)], ROOT);
   git(["commit", "-m", plan.commitMessage], ROOT);
-}
-if (flags.has("--tag")) {
-  for (const pkg of plan.tags) git(["tag", "-f", pkg], ROOT);
-}
-if (flags.has("--push")) {
-  git(["push", "origin", "HEAD"], ROOT);
-  git(["push", "--force", "origin", ...plan.tags], ROOT);
 }

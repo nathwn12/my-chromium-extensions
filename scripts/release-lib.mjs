@@ -140,9 +140,6 @@ export function validatePlan(plan) {
       }
     }
   }
-  if (!Array.isArray(plan.tags) || plan.tags.join(" ") !== pkgs.join(" ")) {
-    issues.push(`tags must be exactly the package names: ${pkgs.join(", ")}`);
-  }
   const commandText = [
     plan.commands?.add,
     plan.commands?.commit,
@@ -268,12 +265,9 @@ export function buildPlan({ pkgs, bump, date, files }) {
     })),
     writes,
     commitMessage,
-    tags: [...pkgs],
     commands: {
       add: `git add ${writes.map((write) => write.path).join(" ")}`,
       commit: `git commit -m "${commitMessage}"`,
-      tag: pkgs.map((pkg) => `git tag -f ${pkg}`),
-      push: [`git push origin HEAD`, `git push --force origin ${pkgs.join(" ")}`],
     },
     bump: parsedBump,
     date,

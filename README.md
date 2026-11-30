@@ -85,12 +85,13 @@ my-chromium-extensions/
 ### Releasing
 
 ```sh
-node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--commit] [--tag] [--push]
+node scripts/release.mjs <package> [<package>...] <major|minor|patch|x.y.z> [--commit] [--dry-run]
+node scripts/release.mjs <package> <x.y.z> --release
 ```
 
-One command bumps every version source for one or more packages — `manifest.json`, `package.json`, `bun.lock` and the top released CHANGELOG heading. `--dry-run` prints the plan and writes nothing; an explicit version applies to one package and must come last. `--tag` moves the stable product tag — the package directory name, which `.github/workflows/release.yml` still accepts as a legacy trigger — and `--push` sends the branch and tags; each product publishes under its own concurrency group. A version disagreement between those four sources fails `node scripts/check-versions.mjs` in CI and in the release workflow before the zip is built.
+One command bumps every version source for one or more packages — `manifest.json`, `package.json`, `bun.lock` and the top released CHANGELOG heading. `--dry-run` prints the plan and writes nothing; an explicit version applies to one package and must come last. Local bumps and commits never push a tag. `node scripts/release.mjs <package> <x.y.z> --release` is the only publishing path: it dispatches the workflow, waits for the run and verifies the result. Each product publishes under its own concurrency group. A version disagreement between those four sources fails `node scripts/check-versions.mjs` in CI and in the release workflow before the zip is built.
 
-Releases are triggered by tags shaped `<package>@<version>`: a push builds that package's zip from the tagged commit and publishes a GitHub release named for the tag. The older package-name triggers remain and overwrite the stable per-product release; bare version tags from the single-extension era stay as history. Download the zip asset from the release, unzip it anywhere and install the folder containing `manifest.json` as an unpacked extension — there is no store install.
+`workflow_dispatch` is the only entry point; a hand-pushed tag starts nothing. `release.yml` creates the versioned tag at a verified main SHA with a green root-gate, publishes the release, reads it back and moves the stable `<package>` pointer last, refusing a backwards move. Bare version tags from the single-extension era stay as history. Download the zip asset from the release, unzip it anywhere and install the folder containing `manifest.json` as an unpacked extension — there is no store install.
 
 ## Status
 
