@@ -4,6 +4,10 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.1.24] - 2026-11-30
+
+- An expired track card is no longer re-sent after Discord reconnects.
+
 ## [1.1.23] - 2026-11-28
 
 - The popup and options now use the shared ui-kit: a single accent pair with the kit's tokens and classes, and the switch polyfill is gone in favour of the native `switch` control.

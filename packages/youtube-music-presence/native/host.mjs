@@ -30,6 +30,25 @@ const PREFERENCES = new Set(Object.values(TRANSPORTS));
 const DEFAULT_RECONNECT_MS = 1000;
 const DEFAULT_MAX_RECONNECT_MS = 30_000;
 
+/**
+ * Whether a remembered activity may be replayed after a reconnect. Only a
+ * proven-past end is withheld: Discord renders a finished {start,end} pair as
+ * an elapsed-only card. A missing or junk end is not proof of staleness, so it
+ * stays replayable. Ends below 1e12 are seconds; larger ones are milliseconds.
+ */
+function isReplayable(activity, now = Date.now()) {
+  if (!activity || typeof activity !== "object" || Array.isArray(activity)) return true;
+  const timestamps = activity.timestamps;
+  if (!timestamps || typeof timestamps !== "object" || Array.isArray(timestamps)) return true;
+  const raw = timestamps.end;
+  if (typeof raw !== "number" && typeof raw !== "string") return true;
+  if (typeof raw === "string" && !raw.trim()) return true;
+  const end = Number(raw);
+  const current = Number(now);
+  if (!Number.isFinite(end) || !Number.isFinite(current)) return true;
+  return (end < 1e12 ? end * 1000 : end) > current;
+}
+
 function stderrLogger() {
   const write = (args) => process.stderr.write(`[youtube-music-presence] ${args.join(" ")}\n`);
   return { info: (...args) => write(args), warn: (...args) => write(args), error: (...args) => write(args) };
@@ -341,6 +360,9 @@ export function createHost({
         return;
       }
       if (entry.lastActivity === null || entry.lastActivity === undefined) return;
+      // A finished pair would land as an elapsed-only card; the worker
+      // republishes a live one once the bridge reports connected.
+      if (!isReplayable(entry.lastActivity, Date.now())) return;
 
       const result = await entry.client.setActivity(entry.lastActivity);
       if (!closed && !result.ok) handleFailure(source, entry, result.error);
