@@ -90,6 +90,7 @@ jobs:
         run: node scripts/check-versions.mjs
       - name: Version bump against PR base
         if: steps.scope.outputs.code == 'true'
+        shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
