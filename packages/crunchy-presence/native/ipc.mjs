@@ -20,6 +20,26 @@ export const DISCORD_PIPES = Object.freeze(
 export const MAX_NATIVE_MESSAGE = 1024 * 1024;
 export const MAX_DISCORD_FRAME = 8 * 1024 * 1024;
 
+/**
+ * Whether a remembered activity may be replayed after a reconnect. Only a
+ * proven-expired range is withheld: Discord renders a finished {start,end}
+ * pair as an elapsed-only card, a stale 0:00 counting up. A missing or junk
+ * end is not proof of staleness, so it may be replayed. Ends below 1e12 are
+ * seconds; larger ones are milliseconds.
+ */
+export function isReplayable(activity, now = Date.now()) {
+  if (!activity || typeof activity !== 'object' || Array.isArray(activity)) return true;
+  const timestamps = activity.timestamps;
+  if (!timestamps || typeof timestamps !== 'object' || Array.isArray(timestamps)) return true;
+  const raw = timestamps.end;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return true;
+  if (typeof raw === 'string' && !raw.trim()) return true;
+  const end = Number(raw);
+  const current = Number(now);
+  if (!Number.isFinite(end) || !Number.isFinite(current)) return true;
+  return (end < 1e12 ? end * 1000 : end) > current;
+}
+
 export class ProtocolError extends Error {
   constructor(message, code = null) {
     super(message);
@@ -339,7 +359,7 @@ export class DiscordPipeClient {
   }
 
   async _afterReconnect() {
-    if (this.hasActivity) {
+    if (this.hasActivity && isReplayable(this.lastActivity)) {
       const result = await this._sendGuarded(this.lastActivity).catch((error) => ({
         ok: false,
         error: error.message,

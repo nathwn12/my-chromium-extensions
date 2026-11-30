@@ -156,6 +156,38 @@ test("every timestamped frame ends in the future with the real duration as its s
   }
 });
 
+test("a missing playhead is not written as 0:00 in the state line", () => {
+  for (const position of [null, undefined, ""]) {
+    assert.equal(
+      formatStateLine(playing({ position })),
+      "S1 E5",
+      `position ${String(position)} must not fabricate a 0:00 read`
+    );
+  }
+  assert.equal(
+    formatStateLine(playing({ position: 0 })),
+    "S1 E5 · 0:00 / 24:00",
+    "a measured zero still prints 0:00"
+  );
+});
+
+test("a missing playhead carries no timer; a real zero still stamps", () => {
+  for (const position of [null, undefined, ""]) {
+    const activity = buildActivity(playing({ position }), NOW);
+    assert.equal(
+      activity.timestamps,
+      undefined,
+      `position ${String(position)} must not invent a 0:00 timer`
+    );
+  }
+  const zero = buildActivity(playing({ position: 0 }), NOW);
+  assert.deepEqual(
+    zero.timestamps,
+    { start: NOW, end: NOW + 1440 * 1000 },
+    "a measured zero still reads from 0:00"
+  );
+});
+
 test("timestamps clamp a position past the end without a dead pair", () => {
   const activity = buildActivity(playing({ position: 9999, duration: 1440 }), NOW);
   assert.equal(activity.timestamps.start, NOW - 1_439_000);
