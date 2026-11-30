@@ -54,7 +54,7 @@ test("permissions are least-privilege per job", () => {
 
 test("release workflow owns creation of annotated versioned tags", () => {
   assert.match(workflow, /id: create-tag/);
-  assert.match(workflow, /git tag -a "\$TAG" "\$head" -m "\$PRODUCT \$\{TAG##\*@\}"/);
+  assert.match(workflow, /git -c user\.name=github-actions\[bot\] -c user\.email=41898282\+github-actions\[bot\]@users\.noreply\.github\.com tag -a "\$TAG" "\$head" -m "\$PRODUCT \$\{TAG##\*@\}"/);
   assert.doesNotMatch(workflow, /git tag "\$TAG" "\$head"/);
   assert.match(workflow, /points at commit \$existing; checked-out commit is \$head/);
   assert.match(workflow, /echo "TAG_ATTEMPTED=1" >> "\$GITHUB_ENV"/);
@@ -81,7 +81,7 @@ test("cleanup runs in the publishing job, release first, then dereferences the t
 
 test("dry run probes an annotated tag ref and skips publishing", () => {
   assert.match(workflow, /name: Probe token push capability \(dry run only\)/);
-  assert.match(workflow, /git tag -a "\$probe" "\$GITHUB_SHA" -m "\$PRODUCT dry-run probe"/);
+  assert.match(workflow, /git -c user\.name=github-actions\[bot\] -c user\.email=41898282\+github-actions\[bot\]@users\.noreply\.github\.com tag -a "\$probe" "\$GITHUB_SHA" -m "\$PRODUCT dry-run probe"/);
   assert.match(workflow, /refs\/tags\/\$PRODUCT-dryrun-\$GITHUB_RUN_ID/);
   assert.match(workflow, /name: Overwrite selected release\n\s+if: \$\{\{ !inputs\.dry_run \}\}/);
   assert.match(workflow, /name: Version coherence/);
@@ -124,6 +124,13 @@ test("orphan sweep lives in its own daily report-only workflow", () => {
   assert.doesNotMatch(sweep, /git push|release delete|tag -d/);
 });
 
+
+test("annotated tag commands carry an explicit committer identity", () => {
+  const identity = "git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a";
+  const lines = workflow.split("\n").filter((line) => line.includes("tag -a"));
+  assert.equal(lines.length, 2, "versioned and probe tags are the only annotated tag commands");
+  for (const line of lines) assert.ok(line.includes(identity), line);
+});
 test("resolve accepts a parseable wrong-version tag for the rehearsal", () => {
   assert.match(workflow, /case "\$tag" in\n\s+"\$product"\|"\$product"@\*\)/);
   assert.match(workflow, /Release tag must be \$product or \$product@<version>/);
