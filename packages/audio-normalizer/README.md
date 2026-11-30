@@ -29,6 +29,18 @@ Open a page that plays audio, click the extension icon and switch **Active** on 
 - Quiet-passage lift and level-step recovery are fixed: the dialogue fixture's quiet section rises +6.74 dB, its loud:quiet spread shrinks 12.89 dB (26.02 → 13.13), its tail settles at -20.00 LUFS, and the 60 s-quiet/30 s-loud step lands at -20.40 LUFS (delta -0.40, tolerance ±1.0) — measured offline in the loudness harness (qa/loudness-verify.cjs, release gate), not verified in a browser.
 - Feed scroll without jumpscares: a new video in a scroll feed starts at the previous video's settled gain and is re-levelled from a fresh 50 ms probe, so a louder next video is cut within ~250 ms (within 1.5 dB of its own settled gain; same-loudness moves <= 0.5 dB; quiet next videos are never boosted) — measured offline, not verified in a browser.
 
+## What changed in 5.9.0
+
+Measured against 5.8.0, this release removes background work without changing the levelling:
+
+- A 5,000 ms URL poll that ran on every frame is gone (0 timers). A page that changes its URL is now followed the moment it changes, with a 2,000 ms safety compare for navigations the page hides from the normal hooks.
+- Popup polling moved from 750 ms to 1,000 ms (80 → 60 messages a minute), and the popup now refreshes immediately when a setting changes.
+- The worklet meter sent 3 messages per 0.5 s with no subscriber; it now sends 0.
+- Gated rescans fell from 27 integrated + 27 levelled per 3 s to 3 + 3.
+- Tests went from 190 to 207. DSP tests went from 0 to 6: the worklet's audio processing had no test before.
+
+In user terms: updating the extension refreshes open tabs; a device, Bluetooth or AirPlay interruption recovers and explains itself instead of showing Active while silent; a setting made just before a worker restart survives; and moving between a floating video and the feed no longer loses the learned level.
+
 ## Checks
 
 From this package directory:

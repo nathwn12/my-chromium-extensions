@@ -35,6 +35,8 @@ node packages/crunchy-presence/scripts/install-host.mjs
 
 Registration sets up the host for Chrome (and for Edge and Brave, which share the installer), then prints a PASS/FAIL line per check and the extension ID it registered against. Add `--check` to verify a registration without writing.
 
+**Reinstall the native host from this release.** The timer unit on the wire changed, so a host registered by an earlier version shows wrong episode times. Re-run the installer and reload the extension even if the host is already registered.
+
 The manifest carries a fixed `key`, so the extension keeps the same ID across reloads and machines. The host's `allowed_origins` names exactly that ID. Requested permissions are declared in [manifest.json](manifest.json).
 
 ## Use
@@ -91,6 +93,16 @@ The extension opens one native port; the host chooses the transport per `hello` 
 - Settings and the last extracted page state stay in `chrome.storage.local` / `chrome.storage.session` on this machine. The diagnostics on the options page are local text that you copy yourself.
 - Artwork URLs are handed to Discord, which fetches them. That request is Discord's, not the extension's.
 - The page is read, never modified. The DRM video is never inspected or captured; only element state (position, duration, paused, playback rate) is read.
+
+## What changed in 1.3.0
+
+Measured against 1.2.9:
+
+- Episode timers were 1000× in the future; they are now correct. The timer unit is on the wire, so the local native host must be reinstalled from this release — see the bold note under Install.
+- Sends went from 4 plus uncapped clears to 5 per 20 s including clears.
+- Tests: 269.
+
+In user terms: an ad or a player switching out no longer clears the card for an episode that is still playing, and a background suspend no longer makes the extension forget which tab is being watched.
 
 ## Checks
 

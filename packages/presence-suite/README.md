@@ -131,6 +131,19 @@ After a reconnect the host replays the last activity only while its end
 is still in the future, since an expired pair reaches Discord as an elapsed-only
 card. A minimal activity has no end, so the replay guard does not apply to it.
 
+## What changed in 1.4.0
+
+Measured against 1.3.2, this release cuts Discord traffic and recovers faster:
+
+- Frames to Discord fell from 8 per 20 s, of which 3 were silently dropped, to 5 per 20 s at least 1 s apart — Discord's documented cap — and clears are now counted instead of bypassing it.
+- Worst-case presence recovery after a Discord restart fell from 30 s to 5 s.
+- A worker restart in the middle of a track now produces 1 card frame instead of 0; the timestamps are stripped rather than publishing a stale clock.
+- Saved application-ID overrides went from 0 of 2 fields having any effect to 2 of 2, and changing one reconnects the bridge.
+- The YouTube source no longer runs a full extraction on every tick: 6 runs across 6 ticks became 0.
+- Tests went from 158 to 177, plus 10 native-host selftest checks.
+
+In user terms: cards return within 5 s of a Discord restart instead of up to 30 s, a mid-track restart keeps the card but drops the clock, both application IDs in Settings now take effect and reconnect the bridge, and YouTube Music presence costs no repeated extraction work.
+
 ## What you get
 
 One host for both sites, one switch per source, and a card that follows the

@@ -11,6 +11,16 @@
 
 Five Chromium extensions, loaded unpacked from the repository for development, or from a release zip. Nothing is published to a store. The two audio extensions work through a local audio graph on the pages you choose. The presence extensions reach Discord through a local native messaging host, so no browser-to-cloud bridge is involved. There is no build step for the extensions themselves.
 
+## What changed in the latest update
+
+Measured against the previous version of each extension. All five went through the same low-chatter pass, with the gains measured rather than guessed. Three separate copies of the native host — 73,683 bytes of duplicated code — are now one canonical source under `packages/native-core`, drift-gated by the repo gate. A full run now makes about 1,492 assertions, up from about 1,050. The shipped zip payload grew slightly for every extension, and that cost is stated plainly rather than hidden: audio-normalizer 232,287 → 234,310 B, slowed-reverb 215,192 → 220,918 B, crunchy-presence 214,978 → 221,546 B, youtube-music-presence 230,387 → 234,455 B, presence-suite 305,957 → 311,082 B. Nothing got smaller.
+
+- **Audio Normalizer** — a 5,000 ms URL poll every frame is gone (0 timers); URL changes are followed at once, with a 2,000 ms safety compare for hidden ones. Popup polling 750 ms → 1,000 ms (80 → 60 messages a minute) and refreshes on a setting change. Worklet meter chatter with no subscriber 3 → 0 messages per 0.5 s; gated rescans 27 integrated + 27 levelled per 3 s → 3 + 3. Tests 190 → 207, DSP tests 0 → 6. Updates refresh open tabs, device interruptions recover instead of showing Active while silent, settings survive a worker restart, and the learned level survives a switch between a floating video and the feed. Full write-up: [Audio Normalizer README](packages/audio-normalizer/README.md).
+- **Slowed Reverb** — at 0 percent reverb, 264,192 allpass calls per second of dry audio → 0 with the tail unchanged (t90 13.06 ms primed vs 172.70 ms cold); 310,016 per-sample string lookups per 0.5 s → 0 with bit-identical wet output; DOM scans per mutation burst 5 → 0, timer-tick calls per 100 ms 10 → 1, speed-change gain dips 5 → 1. Tests 447. Miniplayer and Picture-in-Picture now keep the song and its saved sections, protected media is no longer muted or captured, and audio-only tracks bind correctly. Full write-up: [Slowed Reverb README](packages/slowed-reverb/README.md).
+- **Presence Suite** — Discord frames 8 per 20 s (3 silently dropped) → 5 per 20 s at least 1 s apart, with clears counted; worst-case recovery after a Discord restart 30 s → 5 s; a mid-track worker restart 0 → 1 card frame with the clock stripped; saved application-ID overrides 0 of 2 fields effective → 2 of 2, reconnecting the bridge on change; YouTube poll 6 full extractions across 6 ticks → 0. Tests 158 → 177 plus 10 native-host selftest checks. Full write-up: [Presence Suite README](packages/presence-suite/README.md).
+- **Crunchy Presence** — episode timers were 1000× in the future and are now correct; sends 4 plus uncapped clears → 5 per 20 s including clears. An ad or player switch no longer clears a still-playing card, and a background suspend no longer forgets the watched tab. Tests 269. The timer unit is on the wire, so the local native host must be reinstalled from this release. Full write-up: [Crunchy Presence README](packages/crunchy-presence/README.md).
+- **YouTube Music Presence** — sends 8 per 20 s → 5, matching Discord's cap; cold-replay samples are published instead of discarded, and withheld totals no longer kill the timer bar. Tests 393. Full write-up: [YouTube Music Presence README](packages/youtube-music-presence/README.md).
+
 ## Install
 
 ```sh
@@ -26,6 +36,8 @@ There are two ways to load an extension:
 Reload the extension in `chrome://extensions` after pulling changes or replacing a release zip.
 
 The presence extensions also need a native messaging host, registered once. From an unzipped release folder run `node scripts/install-host.mjs`; from this repository run `node packages/<pkg>/scripts/install-host.mjs`, where `<pkg>` is `presence-suite` for the current extension, or `crunchy-presence` and `youtube-music-presence` for the two legacy ones.
+
+**Reinstall the Crunchy Presence native host from this release:** the episode timer unit on the wire changed, so a host registered by an earlier version shows wrong times. Re-run the installer and reload the extension even if the host is already registered.
 
 ## Use it
 
