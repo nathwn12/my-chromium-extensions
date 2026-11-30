@@ -1,14 +1,11 @@
 name: release
 
-# `workflow_dispatch` is the only entry point. A versioned tag `<package>@<version>`
-# is created and pushed by this run at a verified main SHA; the same run publishes
-# the release, reads it back, moves the stable pointer last and rolls back its own
-# partial work on failure. Pushing a tag by hand starts nothing.
-# Re-runs: a tag at this run's HEAD with NO published release is this run's
-# litter and may be deleted; the same tag WITH a published release is not.
-# ATTEMPTED flags are written before each remote action; cleanup re-derives
-# the real state from the remote instead of trusting CREATED flags.
-# A dry run probes token push capability with a throwaway tag ref instead.
+# workflow_dispatch is the only entry point. Each run overwrites one release
+# named after the product: it clobbers the zip, refreshes the title and body
+# from the dispatched SHA, then force-moves refs/tags/<product> last. No
+# <product>@<version> release or tag is created. Pushing a tag by hand starts nothing.
+# A dry run only probes token push capability. Remote-write flags let a failed run report an incomplete
+# overwrite instead of claiming success; nothing is deleted on failure.
 on:
   workflow_dispatch:
     inputs:
@@ -22,17 +19,12 @@ on:
           - crunchy-presence
           - youtube-music-presence
           - presence-suite
-      tag:
-        description: Release tag (blank keeps the stable per-product release)
-        required: false
-        type: string
-        default: ''
       sha:
-        description: Required commit SHA for a versioned release (main HEAD)
+        description: Required commit SHA for the release (main HEAD)
         required: true
         type: string
       dry_run:
-        description: Validate wiring only; skip tag creation and publishing
+        description: Validate wiring only; skip publishing
         required: false
         type: boolean
         default: false
@@ -45,33 +37,19 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       product: ${{ steps.resolve.outputs.product }}
-      tag: ${{ steps.resolve.outputs.tag }}
-      versioned: ${{ steps.resolve.outputs.versioned }}
     steps:
       - id: resolve
         shell: bash
         env:
           INPUT_PRODUCT: ${{ inputs.product }}
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           product="$INPUT_PRODUCT"
-          tag="${INPUT_TAG:-$INPUT_PRODUCT}"
           case "$product" in
             audio-normalizer|slowed-reverb|crunchy-presence|youtube-music-presence|presence-suite) ;;
             *) echo "Unsupported product: $product" >&2; exit 1 ;;
           esac
-          case "$tag" in
-            "$product"|"$product"@*) ;;
-            *) echo "Release tag must be $product or $product@<version>" >&2; exit 1 ;;
-          esac
-          versioned=false
-          case "$tag" in "$product"@*) versioned=true ;; esac
-          {
-            echo "product=$product"
-            echo "tag=$tag"
-            echo "versioned=$versioned"
-          } >> "$GITHUB_OUTPUT"
+          echo "product=$product" >> "$GITHUB_OUTPUT"
 
   release:
     needs: resolve
@@ -85,20 +63,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The tag push uses an explicit token URL; no credentials linger here.
           persist-credentials: false
 
-      - name: Assert tag version matches manifest
-        if: ${{ needs.resolve.outputs.versioned == 'true' }}
-        env:
-          PRODUCT: ${{ needs.resolve.outputs.product }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          node scripts/check-tag-version.mjs "$PRODUCT" "$TAG"
-
       - name: Assert dispatch SHA and main ancestry
-        if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve.outputs.versioned == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           SHA: ${{ inputs.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -123,7 +91,7 @@ jobs:
           echo "Dispatch ref verified: HEAD $head equals inputs.sha and is an ancestor of origin/main $main."
 
       - name: Require green CI on main at the dispatch SHA
-        if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve.outputs.versioned == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           SHA: ${{ inputs.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -146,33 +114,6 @@ jobs:
           fi
           echo "CI gate verified: root-gate check run $found on $SHA completed success."
 
-      - name: Create versioned release tag
-        id: create-tag
-        if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve.outputs.versioned == 'true' && !inputs.dry_run }}
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-          PRODUCT: ${{ needs.resolve.outputs.product }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          head="$(git rev-parse HEAD)"
-          if git ls-remote --exit-code "$remote" "refs/tags/$TAG" >/dev/null 2>&1; then
-            git fetch --no-tags "$remote" "refs/tags/$TAG:refs/release-check/$TAG"
-            existing="$(git rev-parse --verify "refs/release-check/$TAG^{commit}")"
-            if [ "$existing" != "$head" ]; then
-              echo "Versioned tag $TAG points at commit $existing; checked-out commit is $head. A published version is immutable; refusing to move it." >&2
-              exit 1
-            fi
-            echo "Versioned tag $TAG already points at checked-out commit $head; reusing it without rewriting."
-            exit 0
-          fi
-          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a "$TAG" "$head" -m "$PRODUCT ${TAG##*@}"
-          echo "TAG_ATTEMPTED=1" >> "$GITHUB_ENV"
-          git push "$remote" "refs/tags/$TAG"
-          echo "TAG_CREATED=1" >> "$GITHUB_ENV"
-          echo "Created and pushed $TAG at checked-out commit $head in this run."
-
       - name: Probe token push capability (dry run only)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         env:
@@ -188,7 +129,7 @@ jobs:
           if git ls-remote --exit-code "$remote" "$probe" >/dev/null 2>&1; then
             git push "$remote" --delete "$probe"
           fi
-          echo "Token tag push/delete probe passed for $probe; no versioned release tag was created."
+          echo "Token tag push/delete probe passed for $probe; no release was published and no product tag was moved."
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
@@ -243,7 +184,6 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           PRODUCT: ${{ needs.resolve.outputs.product }}
-          TAG: ${{ needs.resolve.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -255,125 +195,128 @@ jobs:
           version() { node -p "require('./packages/$1/manifest.json').version"; }
           name() { node -p "require('./packages/$1/manifest.json').name"; }
 
-          publish() { # $1 package dir = $2 tag
-            local pkg="$1" tag="$2" title body
+          publish() { # $1 package
+            local pkg="$1" title body
             title="$(name "$pkg") $(version "$pkg")"
-            body="$(node scripts/release-body.mjs "$pkg" "$tag")"
+            body="$(node scripts/release-body.mjs "$pkg")"
             echo "RELEASE_ATTEMPTED=1" >> "$GITHUB_ENV"
-            if gh release view "$tag" >/dev/null 2>&1; then
-              gh release edit "$tag" --title "$title" --notes "$body"
+            if gh release view "$pkg" >/dev/null 2>&1; then
+              gh release edit "$pkg" --title "$title" --notes "$body"
             else
-              gh release create "$tag" --title "$title" --notes "$body"
-              echo "RELEASE_CREATED=1" >> "$GITHUB_ENV"
+              gh release create "$pkg" --title "$title" --notes "$body" --target "$(git rev-parse HEAD)"
             fi
-            gh release upload "$tag" "dist/$pkg.zip" --clobber
+            gh release upload "$pkg" "dist/$pkg.zip" --clobber
           }
 
-          publish "$PRODUCT" "$TAG"
+          publish "$PRODUCT"
 
-      - name: Verify published release and asset
+      - name: Move product tag to the published version
         if: ${{ !inputs.dry_run }}
         env:
           PRODUCT: ${{ needs.resolve.outputs.product }}
-          TAG: ${{ needs.resolve.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           head="$(git rev-parse HEAD)"
-          version="${TAG##*@}"
-          draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
-          if [ "$draft" != "false" ]; then echo "Published release $TAG is missing or still a draft" >&2; exit 1; fi
-          if ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$PRODUCT.zip"; then
-            echo "Release $TAG has no $PRODUCT.zip asset" >&2
-            exit 1
-          fi
-          tmp="$(mktemp -d)"
-          gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" --pattern "$PRODUCT.zip" --dir "$tmp"
-          asset_version="$(unzip -p "$tmp/$PRODUCT.zip" manifest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
-          if [ "$asset_version" != "$version" ]; then
-            echo "Asset manifest version $asset_version does not match tag version $version" >&2
-            exit 1
-          fi
-          git fetch --no-tags "$remote" "refs/tags/$TAG:refs/release-readback/$TAG"
-          tag_commit="$(git rev-parse --verify "refs/release-readback/$TAG^{commit}")"
-          if [ "$tag_commit" != "$head" ]; then
-            echo "Release tag $TAG resolves to $tag_commit, expected $head" >&2
-            exit 1
-          fi
-          echo "Verified release $TAG, $PRODUCT.zip manifest $asset_version, tag commit $head."
-
-      - name: Move stable pointer to the published version
-        if: ${{ !inputs.dry_run && needs.resolve.outputs.versioned == 'true' }}
-        env:
-          PRODUCT: ${{ needs.resolve.outputs.product }}
-          TAG: ${{ needs.resolve.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          head="$(git rev-parse HEAD)"
-          version="${TAG##*@}"
+          version="$(node -p "require('./packages/$PRODUCT/manifest.json').version")"
           if git ls-remote --exit-code "$remote" "refs/tags/$PRODUCT" >/dev/null 2>&1; then
-            git fetch --no-tags "$remote" "refs/tags/$PRODUCT:refs/stable-check/$PRODUCT"
-            stable_version="$(git show "refs/stable-check/$PRODUCT:packages/$PRODUCT/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+            git fetch --no-tags "$remote" "refs/tags/$PRODUCT:refs/tag-check/$PRODUCT"
+            stable_version="$(git show "refs/tag-check/$PRODUCT:packages/$PRODUCT/manifest.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
             if node scripts/semver-gt.mjs "$version" "$stable_version"; then
-              echo "Stable pointer $PRODUCT: $stable_version -> $version (numeric semver greater). Moving."
+              echo "Product tag $PRODUCT: $stable_version -> $version (numeric semver greater). Moving."
             else
-              message="published $TAG; stable pointer left at $stable_version because $version is not greater than $stable_version"
+              tag_commit="$(git rev-parse --verify "refs/tag-check/$PRODUCT^{commit}")"
+              if [ "$tag_commit" = "$head" ]; then
+                echo "Product tag $PRODUCT already points at $head; nothing to move."
+                echo "TAG_MOVED=1" >> "$GITHUB_ENV"
+                exit 0
+              fi
+              message="published $PRODUCT at $version; tag left at $stable_version because $version is not greater than $stable_version"
               echo "::warning::$message"
               echo "$message" >> "$GITHUB_STEP_SUMMARY"
+              echo "TAG_SKIPPED=1" >> "$GITHUB_ENV"
               exit 0
             fi
           else
-            echo "No stable tag $PRODUCT exists; no version floor on first publish. Moving."
+            echo "No product tag $PRODUCT exists; no version floor on first publish. Moving."
           fi
           git tag -f "$PRODUCT" "$head"
           git push --force "$remote" "refs/tags/$PRODUCT"
-          echo "Stable pointer $PRODUCT now at $head ($version). This push starts no workflow."
+          echo "TAG_MOVED=1" >> "$GITHUB_ENV"
+          echo "Product tag $PRODUCT now at $head ($version). This push starts no workflow."
 
-      - name: Clean up this run's partial release and tag
-        if: ${{ failure() || cancelled() }}
+      - name: Verify published release, asset and tag
+        if: ${{ !inputs.dry_run }}
         env:
-          TAG: ${{ needs.resolve.outputs.tag }}
           PRODUCT: ${{ needs.resolve.outputs.product }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           head="$(git rev-parse HEAD)"
-          version="${TAG##*@}"
-          # Release first: a release must never outlive its tag. Keep only a
-          # complete publish of THIS tag: asset present and its manifest version
-          # equal to the tag version. The ATTEMPTED flag opens the check.
-          if [ "${RELEASE_ATTEMPTED:-}" = "1" ] && gh release view "$TAG" >/dev/null 2>&1; then
-            if ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$PRODUCT.zip"; then
-              gh release delete "$TAG" --yes || echo "release $TAG was already removed"
-            else
-              tmp="$(mktemp -d)"
-              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$PRODUCT.zip" --dir "$tmp" || true
-              asset_version="$(unzip -p "$tmp/$PRODUCT.zip" manifest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))' 2>/dev/null || true)"
-              if [ "$asset_version" = "$version" ]; then
-                echo "Release $TAG is a complete publish of $version; kept the published record."
-              else
-                echo "Release $TAG asset version $asset_version does not match tag version $version; removing wrong publish."
-                gh release delete "$TAG" --yes || echo "release $TAG was already removed"
-              fi
-            fi
-          else
-            echo "This run left no incomplete release; kept existing release state."
+          version="$(node -p "require('./packages/$PRODUCT/manifest.json').version")"
+          draft="$(gh release view "$PRODUCT" --json isDraft --jq '.isDraft')"
+          if [ "$draft" != "false" ]; then echo "Published release $PRODUCT is missing or still a draft" >&2; exit 1; fi
+          if ! gh release view "$PRODUCT" --json assets --jq '.assets[].name' | grep -Fxq "$PRODUCT.zip"; then
+            echo "Release $PRODUCT has no $PRODUCT.zip asset" >&2
+            exit 1
           fi
-          # A tag is this run's litter only when it exists at HEAD and has no release.
-          if [ "${TAG_ATTEMPTED:-}" = "1" ]; then
-            git fetch --no-tags "$remote" "refs/tags/$TAG:refs/cleanup-check/$TAG" || true
-            tag_commit="$(git rev-parse --verify "refs/cleanup-check/$TAG^{commit}" 2>/dev/null || true)"
-            if [ -n "$tag_commit" ] && [ "$tag_commit" = "$head" ] && ! gh release view "$TAG" >/dev/null 2>&1; then
-              git push "$remote" --delete "refs/tags/$TAG" || echo "tag $TAG was already removed"
-              git tag -d "$TAG" || echo "tag $TAG was not local"
-            else
-              echo "Tag $TAG is not this run's unreleased litter; kept it."
-            fi
-          else
-            echo "This run did not attempt tag creation; kept existing tag."
+          tmp="$(mktemp -d)"
+          gh release download "$PRODUCT" --repo "${GITHUB_REPOSITORY}" --pattern "$PRODUCT.zip" --dir "$tmp"
+          asset_version="$(unzip -p "$tmp/$PRODUCT.zip" manifest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          if [ "$asset_version" != "$version" ]; then
+            echo "Asset manifest version $asset_version does not match manifest version $version at $head" >&2
+            exit 1
           fi
+          if [ "${TAG_SKIPPED:-}" = "1" ]; then
+            echo "::warning::Product tag $PRODUCT was left at the older version by the semver guard; release asset verified at $head."
+            echo "Verified release $PRODUCT and $PRODUCT.zip manifest $asset_version at $head; tag left by the semver guard."
+            exit 0
+          fi
+          git fetch --no-tags "$remote" "refs/tags/$PRODUCT:refs/release-readback/$PRODUCT"
+          tag_commit="$(git rev-parse --verify "refs/release-readback/$PRODUCT^{commit}")"
+          if [ "$tag_commit" != "$head" ]; then
+            echo "Product tag $PRODUCT resolves to $tag_commit, expected $head" >&2
+            exit 1
+          fi
+          echo "Verified release $PRODUCT, $PRODUCT.zip manifest $asset_version and product tag commit $head."
 
+      - name: Report incomplete publish on failure
+        if: ${{ failure() || cancelled() }}
+        env:
+          PRODUCT: ${{ needs.resolve.outputs.product }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${RELEASE_ATTEMPTED:-}" != "1" ]; then
+            echo "No release was attempted; nothing to reconcile."
+            exit 0
+          fi
+          head="$(git rev-parse HEAD)"
+          version="$(node -p "require('./packages/$PRODUCT/manifest.json').version")"
+          problems=()
+          if ! gh release view "$PRODUCT" --json isDraft --jq '.isDraft' | grep -Fxq false; then
+            problems+=("release $PRODUCT is missing or still a draft")
+          elif ! gh release view "$PRODUCT" --json assets --jq '.assets[].name' | grep -Fxq "$PRODUCT.zip"; then
+            problems+=("release $PRODUCT has no $PRODUCT.zip asset")
+          else
+            tmp="$(mktemp -d)"
+            gh release download "$PRODUCT" --repo "${GITHUB_REPOSITORY}" --pattern "$PRODUCT.zip" --dir "$tmp" || true
+            asset_version="$(unzip -p "$tmp/$PRODUCT.zip" manifest.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))' 2>/dev/null || true)"
+            if [ "$asset_version" != "$version" ]; then
+              problems+=("release $PRODUCT zip manifest version $asset_version is not $version")
+            fi
+          fi
+          if [ "${TAG_MOVED:-}" != "1" ] && [ "${TAG_SKIPPED:-}" != "1" ]; then
+            problems+=("refs/tags/$PRODUCT was not moved to $head")
+          fi
+          if [ ${#problems[@]} -gt 0 ]; then
+            {
+              echo "## Incomplete release overwrite"
+              for problem in "${problems[@]}"; do echo "- $problem"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+            for problem in "${problems[@]}"; do echo "::error::$problem"; done
+            exit 1
+          fi
+          echo "Release $PRODUCT and its tag are complete; the failure happened elsewhere."

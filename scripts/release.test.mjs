@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -369,14 +370,60 @@ test("lib: buildPlan and validatePlan agree on writes, tags and commit message",
   );
 });
 
-test("CLI: --dry-run names the versioned release channel and the stable pointer", () => {
+test("CLI: --dry-run names the one in-place release and its product tag", () => {
   const { dir } = fixture();
   const before = snapshot(dir);
   const result = runCli(dir, ["alpha", "patch", "--dry-run"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /alpha@<version> release created by \.github\/workflows\/release\.yml/);
-  assert.match(result.stdout, /stable pointer overwritten in place by the release workflow/);
+  assert.match(result.stdout, /alpha is the only release for this product/);
+  assert.match(result.stdout, /overwrites it in place and force-moves refs\/tags\/alpha/);
+  assert.match(result.stdout, /no versioned release is created/);
+  assert.doesNotMatch(result.stdout, /alpha@<version>/);
   assert.deepEqual(snapshot(dir), before);
+});
+
+function zipWithManifest(version, method) {
+  const name = Buffer.from("manifest.json");
+  const plain = Buffer.from(JSON.stringify({ version }));
+  const data = method === 0 ? plain : deflateRawSync(plain);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(method, 8);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(plain.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(method, 10);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(plain.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt16LE(central.length + name.length, 12);
+  eocd.writeUInt16LE(local.length + name.length + data.length, 16);
+  return Buffer.concat([local, name, data, central, name, eocd]);
+}
+
+
+test("CLI: the release zip readback parses the zip own manifest", () => {
+  const source = readFileSync(join(SCRIPTS, "release.mjs"), "utf8");
+  const start = source.indexOf("function zipManifestVersion");
+  const end = source.indexOf("function run(", start);
+  assert.ok(start > 0 && end > start, "the zip reader is present");
+  const readVersion = new Function("readFileSync", "inflateRawSync",
+    `${source.slice(start, end)}\nreturn zipManifestVersion;`)(readFileSync, inflateRawSync);
+  const { dir } = fixture();
+  for (const method of [0, 8]) {
+    const zip = join(dir, `readback-${method}.zip`);
+    writeFileSync(zip, zipWithManifest("1.2.3", method));
+    assert.equal(readVersion(zip), "1.2.3", `zip method ${method}`);
+  }
 });
 
 test("CLI: --release refuses a dirty tree with a named reason", () => {
@@ -406,14 +453,22 @@ test("CLI: --release needs one package with its current explicit version", () =>
   }
 });
 
-test("CLI: --release verifies the workflow before moving the stable pointer", () => {
+test("CLI: --release dispatches no versioned tag and verifies the stable release", () => {
   const source = readFileSync(join(SCRIPTS, "release.mjs"), "utf8");
   const main = source.indexOf("const { pkgs, bump, flags, dryRun }");
-  const block = source.slice(source.indexOf('if (flags.has("--release")) {', main), source.indexOf("\nlet plan;", main));
+  const start = source.indexOf('if (flags.has("--release")) {', main);
+  const block = source.slice(start, source.indexOf("\nlet plan;", start));
   assert.match(block, /"workflow", "run"/);
+  assert.ok(block.includes("\"-f\", `product=${pkg}`"), "the dispatch names the product");
+  assert.ok(block.includes("\"-f\", `sha=${head}`"), "the dispatch pins the SHA");
+  assert.doesNotMatch(block, /-f `tag=/, "no versioned tag input is sent");
+  assert.doesNotMatch(block, /\$\{pkg\}@/);
   assert.match(block, /"run", "watch"/);
   assert.match(block, /"release", "view"/);
-  assert.match(block, /tagCommit\(tag\)/, "the tag readback is peeled before it is compared");
+  assert.match(block, /"release", "download"/);
+  assert.match(block, /zipManifestVersion\(/, "the zip's own manifest is read");
+  assert.match(block, /assetVersion !== bump/, "asset version is checked against the manifest at HEAD");
+  assert.match(block, /tagCommit\(pkg\)/, "the product tag readback is peeled before it is compared");
   assert.match(block, /404\|Not Found/i, "a run that has not appeared yet is retried, not reported as failed");
   assert.match(source, /function sleep\(ms\)/, "the retry waits between attempts");
   assert.match(block, /refText !== head/, "the peeled commit must equal the dispatch SHA");
@@ -421,10 +476,14 @@ test("CLI: --release verifies the workflow before moving the stable pointer", ()
   assert.match(helper, /git\/ref\/tags\//, "reads the tag ref");
   assert.match(helper, /git\/tags\//, "peels an annotated tag object");
   assert.match(helper, /kind === "commit"/, "accepts a lightweight tag pointing at the commit");
+  const reader = source.slice(source.indexOf("function zipManifestVersion"), source.indexOf("function run("));
+  assert.match(reader, /inflateRawSync/, "deflated zip entries are decoded without a host unzip");
+  assert.match(reader, /name === "manifest\.json"/);
   assert.ok(block.indexOf('"workflow", "run"') < block.indexOf('"run", "watch"'), "dispatch precedes the wait");
   assert.ok(block.indexOf('"run", "watch"') < block.indexOf('"release", "view"'), "wait precedes readback");
+  assert.ok(block.indexOf('"release", "view"') < block.indexOf('"release", "download"'), "view precedes zip readback");
   assert.doesNotMatch(block, /tag", "-f"|push", "--force"/, "--release never moves a tag locally");
-  assert.match(block, /stable pointer \$\{pkg\} was NOT moved/);
+  assert.match(block, /tag \$\{pkg\} was NOT moved/);
 });
 
 test("semver-gt compares numeric triples in both directions", () => {
