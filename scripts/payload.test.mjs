@@ -58,11 +58,19 @@ test("only the nativeMessaging products ship host code", () => {
 });
 
 test("the release workflow zips the derived payload, not a retyped list", () => {
-  const workflow = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
+  const rows = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8").split("\n");
   for (const product of PRODUCTS) {
-    const line = workflow.split("\n").find((row) => row.includes("dist/" + product + ".zip") && row.includes("zip -r"));
-    assert.ok(line, product + " has a zip line");
-    assert.ok(line.includes("scripts/payload.mjs"), product + " derives its file list from scripts/payload.mjs");
-    assert.equal(line.includes("manifest.json"), false, product + " retypes a file list");
+    const zipIndex = rows.findIndex((row) => row.includes("dist/" + product + ".zip") && row.includes("zip -r"));
+    assert.ok(zipIndex >= 0, product + " has a zip line");
+    const block = rows.slice(Math.max(0, zipIndex - 1), zipIndex + 1).join("\n");
+    assert.ok(
+      block.includes("payload.mjs " + product),
+      product + " derives its file list from scripts/payload.mjs",
+    );
+    assert.ok(
+      rows[zipIndex].includes('"${files[@]}"'),
+      product + " zips the array the payload fills",
+    );
+    assert.equal(rows[zipIndex].includes("manifest.json"), false, product + " retypes a file list");
   }
 });
