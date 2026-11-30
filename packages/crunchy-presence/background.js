@@ -85,6 +85,11 @@ export function clock(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/** A playhead is real only when the sample measured one; Number(null) is 0. */
+function measuredPosition(raw) {
+  return raw === null || raw === undefined || raw === "" ? Number.NaN : Number(raw);
+}
+
 /** "S1 E5 · 12:34 / 24:00" when the numbers exist, otherwise "Crunchyroll". */
 export function formatStateLine(state) {
   if (!state) return "Crunchyroll";
@@ -101,9 +106,9 @@ export function formatStateLine(state) {
   else return "Crunchyroll";
 
   const duration = Number(state.duration);
-  const position = Number(state.position);
-  if (Number.isFinite(duration) && duration > 0) {
-    base += ` · ${clock(Number.isFinite(position) ? position : 0)} / ${clock(duration)}`;
+  const position = measuredPosition(state.position);
+  if (Number.isFinite(duration) && duration > 0 && Number.isFinite(position)) {
+    base += ` · ${clock(Math.max(0, position))} / ${clock(duration)}`;
   }
   return clampText(base) || "Crunchyroll";
 }
@@ -187,12 +192,15 @@ export function buildActivity(state, now = Date.now(), options = {}) {
   if (seriesUrl) buttons.push({ label: clampText("View Series", 32), url: seriesUrl });
   if (buttons.length) activity.buttons = buttons.slice(0, 2);
 
-  const position = Number(state.position);
+  const position = measuredPosition(state.position);
   const duration = Number(state.duration);
   const durationSec = Math.floor(duration);
-  if (state.paused === false && Number.isFinite(duration) && duration > 0 && durationSec >= 1) {
-    const reportedSec =
-      Number.isFinite(position) && position >= 0 ? Math.floor(position) : 0;
+  if (
+    state.paused === false &&
+    Number.isFinite(duration) && duration > 0 && durationSec >= 1 &&
+    Number.isFinite(position)
+  ) {
+    const reportedSec = Math.max(0, Math.floor(position));
     // At or past the end, the old maths stamped `end` at `now`; the pair was
     // born expired and Discord dropped the total for a bare elapsed timer.
     // Stop one whole second short instead: an end at the next second boundary

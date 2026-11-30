@@ -93,7 +93,7 @@ The host sends this as `SET_ACTIVITY` with `args: { pid, activity }`. Everything
 | `assets.large_text` | episode title, else series | ≤ 128 characters |
 | `buttons` | `Watch Episode` → episode URL, `View Series` → series URL; a lone episode link is labelled `Watch on Crunchyroll` | ≤ 2, label ≤ 32, url https Crunchyroll |
 
-Timestamps are only attached while `paused` is explicitly `false` and a duration of at least one whole second is known; a sub-second total carries no timer. Discord renders elapsed and remaining from that pair; a paused activity carries no timer. The synopsis option is opt-in and off by default; when it is on and a synopsis exists, it replaces the timer line but the timestamps stay attached. Without the option the phase-1 layout is unchanged, so a spoiler never appears unexpectedly. Buttons are only attached for `https` `crunchyroll.com` URLs; when neither direct link exists, the phase-1 `pageUrl` button is used. Smart truncation fits 128 characters by cutting at the last sentence end (`. `/`! `/`? `), else the last space, strips a dangling `·`/`,`/space and appends `…` only when text was cut.
+Timestamps are only attached while `paused` is explicitly `false`, a duration of at least one whole second is known, and a playhead was actually measured (a missing position publishes no timer; a real `0` still stamps); a sub-second total carries no timer. Discord renders elapsed and remaining from that pair; a paused activity carries no timer. The synopsis option is opt-in and off by default; when it is on and a synopsis exists, it replaces the timer line but the timestamps stay attached. Without the option the phase-1 layout is unchanged, so a spoiler never appears unexpectedly. Buttons are only attached for `https` `crunchyroll.com` URLs; when neither direct link exists, the phase-1 `pageUrl` button is used. Smart truncation fits 128 characters by cutting at the last sentence end (`. `/`! `/`? `), else the last space, strips a dangling `·`/`,`/space and appends `…` only when text was cut.
 
 ## Framing
 
@@ -144,7 +144,7 @@ Only the video element contributes playback fields: `duration`, `currentTime`, `
 
 On a watch page the `h1` is the episode (`E1 - Alone and Lonesome`). The JSON-LD `VideoObject.name` is the clean title (`Alone and Lonesome`), while the `TVEpisode.name` repeats the series (`Darling in the FRANXX | E1 - Alone and Lonesome`); the raw composite never reaches `episodeTitle` while a cleaner source exists, and when it is the only source the leading `<series> | ` is removed. The order is watch-page `h1` → `VideoObject.name` → stripped `TVEpisode.name` → media-session title → `og:title` → DOM fallback.
 
-`<video>.duration` wins whenever it is finite and positive. When no video reports one (a paywalled or flat page), the JSON-LD `VideoObject.duration` is parsed from ISO-8601 — `PT24M0.023999999999887223S` → `1440.024` seconds, rounded to whole milliseconds — so the state line still renders `S1 E1 · 0:00 / 24:00`. A video duration of `0` is treated as missing, never as truth.
+`<video>.duration` wins whenever it is finite and positive. When no video reports one (a paywalled or flat page), the JSON-LD `VideoObject.duration` is parsed from ISO-8601 — `PT24M0.023999999999887223S` → `1440.024` seconds, rounded to whole milliseconds — so a measured playhead still renders `S1 E1 · 0:00 / 24:00` at the start; no measured playhead omits the position instead of inventing one. A video duration of `0` is treated as missing, never as truth.
 
 ### Direct links and synopsis
 
@@ -174,8 +174,8 @@ The content script runs with `all_frames: true`, so the top page and the player 
 | Failure | Behaviour |
 | --- | --- |
 | Native port dies | worker reconnects with backoff from 500 ms to 8 s, resets the coalescing window and replays the stashed payload; the bridge shows `waiting`, never a latched error |
-| Discord IPC pipe drops | host client reconnects from 250 ms to 5 s, emits `waiting` immediately, and republishes the last activity on the next handshake |
-| Discord is not running yet | `auto` tries the desktop pipes first, then the arRPC bridge; both absent emits `waiting` (`discord-closed` when no pipe answered, `arrpc-closed` when no listener answered). The host retries the handshake from 1 s to 30 s and emits `connected` on the first success, replaying the last activity with no user action |
+| Discord IPC pipe drops | host client reconnects from 250 ms to 5 s, emits `waiting` immediately, and republishes the last activity on the next handshake unless its timed range has already ended |
+| Discord is not running yet | `auto` tries the desktop pipes first, then the arRPC bridge; both absent emits `waiting` (`discord-closed` when no pipe answered, `arrpc-closed` when no listener answered). The host retries the handshake from 1 s to 30 s and emits `connected` on the first success, replaying the last activity with no user action unless its timed range has already ended (a missing or junk end is not proof of expiry) |
 | Forced transport absent | no fallback: `ipc` without pipes (or `arrpc` without a listener) acks `transport-unavailable`/`arrpc-unavailable` and stays `waiting` |
 | Native host missing | both the sync throw and the async disconnect classify to `waiting` / `host-missing` with installer guidance; the worker keeps retrying |
 | Host stops ponging | a ping with no pong for 10 s drops the port and reconnects; only three consecutive timeouts become an error |

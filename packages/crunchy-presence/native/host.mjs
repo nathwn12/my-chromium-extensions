@@ -18,6 +18,7 @@ import {
   NativeMessageDecoder,
   encodeDiscordFrame,
   encodeNativeMessage,
+  isReplayable,
 } from './ipc.mjs';
 import { ArRpcClient } from './arrpc.mjs';
 import { statusMessage, validateActivity, validateMessage } from './protocol.mjs';
@@ -239,10 +240,12 @@ export class Host {
       );
       return;
     }
-    const result = await this.client.setActivity(this.lastActivity);
+    const result = isReplayable(this.lastActivity)
+      ? await this.client.setActivity(this.lastActivity)
+      : null;
     this.write(
       statusMessage('connected', {
-        appName: result.appName ?? this.client.appName ?? 'Discord',
+        appName: result?.appName ?? this.client.appName ?? 'Discord',
         user: this.client.user ?? '',
         transport: this.transport,
       }),
@@ -343,10 +346,12 @@ export class Host {
           return;
         }
         const activity = this.lastActivity;
-        const result = await this.client.setActivity(activity);
+        const result = isReplayable(activity)
+          ? await this.client.setActivity(activity)
+          : null;
         this.write(
           statusMessage('connected', {
-            appName: result.appName ?? this.client.appName ?? 'Discord',
+            appName: result?.appName ?? this.client.appName ?? 'Discord',
             user: this.client.user ?? '',
             transport: this.transport,
           }),
@@ -561,6 +566,80 @@ export async function selftest() {
   record('handshake-once', fake.state.handshakes === 1, `${fake.state.handshakes} handshakes`);
   host.client?.close();
   if (!connected) record('connected', false, 'host never reported connected');
+
+  const replayRun = async (timestamps) => {
+    const out = new Capture();
+    const sets = [];
+    let failedOnce = false;
+    const client = {
+      clientId: '123456789012345678',
+      ready: false,
+      closed: false,
+      appName: 'Discord',
+      user: 'selftest',
+      async connect() {
+        if (!failedOnce) {
+          failedOnce = true;
+          throw new Error('discord ipc is not listening');
+        }
+        this.ready = true;
+        return { ok: true };
+      },
+      async setActivity(activity) {
+        if (!this.ready) return { ok: false, error: 'not connected' };
+        sets.push(activity);
+        return { ok: true, appName: 'Discord' };
+      },
+      close() {
+        this.closed = true;
+      },
+    };
+    const probe = new Host({
+      stdout: out,
+      stderr: { write: () => {} },
+      onExit: () => {},
+      makeClient: () => client,
+    });
+    probe.retryDelay = 5;
+    await probe.handle({ t: 'hello', clientId: '123456789012345678' });
+    await probe.handle({
+      t: 'activity',
+      id: 'replay',
+      activity: { type: 3, details: 'Replay check', timestamps },
+    });
+    const started = Date.now();
+    const connected = () =>
+      out.decode().some((message) => message.t === 'status' && message.state === 'connected');
+    while (!connected()) {
+      if (Date.now() - started > 1_000) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    probe.shutdown(0);
+    return sets;
+  };
+
+  const replayNow = Date.now();
+  const expired = await replayRun({ start: replayNow - 1_460_000, end: replayNow - 20_000 });
+  record('reconnect-drops-expired-activity', expired.length === 0, expired.length + ' replay(s)');
+  const live = await replayRun({ start: replayNow, end: replayNow + 600_000 });
+  record('reconnect-replays-live-activity', live.length === 1, live.length + ' replay(s)');
+
+  const replayClock = 1_700_000_000_000;
+  const replayCases = [
+    ['no end', { start: replayClock - 1_000 }, true],
+    ['junk end', { start: replayClock - 1_000, end: 'not a time' }, true],
+    ['nan end', { start: replayClock - 1_000, end: Number.NaN }, true],
+    ['infinite end', { start: replayClock - 1_000, end: Number.POSITIVE_INFINITY }, true],
+    ['future end', { start: replayClock - 1_000, end: replayClock + 60_000 }, true],
+    ['past end', { start: replayClock - 60_000, end: replayClock - 1_000 }, false],
+    ['seconds end', { end: Math.floor(replayClock / 1000) + 60 }, true],
+    ['past seconds end', { end: Math.floor(replayClock / 1000) - 60 }, false],
+  ];
+  const badCase = replayCases.find(
+    ([, timestamps, want]) =>
+      isReplayable({ type: 3, details: 'x', timestamps }, replayClock) !== want,
+  );
+  record('replay-guard-edge-cases', !badCase, badCase ? badCase[0] : replayCases.length + ' cases');
 
   const transportRun = async (preference, { ipcFails = false, arrpcFails = false } = {}) => {
     const out = new Capture();

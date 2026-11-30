@@ -4,6 +4,11 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-11-30
+
+- An episode card whose time has already run out is no longer shown again after Discord reconnects.
+- When the player cannot report where you are in an episode, the status line no longer shows a made-up 0:00 position.
+
 ## [1.2.8] - 2026-11-28
 
 - The popup and options now use the shared ui-kit: a single accent pair with the kit's tokens and classes, and the switch polyfill is gone in favour of the native `switch` control.
