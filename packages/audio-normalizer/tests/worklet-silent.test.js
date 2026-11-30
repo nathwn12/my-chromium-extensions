@@ -9,7 +9,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
-const SRC = fs.readFileSync(path.join(ROOT, 'audio', 'normalizer-worklet.js'), 'utf8');
+// Normalised to LF: the anchors below are multi-line, and a CRLF checkout
+// (CI on Windows) would otherwise make every anchor miss silently.
+const SRC = fs.readFileSync(path.join(ROOT, 'audio', 'normalizer-worklet.js'), 'utf8').replace(/\r\n/g, '\n');
 const SR = 48000;
 const BLOCK = 128;
 const CEILING_LINEAR = Math.pow(10, -1 / 20);

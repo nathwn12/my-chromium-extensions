@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shippedFiles } from "./payload.mjs";
 
 let ROOT = process.env.WDR_VERIFY_ROOT
   ? resolve(process.env.WDR_VERIFY_ROOT)
@@ -133,14 +134,15 @@ function zipFiles(release) {
   if (typeof release !== "string") return null;
   const line = release.split("\n").find((l) => l.includes(`(cd packages/${WDR}`));
   if (!line) return null;
-  const files = line
+  const args = line
     .split("&&")[1]
-    ?.replace(/^.*zip\s+\S+\s+/, "")
+    ?.replace(/^\s*zip\s+-r\s+\S+\s+/, "")
     .replace(/\)\s*$/, "")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  return files && files.length > 0 ? files : null;
+    .trim();
+  if (!args) return null;
+  if (args.includes('"${files[@]}"')) return shippedFiles(WDR);
+  const files = args.split(/\s+/).filter(Boolean);
+  return files.length > 0 ? files : null;
 }
 
 function manifestLocalFiles(manifest) {
