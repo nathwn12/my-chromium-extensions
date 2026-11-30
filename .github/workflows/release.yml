@@ -121,13 +121,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          probe="refs/tags/$PRODUCT-dryrun-$GITHUB_RUN_ID"
+          # The tag NAME is short; a ref starting with refs/ is rejected by the remote.
+          probe="$PRODUCT-dryrun-$GITHUB_RUN_ID"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a "$probe" "$GITHUB_SHA" -m "$PRODUCT dry-run probe"
-          git push "$remote" "$probe"
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/${probe#refs/tags/}" --jq '.ref' | grep -Fx "$probe"
-          if git ls-remote --exit-code "$remote" "$probe" >/dev/null 2>&1; then
-            git push "$remote" --delete "$probe"
+          git push "$remote" "refs/tags/$probe"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$probe" --jq '.ref' | grep -Fx "refs/tags/$probe"
+          if git ls-remote --exit-code "$remote" "refs/tags/$probe" >/dev/null 2>&1; then
+            git push "$remote" --delete "refs/tags/$probe"
           fi
           echo "Token tag push/delete probe passed for $probe; no release was published and no product tag was moved."
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -232,11 +233,17 @@ jobs:
                 echo "TAG_MOVED=1" >> "$GITHUB_ENV"
                 exit 0
               fi
-              message="published $PRODUCT at $version; tag left at $stable_version because $version is not greater than $stable_version"
-              echo "::warning::$message"
-              echo "$message" >> "$GITHUB_STEP_SUMMARY"
-              echo "TAG_SKIPPED=1" >> "$GITHUB_ENV"
-              exit 0
+              # The floor exists to stop a downgrade. The same version at a newer
+              # commit is a republish of that artefact, not a downgrade.
+              if [ "$version" = "$stable_version" ]; then
+                echo "Product tag $PRODUCT: republishing $version at $head (same version, newer commit). Moving."
+              else
+                message="published $PRODUCT at $version; tag left at $stable_version because $version is not greater than $stable_version"
+                echo "::warning::$message"
+                echo "$message" >> "$GITHUB_STEP_SUMMARY"
+                echo "TAG_SKIPPED=1" >> "$GITHUB_ENV"
+                exit 0
+              fi
             fi
           else
             echo "No product tag $PRODUCT exists; no version floor on first publish. Moving."
