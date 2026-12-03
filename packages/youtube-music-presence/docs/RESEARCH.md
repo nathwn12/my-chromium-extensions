@@ -34,6 +34,7 @@ The extension's desktop IPC path is the only supported product transport.
 | 2026-11-30 | The package version is 1.1.24. | `manifest.json`, `package.json`, root lockfile, `CHANGELOG.md` and `docs-check.json`. |
 | 2026-11-30 | The package version is 1.2.0. | `manifest.json`, `package.json`, root lockfile, `CHANGELOG.md` and `docs-check.json`. |
 | 2026-12-03 | The package version is 1.2.1. | `manifest.json`, `package.json`, root lockfile, `CHANGELOG.md` and `docs-check.json`. |
+| 2026-12-03 | The package version is 1.2.2. | `manifest.json`, `package.json`, root lockfile, `CHANGELOG.md` and `docs-check.json`. |
 | 2026-11-26 | The player progress bar (`#progress-bar` aria values, then the mini-player slider) is authoritative for position and duration over a stale or DASH-grown media element; the element's `playbackRate` is read independently even when the bar supplies the position. | `extract-youtube.js`, `background.js`, ui-progress tests. |
 
 The package check validates the emitted activity payload, not Discord's UI. No live observation in this seam establishes that Discord's member list actually renders `state` when `status_display_type: 1` is present.
