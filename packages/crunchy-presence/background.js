@@ -22,8 +22,10 @@ const MIN_GAP_MS = 1000;
 const MAX_TEXT = 128;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
+export const MAX_RECONNECT_ATTEMPTS = 6;
 
 export const FRAME_TTL_MS = 120000;
+export const RESTORED_TTL_MS = 5 * 60 * 1000;
 export const HOLD_TIMEOUT_MS = 3000;
 export const SESSION_TABS_KEY = "crpTabs";
 export const METADATA_FIELDS = [
@@ -679,8 +681,11 @@ export function bridgeStatusOf(current, message, retries = 0) {
  * never latches the bridge to "error" — a slow connect acks "not connected"
  * while the handshake is still in flight, which must not look like a rejection.
  */
-export function applyAckResult(current, ack) {
-  if (ack && ack.ok) return { bridgeState: "connected", lastError: current.lastError ?? null };
+export function applyAckResult(current, ack, canPromote = false) {
+  if (ack && ack.ok) {
+    if (canPromote) return { bridgeState: "connected", lastError: current.lastError ?? null };
+    return { bridgeState: current.bridgeState, lastError: current.lastError ?? null };
+  }
   const detail =
     ack && typeof ack.error === "string" && ack.error ? ack.error : "Discord rejected the activity";
   return { bridgeState: current.bridgeState, lastError: detail };
@@ -825,6 +830,8 @@ if (hasChrome) {
   const tabStates = new Map();
   let port = null;
   let backoffMs = BACKOFF_MIN_MS;
+  let reconnectAttempts = 0;
+  let hostUnavailable = false;
   let reconnectTimer = null;
   let clientId = null;
   let enabled = true;
@@ -912,6 +919,7 @@ if (hasChrome) {
       if (!Number.isFinite(at) || at <= 0) continue;
       const entry = record.entry;
       entry.restored = true;
+      entry.restoredAt = Date.now();
       tabStates.set(tabId, entry);
       restoredAny = true;
     }
@@ -994,15 +1002,38 @@ if (hasChrome) {
       port.postMessage(message);
       return true;
     } catch (error) {
-      lastError = String((error && error.message) || error);
+      const detail = String((error && error.message) || error);
       dropPort();
+      applyFailure(detail);
+      if (bridgeState === "connected") setBridge("waiting", detail);
       scheduleReconnect();
       return false;
     }
   }
 
+  function clearHostUnavailable() {
+    if (!hostUnavailable && reconnectAttempts === 0) return;
+    hostUnavailable = false;
+    reconnectAttempts = 0;
+    backoffMs = BACKOFF_MIN_MS;
+  }
+
+  function setHostUnavailable() {
+    hostUnavailable = true;
+    setBridge("error", "host unavailable", {
+      availability: "unavailable",
+      reason: "Host unavailable — restart Chrome or retry from Settings.",
+      reasonKind: "host-missing"
+    });
+  }
+
   function scheduleReconnect() {
-    if (reconnectTimer || !clientId) return;
+    if (reconnectTimer || !clientId || hostUnavailable) return;
+    if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      setHostUnavailable();
+      return;
+    }
+    reconnectAttempts += 1;
     const delay = backoffMs;
     backoffMs = Math.min(BACKOFF_MAX_MS, Math.round(backoffMs * 1.6));
     reconnectTimer = setTimeout(() => {
@@ -1021,6 +1052,7 @@ if (hasChrome) {
       );
       if (next.bridgeState === "connected") {
         backoffMs = BACKOFF_MIN_MS;
+        reconnectAttempts = 0;
         hungCount = 0;
         appName = message.appName || appName;
       }
@@ -1036,8 +1068,11 @@ if (hasChrome) {
       return;
     }
     if (message.t === "ack") {
+      const canPromote = Boolean(port && bridgeState === "connecting");
+      const next = applyAckResult({ bridgeState, lastError }, message, canPromote);
       if (message.ok) {
         backoffMs = BACKOFF_MIN_MS;
+        reconnectAttempts = 0;
         hungCount = 0;
         ackRetryCount = 0;
         if (ackRetryTimer) {
@@ -1045,7 +1080,7 @@ if (hasChrome) {
           ackRetryTimer = null;
         }
         if (message.appName) appName = message.appName;
-        if (bridgeState !== "connected") {
+        if (canPromote && next.bridgeState === "connected") {
           setBridge("connected", null, {
             availability: "available",
             reason: null,
@@ -1054,7 +1089,6 @@ if (hasChrome) {
         } else persist();
         flushStashed();
       } else {
-        const next = applyAckResult({ bridgeState, lastError }, message);
         lastError = next.lastError;
         lastSentJson = "";
         persist();
@@ -1075,6 +1109,7 @@ if (hasChrome) {
     }
     if (message.t === "pong") {
       backoffMs = BACKOFF_MIN_MS;
+      reconnectAttempts = 0;
       hungCount = 0;
       lastPongAt = Date.now();
       return;
@@ -1089,7 +1124,7 @@ if (hasChrome) {
   }
 
   function ensurePort() {
-    if (!enabled) return;
+    if (!enabled || hostUnavailable) return;
     if (!clientId) {
       setBridge("idle");
       return;
@@ -1142,7 +1177,10 @@ if (hasChrome) {
   function resolvedTabs(now = Date.now()) {
     const out = {};
     for (const [tabId, entry] of [...tabStates]) {
-      if (entry.restored) continue;
+      if (
+        entry.restored &&
+        (!Number.isFinite(entry.restoredAt) || now - entry.restoredAt >= RESTORED_TTL_MS)
+      ) continue;
       const resolved = resolveTab(entry, now);
       if (!resolved) {
         // A handoff hold must keep its frames so the other source can confirm.
@@ -1230,6 +1268,7 @@ if (hasChrome) {
       cancelNoUrlClear(tab.id);
       const entry = entryFor(tab);
       entry.restored = false;
+      delete entry.restoredAt;
       const frameId = frameIdOf(sender);
       const now = Date.now();
       if (frameId === 0) {
@@ -1421,6 +1460,7 @@ if (hasChrome) {
   }
 
   function reconnect() {
+    clearHostUnavailable();
     dropPort();
     lastSentJson = "";
     hasStashed = false;
@@ -1550,6 +1590,7 @@ if (hasChrome) {
   }
 
   if (chromeApi.runtime.onInstalled) chromeApi.runtime.onInstalled.addListener(() => armWatchdog());
+  if (chromeApi.runtime.onStartup) chromeApi.runtime.onStartup.addListener(() => reconnect());
 
   (async () => {
     await loadConfig();

@@ -49,7 +49,8 @@ test("ack ok:false keeps bridge state and records lastError", () => {
   assert.equal(next.lastError, "not connected");
   const connected = applyAckResult(
     { bridgeState: "connecting", lastError: "x" },
-    { ok: true, appName: "Discord" }
+    { ok: true, appName: "Discord" },
+    true
   );
   assert.equal(connected.bridgeState, "connected");
 });
