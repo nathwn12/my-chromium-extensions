@@ -120,10 +120,10 @@
       : KEEPALIVE_MS;
   }
 
-  function report(isKeepalive = false) {
+  function report(isKeepalive = false, options = {}) {
     // A URL change opens a settle window. Media events from the old video may
     // still fire in it; they must not publish stale state after the gone.
-    if (!enabled || settleTimer !== null) return;
+    if (!enabled || (settleTimer !== null && !options.ignoreSettle)) return;
     const state = extract();
     if (!informative(state)) {
       if (lastInformative) {
@@ -161,7 +161,7 @@
 
   document.addEventListener("visibilitychange", () => {
     if (!enabled) return;
-    report(false);
+    report(false, { ignoreSettle: true });
   });
 
   window.addEventListener("popstate", () => {
@@ -238,7 +238,7 @@
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+      if (!document.hidden && typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
       else setTimeout(flush, 0);
     };
     const observer = new MutationObserver(() => {
