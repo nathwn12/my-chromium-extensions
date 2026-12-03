@@ -347,6 +347,8 @@ export function createWorker({
   let hydrated = false;
   let tabsReadable = true;
   let lastIdleStage = null;
+  let activeTabId = null;
+  const audibleTabs = new Map();
 
   function helloMessage() {
     const message = { t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: DEFAULT_TRANSPORT };
@@ -449,6 +451,7 @@ export function createWorker({
         if (!Number.isFinite(at) || at <= 0) continue;
         if (source === SOURCE_CRUNCHY) {
           if (!entry.entry || typeof entry.entry !== "object") continue;
+          entry.entry.restored = true;
           tabs.get(source).set(tabId, entry.entry);
         } else {
           if (!entry.state || typeof entry.state !== "object") continue;
@@ -624,6 +627,7 @@ export function createWorker({
 
   function pruneStale(map, at) {
     for (const [tabId, entry] of map) {
+      if (entry && entry.restored === true) continue;
       const stamp = entry.at ?? entry.updatedAt ?? 0;
       if (at - stamp > TAB_TTL_MS) map.delete(tabId);
     }
@@ -997,9 +1001,10 @@ export function createWorker({
    * Settings-free by construction: two parameters in, one builder call with
    * exactly two arguments. There is no options object in this scope to leak.
    */
-  function crunchyActivity(state, at) {
+  function crunchyActivity(state, at, noTimestamps = false) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
     const activity = buildCrunchy(effective, at);
+    if (noTimestamps && activity?.timestamps) delete activity.timestamps;
     if (activity?.timestamps && effective.paused === false) {
       markTimed(SOURCE_CRUNCHY, effective);
       if (trusted) rememberTotal(SOURCE_CRUNCHY, effective, effective.duration);
@@ -1021,6 +1026,26 @@ export function createWorker({
     return Number.isFinite(position);
   }
 
+  function tabAudible(tabId) {
+    return audibleTabs.get(tabId) !== false;
+  }
+
+  function youtubeStamp(entry) {
+    return entry.rankAt ?? entry.at ?? 0;
+  }
+
+  function pickWinner(candidates) {
+    const live = candidates.filter((candidate) => candidate.card);
+    if (!live.length) return null;
+    const rank = (candidate) => (candidate.paused === false ? 2 : 1);
+    live.sort((a, b) =>
+      (rank(b) - rank(a)) ||
+      (Number(b.active) - Number(a.active)) ||
+      (b.stamp - a.stamp) ||
+      (a.order - b.order));
+    return live[0].source;
+  }
+
   function recompute() {
     const at = now();
     pruneStale(tabs.get(SOURCE_YOUTUBE_MUSIC), at);
@@ -1033,23 +1058,28 @@ export function createWorker({
     const keepPaused = settings.clock === CLOCK_MINIMAL;
     // A warm card is eligible only when the exact current ID can fill its
     // title; an arbitrary title or a stale page ID never promotes a tab.
-    const youtubeEntries = [...tabs.get(SOURCE_YOUTUBE_MUSIC).values()]
-      .filter((entry) => entry.state && (keepPaused || entry.state.paused === false))
-      .map((entry) => ({
-        ...entry,
-        state: withCachedMetadata(SOURCE_YOUTUBE_MUSIC, entry.state),
-      }));
+    const youtubeEntries = [];
+    for (const [tabId, entry] of tabs.get(SOURCE_YOUTUBE_MUSIC)) {
+      if (!entry.state) continue;
+      const state = withCachedMetadata(SOURCE_YOUTUBE_MUSIC, entry.state);
+      if (!keepPaused && state.paused !== false) continue;
+      youtubeEntries.push({ ...entry, tabId, state });
+    }
     const bestYoutube = pickBestYoutubeTab(youtubeEntries);
 
     const crunchyEntries = {};
-    for (const [tabId, entry] of tabs.get(SOURCE_CRUNCHY)) crunchyEntries[tabId] = resolveTab(entry, at);
+    for (const [tabId, entry] of tabs.get(SOURCE_CRUNCHY)) {
+      const resolved = resolveTab(entry, at);
+      if (resolved) crunchyEntries[tabId] = { ...resolved, restored: entry.restored === true };
+    }
     const bestCrunchy = pickCrunchyTab(crunchyEntries);
-    const crunchyUsable = Boolean(bestCrunchy) && !bestCrunchy.adBreak &&
-      bestCrunchy.paused === false;
+    const crunchyPresence = bestCrunchy;
+    const crunchyUsable = Boolean(crunchyPresence) && !crunchyPresence.adBreak &&
+      crunchyPresence.paused === false;
 
     const playing = bestYoutube && !bestYoutube.restored && validPlayingSample(bestYoutube.state)
       ? bestYoutube.state
-      : crunchyUsable && validPlayingSample(bestCrunchy) ? bestCrunchy : null;
+      : crunchyUsable && validPlayingSample(crunchyPresence) ? crunchyPresence : null;
     const stage = evaluateListenSession(playing, at);
     const firstClear = stage === "clear" && lastIdleStage !== "clear";
     lastIdleStage = stage;
@@ -1058,10 +1088,32 @@ export function createWorker({
     // last sample is paused, until the 30 s stop window expires.
     const keepSessionClock = settings.clock === CLOCK_MINIMAL && anchorMs !== null;
 
-    desired[SOURCE_YOUTUBE_MUSIC] = stage === "clear" ? null
-      : bestYoutube ? youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock, Boolean(bestYoutube.restored)) : null;
-    desired[SOURCE_CRUNCHY] = stage === "clear" ? null
-      : crunchyUsable ? crunchyActivity(bestCrunchy, at) : null;
+    const youtubeCard = stage === "clear" || !bestYoutube ? null
+      : youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock, Boolean(bestYoutube.restored));
+    const crunchyCard = stage === "clear" || !crunchyUsable ? null
+      : crunchyActivity(crunchyPresence, at, Boolean(bestCrunchy.restored));
+
+    const winner = pickWinner([
+      {
+        source: SOURCE_YOUTUBE_MUSIC,
+        card: youtubeCard,
+        paused: !bestYoutube || bestYoutube.state.paused !== false || !tabAudible(bestYoutube.tabId),
+        active: Boolean(bestYoutube) && activeTabId !== null && bestYoutube.tabId === activeTabId,
+        stamp: bestYoutube ? youtubeStamp(bestYoutube) : 0,
+        order: 0,
+      },
+      {
+        source: SOURCE_CRUNCHY,
+        card: crunchyCard,
+        paused: !crunchyPresence || crunchyPresence.paused !== false || !tabAudible(bestCrunchy.tabId),
+        active: Boolean(bestCrunchy) && activeTabId !== null && bestCrunchy.tabId === activeTabId,
+        stamp: bestCrunchy ? bestCrunchy.rankAt ?? bestCrunchy.updatedAt ?? 0 : 0,
+        order: 1,
+      },
+    ]);
+
+    desired[SOURCE_YOUTUBE_MUSIC] = winner === SOURCE_YOUTUBE_MUSIC ? youtubeCard : null;
+    desired[SOURCE_CRUNCHY] = winner === SOURCE_CRUNCHY ? crunchyCard : null;
 
     persist();
     push(firstClear);
@@ -1078,6 +1130,16 @@ export function createWorker({
     const url = typeof state.pageUrl === "string" && state.pageUrl ? state.pageUrl : tab.url;
     if (sourceForUrl(url) !== SOURCE_YOUTUBE_MUSIC) return;
     const at = now();
+    const previous = tabs.get(SOURCE_YOUTUBE_MUSIC).get(tab.id);
+    const incomingAt = typeof state.at === "number" && Number.isFinite(state.at) ? state.at : null;
+    const storedAt = previous && previous.state &&
+      typeof previous.state.at === "number" && Number.isFinite(previous.state.at)
+      ? previous.state.at
+      : null;
+    const storedReceipt = previous ? (previous.at ?? previous.rankAt ?? 0) : 0;
+    const clockMovedBackward = at < storedReceipt;
+    if (incomingAt !== null && storedAt !== null && incomingAt < storedAt &&
+        !clockMovedBackward && !(storedAt < at - SAMPLE_SKEW_MS)) return;
     tabs.get(SOURCE_YOUTUBE_MUSIC).set(tab.id, { state, at, rankAt: at });
     recompute();
   }
@@ -1091,6 +1153,7 @@ export function createWorker({
     if (!state || typeof state !== "object") return;
     const tabUrl = tab.url || "";
     if (sourceForUrl(tabUrl) !== SOURCE_CRUNCHY) return;
+    const at = now();
     const carriesData = state.hasVideo === true || [
       "series", "episodeTitle", "seasonNumber", "episodeNumber", "artworkUrl",
       "seriesUrl", "episodeUrl", "synopsis",
@@ -1099,6 +1162,15 @@ export function createWorker({
 
     const bucket = tabs.get(SOURCE_CRUNCHY);
     let entry = bucket.get(tab.id);
+    const previousEntry = entry;
+    const incomingAt = typeof state.at === "number" && Number.isFinite(state.at) ? state.at : null;
+    const storedAt = previousEntry && typeof previousEntry.stateAt === "number"
+      ? previousEntry.stateAt
+      : null;
+    const storedReceipt = previousEntry ? (previousEntry.rankAt ?? previousEntry.updatedAt ?? 0) : 0;
+    const clockMovedBackward = at < storedReceipt;
+    if (incomingAt !== null && storedAt !== null && incomingAt < storedAt &&
+        !clockMovedBackward && !(storedAt < at - SAMPLE_SKEW_MS)) return;
     if (!entry) {
       entry = { tabId: tab.id, top: null, frames: {}, pageUrl: tabUrl, updatedAt: 0, rankAt: 0 };
       bucket.set(tab.id, entry);
@@ -1106,7 +1178,7 @@ export function createWorker({
     if (tabUrl) entry.pageUrl = tabUrl;
     const frameId = sender && Number.isFinite(sender.frameId) ? sender.frameId : 0;
     const trusted = frameId === 0 || isTrustedFrameUrl(sender.url, tabUrl);
-    mergeFrame(entry, {
+    entry = mergeFrame(entry, {
       frameId,
       series: trusted ? state.series ?? null : null,
       episodeTitle: trusted ? state.episodeTitle ?? null : null,
@@ -1126,6 +1198,13 @@ export function createWorker({
       keepalive: state.keepalive === true,
       receivedAt: now(),
     });
+    if (state.keepalive !== true) {
+      const pos = state.position;
+      const finitePos = pos !== null && pos !== undefined && pos !== "" && Number.isFinite(Number(pos));
+      if (finitePos) entry.restored = false;
+    }
+    if (incomingAt !== null) entry.stateAt = incomingAt;
+    else if (previousEntry && typeof previousEntry.stateAt === "number") entry.stateAt = previousEntry.stateAt;
     recompute();
   }
 
@@ -1155,9 +1234,27 @@ export function createWorker({
   }
 
   function handleTabRemoved(tabId) {
+    audibleTabs.delete(tabId);
+    if (activeTabId === tabId) activeTabId = null;
     let changed = false;
     for (const source of SOURCES) if (tabs.get(source).delete(tabId)) changed = true;
     if (changed) recompute();
+  }
+
+  function handleTabActivated(tabId) {
+    if (!Number.isInteger(tabId) || tabId === activeTabId) return;
+    activeTabId = tabId;
+    if (hydrated) recompute();
+  }
+
+  function handleTabUpdated(tabId, changeInfo) {
+    if (!changeInfo || typeof changeInfo !== "object" || !("audible" in changeInfo)) return;
+    const tracked = SOURCES.some((source) => tabs.get(source).has(tabId));
+    if (!tracked) return;
+    const next = changeInfo.audible === true;
+    if (audibleTabs.get(tabId) === next) return;
+    audibleTabs.set(tabId, next);
+    if (hydrated) recompute();
   }
 
   function handleAlarm(alarm) {
@@ -1283,6 +1380,14 @@ export function createWorker({
 
   async function start() {
     await loadConfig();
+    if (api.tabs?.query && activeTabId === null) {
+      try {
+        const activeTabs = await api.tabs.query({ active: true, currentWindow: true });
+        if (Array.isArray(activeTabs) && activeTabs.length && Number.isInteger(activeTabs[0].id)) {
+          activeTabId = activeTabs[0].id;
+        }
+      } catch (_) {}
+    }
     armWatchdog();
     // Open the local host as soon as the switches are known. Cache and tab
     // hydration stay local and finish before the first card is built, so no
@@ -1302,6 +1407,8 @@ export function createWorker({
     handleState,
     handleGone,
     handleTabRemoved,
+    handleTabActivated,
+    handleTabUpdated,
     handleAlarm,
     handleStorageChange,
   };
@@ -1321,6 +1428,12 @@ export function wire(worker, api) {
     worker.handleMessage(message, sender, sendResponse)
   );
   if (api.tabs?.onRemoved) api.tabs.onRemoved.addListener((tabId) => worker.handleTabRemoved(tabId));
+  if (api.tabs?.onActivated) {
+    api.tabs.onActivated.addListener((info) => worker.handleTabActivated(info ? info.tabId : undefined));
+  }
+  if (api.tabs?.onUpdated) {
+    api.tabs.onUpdated.addListener((tabId, changeInfo) => worker.handleTabUpdated(tabId, changeInfo));
+  }
   if (api.alarms?.onAlarm) api.alarms.onAlarm.addListener((alarm) => worker.handleAlarm(alarm));
   if (api.storage?.onChanged) api.storage.onChanged.addListener((changes, area) => worker.handleStorageChange(changes, area));
   return worker;

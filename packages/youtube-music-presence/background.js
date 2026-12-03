@@ -804,16 +804,14 @@ export function createWorker({
     recompute();
   }
 
-  function handleGone(message, sender) {
+  function handleGone(_message, sender) {
     if (!api) return;
     const tab = sender && sender.tab;
     if (!tab || tab.id === undefined) return;
     if (sender.id !== api.runtime.id) return;
-    if (message.source !== undefined && message.source !== SOURCE_YOUTUBE_MUSIC) {
-      tabs.delete(tab.id);
-      return;
-    }
-    if (tabs.delete(tab.id)) recompute();
+    if (sender.frameId !== undefined && sender.frameId !== 0) return;
+    if (!tabs.delete(tab.id)) return;
+    recompute();
   }
 
   function handleTabRemoved(tabId) {

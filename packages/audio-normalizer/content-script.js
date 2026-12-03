@@ -50,7 +50,7 @@
   }
 
   /** @type {{
-   *   hostname: string, siteKey: string, enabled: boolean, gainDb: number,
+   *   hostname: string, siteKey: string, hostKeyChanged: boolean, enabled: boolean, gainDb: number,
    *   excluded: boolean, seen: boolean,
    *   injected: boolean, hookAlive: boolean, hookPresent: boolean,
    *   hookActive: boolean, hookProcessing: boolean, unprocessed: number, injecting: boolean, injectStartedAt: number,
@@ -66,6 +66,7 @@
   const state = {
     hostname: '',
     siteKey: '',
+    hostKeyChanged: false,
     enabled: false,
     gainDb: contentShared.DEFAULT_GAIN_DB,
     excluded: false,
@@ -126,6 +127,24 @@
   registerStorageExclusionSignal();
   void bootstrap('init');
 
+  async function resetHookForHostChange() {
+    state.hostKeyChanged = false;
+    clearPendingStart();
+    clearActivationRetry();
+    stopSpaWatch();
+    state.transient = null;
+    state.excluded = false;
+    state.injected = false;
+    state.hookPresent = false;
+    state.hookAlive = false;
+    state.hookActive = false;
+    state.hookProcessing = false;
+    state.unprocessed = 0;
+    state.injecting = false;
+    state.stopSent = false;
+    await sendHookControl('destroy');
+  }
+
   /**
    * Resolve this frame's stored truth, then install. No listener, observer or
    * timer exists before the answer arrives; an excluded host, an unreadable
@@ -134,7 +153,9 @@
    */
   async function bootstrap(reason) {
     refreshLocationState();
+    const siteKeyChanged = state.hostKeyChanged;
     console.log('[cs] bootstrapping on:', state.hostname, location.href);
+    if (siteKeyChanged) await resetHookForHostChange();
     if (!state.siteKey) {
       console.log('[cs] no hostname, skipping');
       return;
@@ -148,7 +169,9 @@
     }
     state.bootstrapError = '';
     const config = outcome.config;
-    if (armDecision === 'pending') {
+    if (siteKeyChanged) {
+      armDecision = (config.enabled || config.seen) && !config.excluded ? 'allowed' : 'denied';
+    } else if (armDecision === 'pending') {
       armDecision = (config.enabled || config.seen) && !config.excluded ? 'allowed' : 'denied';
     } else if (armDecision === 'denied' && !arrivedAtDocumentStart) {
       // Explicit late injection into an already-playing document. Only a
@@ -189,8 +212,11 @@
   }
 
   function refreshLocationState() {
+    const previousSiteKey = state.siteKey;
     state.hostname = contentShared.extractHostname(location.href);
     state.siteKey = contentShared.getSiteKey(state.hostname);
+    if (previousSiteKey && previousSiteKey !== state.siteKey) state.hostKeyChanged = true;
+    return previousSiteKey;
   }
 
   /**
@@ -386,12 +412,14 @@
    */
   async function readStoredConfig() {
     const perKey = contentShared.siteStorageKey(state.siteKey);
+    const wwwKey = contentShared.wwwAliasStorageKey(state.siteKey);
     const ancestorKeys = contentShared.ancestorSiteKeys(state.siteKey)
       .map((key) => contentShared.siteStorageKey(key))
       .filter(Boolean);
     /** @type {string[]} */
     const keys = ['activeSites', 'siteSettings', 'siteToggles'];
     if (perKey) keys.push(perKey);
+    if (wwwKey && wwwKey !== perKey) keys.push(wwwKey);
     for (const key of ancestorKeys) {
       if (key !== perKey) keys.push(key);
     }
@@ -416,6 +444,12 @@
     const perValue = perKey ? stored[perKey] : undefined;
     if (perValue && typeof perValue === 'object') {
       const rec = contentShared.normalizeSiteRecord(perValue);
+      rememberExclusion(state.siteKey, rec.excluded);
+      return withExcluded(rec, true);
+    }
+    const wwwValue = wwwKey && wwwKey !== perKey ? stored[wwwKey] : undefined;
+    if (wwwValue && typeof wwwValue === 'object') {
+      const rec = contentShared.normalizeSiteRecord(wwwValue);
       rememberExclusion(state.siteKey, rec.excluded);
       return withExcluded(rec, true);
     }
@@ -799,7 +833,9 @@
    */
   async function sync(reason) {
     refreshLocationState();
+    const siteKeyChanged = state.hostKeyChanged;
     if (state.detached) return;
+    if (siteKeyChanged) await resetHookForHostChange();
     if (!state.siteKey) {
       clearPendingStart();
       clearActivationRetry();
@@ -821,6 +857,9 @@
     try {
       const config = await readStoredConfig();
       if (state.detached) return;
+      if (siteKeyChanged) {
+        armDecision = (config.enabled || config.seen) && !config.excluded ? 'allowed' : 'denied';
+      }
       if (!config.known && !state.transient) {
         state.enabled = false;
         state.hookAlive = false;

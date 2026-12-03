@@ -173,10 +173,12 @@ function createContentEnv() {
   class StubWorkletNode {
     constructor() {
       this.port = { postMessage() {} };
+      StubWorkletNode.instances.push(this);
     }
     connect() {}
     disconnect() {}
   }
+  StubWorkletNode.instances = [];
 
   const runtimeHandlers = [];
   globalThis.chrome = {
@@ -305,6 +307,7 @@ function createContentEnv() {
     restoreTimers,
     stubObservers,
     queryCalls: () => queryCalls,
+    StubWorkletNode: StubWorkletNode,
   };
 }
 
@@ -360,6 +363,33 @@ async function main() {
 
   console.log('ok   attach mutes the element and slows playback');
   const rateAtAttach = media.playbackRate;
+
+  const liveNode = env.StubWorkletNode.instances[env.StubWorkletNode.instances.length - 1];
+  check(
+    'processorerror: setup reports Active',
+    env.queryLive().text === 'Active.',
+    'status=' + env.queryLive().text
+  );
+  liveNode.onprocessorerror();
+  check(
+    'a processor error unmutes the element',
+    media.muted === false,
+    'muted=' + media.muted
+  );
+  check(
+    'a processor error stops reporting Active',
+    env.queryLive().text !== 'Active.',
+    'status=' + env.queryLive().text
+  );
+  for (let i = 0; i < 40 && !(media.muted === true && media.playbackRate === 0.8); i++) {
+    await env.settle(2);
+    env.runTimers(50);
+  }
+  check(
+    'a processor error re-attaches once',
+    media.muted === true && media.playbackRate === 0.8,
+    'muted=' + media.muted + ' rate=' + media.playbackRate
+  );
 
   const hookSource = fs.readFileSync(path.join(__dirname, '..', 'page-hook.js'), 'utf8');
   check(
@@ -1974,10 +2004,10 @@ async function main() {
   );
 
   check(
-    'Z10 watchdog gated on visibility + playing (static)',
-    src.indexOf("document.visibilityState === 'hidden'") !== -1 &&
+    'Z10 watchdog no longer gates on visibility, keeps the playing gate (static)',
+    src.indexOf("document.visibilityState === 'hidden'") === -1 &&
       src.indexOf('anyPlaying') !== -1,
-    'no visibility/playing gate in watchdog'
+    'watchdog still gates on visibility'
   );
 
   const attachBlock = (src.match(/function ensureAttached\(controller\) \{[\s\S]*?\n  \}/) || [])[0] || '';

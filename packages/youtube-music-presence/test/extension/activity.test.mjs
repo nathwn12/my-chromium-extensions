@@ -787,6 +787,17 @@ test("a non-1x state never invents timestamps", () => {
   }
 });
 
+test("an item longer than 30 minutes publishes elapsed time without an end", () => {
+  const activity = buildActivity(musicState({ duration: 1801, position: 900 }), NOW);
+  assert.deepEqual(activity.timestamps, { start: NOW_SECONDS - 900 });
+  assert.equal("end" in activity.timestamps, false);
+});
+
+test("30 minutes exactly still carries an end", () => {
+  const activity = buildActivity(musicState({ duration: 1800, position: 900 }), NOW);
+  assert.equal(activity.timestamps.end, activity.timestamps.start + 1800);
+});
+
 test("clampText collapses whitespace, rejects short text and caps length", () => {
   assert.equal(clampText("  a   b  "), "a b");
   assert.equal(clampText("a"), null);

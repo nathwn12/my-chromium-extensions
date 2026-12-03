@@ -352,7 +352,7 @@ test('subdomain rule: h === key || h.endsWith("." + key)', () => {
   assert.equal(sharedApi.hostMatchesSiteKey('nottiktok.com', 'tiktok.com'), false);
   assert.equal(sharedApi.hostMatchesSiteKey('www.tiktok.com:443', 'tiktok.com'), true);
   assert.equal(sharedApi.hostMatchesSiteKey('www.tiktok.com', 'www.tiktok.com'), true);
-  assert.equal(sharedApi.hostMatchesSiteKey('tiktok.com', 'www.tiktok.com'), false);
+  assert.equal(sharedApi.hostMatchesSiteKey('tiktok.com', 'www.tiktok.com'), true);
   assert.equal(sharedApi.hostMatchesSiteKey('localhost:3000', 'localhost'), true);
 });
 
@@ -364,9 +364,9 @@ test('subdomain rule: isHostExcluded scans a cached key list', () => {
 });
 
 test('ancestorSiteKeys lists parents nearest-first, never itself', () => {
-  assert.deepEqual(sharedApi.ancestorSiteKeys('a.b.example.com'), ['b.example.com', 'example.com', 'com']);
-  assert.deepEqual(sharedApi.ancestorSiteKeys('www.tiktok.com'), ['tiktok.com', 'com']);
-  assert.deepEqual(sharedApi.ancestorSiteKeys('example.com'), ['com']);
+  assert.deepEqual(sharedApi.ancestorSiteKeys('a.b.example.com'), ['b.example.com', 'example.com']);
+  assert.deepEqual(sharedApi.ancestorSiteKeys('www.tiktok.com'), []);
+  assert.deepEqual(sharedApi.ancestorSiteKeys('example.com'), []);
   assert.deepEqual(sharedApi.ancestorSiteKeys('localhost'), []);
 });
 
@@ -379,7 +379,7 @@ test('normalization: trailing dot before the port, unicode hosts, and bare-key a
   assert.equal(sharedApi.getSiteKey('bücher.example'), 'xn--bcher-kva.example');
   assert.equal(sharedApi.hostMatchesSiteKey('www.bücher.example', 'xn--bcher-kva.example'), true);
 
-  assert.deepEqual(sharedApi.ancestorSiteKeys('foo.localhost'), ['localhost']);
+  assert.deepEqual(sharedApi.ancestorSiteKeys('foo.localhost'), []);
   assert.equal(sharedApi.isHostExcluded('foo.localhost', ['localhost']), true);
   assert.equal(sharedApi.isHostExcluded('example.com', ['com']), true);
   assert.equal(sharedApi.isHostExcluded('nottiktok.com', ['tiktok.com']), false);
@@ -389,8 +389,8 @@ test('excludeMatches pattern derivation', () => {
   assert.equal(sharedApi.siteExcludeMatchPattern('tiktok.com'), '*://*.tiktok.com/*');
   assert.deepEqual(
     sharedApi.siteExcludeMatchPatterns(['tiktok.com', 'www.tiktok.com', 'tiktok.com']),
-    ['*://*.tiktok.com/*', '*://*.www.tiktok.com/*'],
-    'deduped, one pattern per key',
+    ['*://*.tiktok.com/*'],
+    'www aliases collapse into one key',
   );
   assert.deepEqual(sharedApi.siteExcludeMatchPatterns(['localhost']), ['*://localhost/*']);
   assert.deepEqual(sharedApi.siteExcludeMatchPatterns(['127.0.0.1']), ['*://127.0.0.1/*']);

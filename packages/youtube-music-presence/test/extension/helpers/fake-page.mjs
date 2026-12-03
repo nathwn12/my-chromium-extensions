@@ -427,7 +427,28 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
 
   const intervals = new Map();
   const timeouts = new Map();
+  const mutationObservers = [];
   let seq = 0;
+
+  class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observeCalls = [];
+      this.disconnected = false;
+      mutationObservers.push(this);
+    }
+    observe(target, options) {
+      this.target = target;
+      this.observeCalls.push({ target, options: structuredClone(options ?? {}) });
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    trigger() {
+      if (this.disconnected) return;
+      this.callback([{ type: "childList" }], this);
+    }
+  }
 
   const sandbox = {
     document: page.doc,
@@ -436,6 +457,7 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
     navigator: page.navigator,
     top,
     chrome,
+    MutationObserver: FakeMutationObserver,
     setInterval(fn, ms) {
       seq += 1;
       intervals.set(seq, { fn, ms, active: true });
@@ -463,6 +485,7 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
   return {
     messages,
     page,
+    mutationObservers,
     /** Run every live interval callback once (the 1 s poll). */
     poll() {
       for (const entry of intervals.values()) {

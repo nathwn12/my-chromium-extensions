@@ -923,6 +923,25 @@ test("a tab-scoped gone clears Music presence", async () => {
   assert.equal(frames.at(-1).activity, null);
 });
 
+test("a gone with a null source still clears presence", async () => {
+  const { chrome, clock, port } = await boot();
+  connect(port);
+  sendState(chrome, 1, musicState());
+  assert.equal(activities(port).length, 1);
+
+  clock.advance(1000);
+  chrome.runtime.onMessage.fire(
+    { t: "ytmp-gone", source: null, scope: "tab" },
+    sender(1, "https://music.youtube.com/"),
+    () => {}
+  );
+  clock.advance(1000);
+  const frames = activities(port);
+  assert.equal(frames.length, 2);
+  assert.equal(frames.at(-1).source, "youtube-music");
+  assert.equal(frames.at(-1).activity, null);
+});
+
 test("a closed tab drops its state", async () => {
   const { chrome, clock, port } = await boot();
   connect(port);

@@ -4,6 +4,8 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-03
+
 ## [1.2.0] - 2026-11-30
 
 - All activity frames — clears and forced republishes included — share a five-per-20-second budget with at least one second between sends. A new track still jumps ahead of the pacing floor, but never past that hard gap.

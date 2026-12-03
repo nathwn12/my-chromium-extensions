@@ -88,6 +88,7 @@ export function pickBestTab(tabs) {
 /** Drop frames that stopped reporting more than 120s ago. */
 export function pruneFrames(entry, now = Date.now()) {
   if (!entry) return entry;
+  if (entry.restored === true) return entry;
   if (entry.top && now - entry.top.receivedAt > FRAME_TTL_MS) entry.top = null;
   const frames = entry.frames || {};
   for (const key of Object.keys(frames)) {

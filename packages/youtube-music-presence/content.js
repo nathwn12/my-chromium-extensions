@@ -44,6 +44,7 @@
   const FRESH_POSITION_SECONDS = 2;
   /** A clock-only total under this many seconds cannot be a real new track. */
   const MIN_HANDOVER_TOTAL_SECONDS = 10;
+  const MUTATION_MIN_GAP_MS = 150;
 
   let lastHref = href();
   let lastSource = null;
@@ -58,6 +59,11 @@
   let settleTimer = null;
   let staleTimer = null;
   let pollTimer = null;
+  let playerObserver = null;
+  let observedBar = null;
+  let mutationFrame = null;
+  let mutationTimer = null;
+  let lastMutationTickAt = 0;
   let enabled = true;
 
   function href() {
@@ -432,6 +438,7 @@
 
   function onSpaNavigation() {
     checkUrl();
+    watchPlayerBar();
     if (settleTimer === null) reportNow();
   }
 
@@ -521,6 +528,46 @@
     return Math.abs(rate - 1) > RATE_EPSILON;
   }
 
+  function runMutationTick() {
+    mutationTimer = null;
+    lastMutationTickAt = Date.now();
+    tick();
+  }
+
+  function scheduleMutationTick() {
+    if (mutationTimer !== null) return;
+    const wait = Math.max(0, MUTATION_MIN_GAP_MS - (Date.now() - lastMutationTickAt));
+    mutationTimer = setTimeout(runMutationTick, wait);
+  }
+
+  function watchPlayerBar() {
+    if (!enabled || typeof MutationObserver !== "function") return;
+    const bar = document.querySelector("ytmusic-player-bar");
+    if (!bar || bar === observedBar) return;
+    if (playerObserver) playerObserver.disconnect();
+    observedBar = bar;
+    playerObserver = new MutationObserver(scheduleMutationTick);
+    playerObserver.observe(bar, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["href", "title", "aria-label"]
+    });
+  }
+
+  function stopPlayerObserver() {
+    if (playerObserver) playerObserver.disconnect();
+    playerObserver = null;
+    observedBar = null;
+    if (mutationFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(mutationFrame);
+    mutationFrame = null;
+    if (mutationTimer !== null) {
+      clearTimeout(mutationTimer);
+      mutationTimer = null;
+    }
+  }
+
   function startPoll() {
     if (!enabled || pollTimer !== null) return;
     pollTimer = setInterval(tick, POLL_MS);
@@ -543,9 +590,11 @@
     enabled = value;
     if (!enabled) {
       stopPoll();
+      stopPlayerObserver();
       return;
     }
     startPoll();
+    watchPlayerBar();
     reportNow();
   }
 
@@ -569,6 +618,7 @@
   function tick() {
     if (!enabled) return;
     checkUrl();
+    watchPlayerBar();
     const state = readState();
     if (!showable(state)) {
       gone();
@@ -610,9 +660,14 @@
   watchEnabled();
   startPoll();
 
-  if (document.readyState === "complete" || document.readyState === "interactive") {
+  function startReporting() {
+    watchPlayerBar();
     reportNow();
+  }
+
+  if (document.readyState === "complete" || document.readyState === "interactive") {
+    startReporting();
   } else {
-    document.addEventListener("DOMContentLoaded", reportNow, { once: true });
+    document.addEventListener("DOMContentLoaded", startReporting, { once: true });
   }
 })();

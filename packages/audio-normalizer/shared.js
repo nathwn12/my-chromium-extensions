@@ -11,6 +11,10 @@
   const MIN_GAIN_DB = -12;
   const MAX_GAIN_DB = 12;
   const GAIN_STEP_DB = 0.5;
+  const MULTI_LABEL_SUFFIXES = new Set([
+    'co.uk', 'co.jp', 'com.au', 'com.br', 'com.mx', 'com.tr',
+    'net.au', 'org.au', 'org.uk', 'ac.uk',
+  ]);
 
   function extractHostname(url) {
     try {
@@ -42,7 +46,7 @@
   }
 
   function getSiteKey(hostname) {
-    return normalizeHostname(hostname);
+    return normalizeHostname(hostname).replace(/^www\./, '');
   }
 
   function getLegacySiteKey(hostname) {
@@ -59,10 +63,8 @@
     }
 
     const suffix = parts.slice(-2).join('.');
-    if (suffix === 'co.uk' || suffix === 'co.jp' || suffix === 'com.au' || suffix === 'com.br' || suffix === 'com.mx' || suffix === 'com.tr' || suffix === 'net.au' || suffix === 'org.au' || suffix === 'org.uk' || suffix === 'ac.uk') {
-      if (parts.length >= 3) {
-        return parts.slice(-3).join('.');
-      }
+    if (MULTI_LABEL_SUFFIXES.has(suffix)) {
+      return parts.slice(-3).join('.');
     }
 
     return parts.slice(-2).join('.');
@@ -93,6 +95,11 @@
     const normalized = getSiteKey(siteKey);
     if (!normalized) return '';
     return SITE_KEY_PREFIX + normalized;
+  }
+
+  function wwwAliasStorageKey(siteKey) {
+    const key = getSiteKey(siteKey);
+    return key ? SITE_KEY_PREFIX + 'www.' + key : '';
   }
 
   function legacySiteStorageKey(siteKey) {
@@ -126,9 +133,16 @@
     const parts = host.split('.').filter(Boolean);
     const out = [];
     for (let i = 1; i < parts.length; i += 1) {
-      out.push(parts.slice(i).join('.'));
+      const candidate = parts.slice(i).join('.');
+      if (isKeepableAncestor(candidate)) out.push(candidate);
     }
     return out;
+  }
+
+  function isKeepableAncestor(siteKey) {
+    const parts = siteKey.split('.').filter(Boolean);
+    if (parts.length < 2) return false;
+    return !(parts.length < 3 && MULTI_LABEL_SUFFIXES.has(parts.slice(-2).join('.')));
   }
 
   function matchPatternFor(siteKey, wildcard) {
@@ -400,6 +414,7 @@
     getPopupIndicator,
     SITE_KEY_PREFIX,
     siteStorageKey,
+    wwwAliasStorageKey,
     legacySiteStorageKey,
     isSiteStorageKey,
     siteKeyFromStorageKey,

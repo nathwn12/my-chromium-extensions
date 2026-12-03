@@ -320,8 +320,20 @@ test('item6: legacy collapsed record migrates to the full key on first write', a
   const got = await bg.sendMessage({ type: 'GET_SITE_STATE', hostname: 'www.youtube.com' });
   assert.equal(got.enabled, true);
   assert.equal(got.gainDb, 4);
-  assert.ok(storage._get('site:www.youtube.com'), 'first write migrates to the full key');
-  assert.equal(storage._get('site:www.youtube.com').gainDb, 4);
+  assert.ok(storage._get('site:youtube.com'), 'first write migrates to the bare key');
+  assert.equal(storage._get('site:youtube.com').gainDb, 4);
+});
+
+test('item6: a bare key adopts a legacy www record on read without deleting it', async () => {
+  const storage = createStore({
+    'site:www.youtube.com': { enabled: true, gainDb: 5, seq: 2, mirror: true },
+  });
+  const bg = loadBackground(storage, 'https://youtube.com/watch');
+  const got = await bg.sendMessage({ type: 'GET_SITE_STATE', hostname: 'youtube.com' });
+  assert.equal(got.enabled, true);
+  assert.equal(got.gainDb, 5);
+  assert.ok(storage._get('site:www.youtube.com'), 'the legacy www record is kept');
+  assert.equal(storage._get('site:youtube.com').gainDb, 5, 'adopted under the bare key');
 });
 
 test('item2: content script covers opaque-origin iframes', () => {

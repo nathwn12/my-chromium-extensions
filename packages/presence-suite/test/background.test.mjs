@@ -130,7 +130,11 @@ test("one tab id can hold both sources without overwriting either", async () => 
   assert.ok(snapshot, "tabs were snapshotted to session storage");
   assert.ok(snapshot.values[TABS_KEY][SOURCE_YOUTUBE_MUSIC]["7"], "youtube tab kept");
   assert.ok(snapshot.values[TABS_KEY][SOURCE_CRUNCHY]["7"], "crunchy tab kept on the same id");
-  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC].details, "Track Name");
+  assert.equal(snapshot.values[TABS_KEY][SOURCE_YOUTUBE_MUSIC]["7"].state.title, "Track Name", "youtube tab state is intact");
+  const activities = worker.status().activities;
+  const live = [SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC].filter((source) => activities[source] !== null);
+  assert.equal(live.length, 1, "exactly one source owns the card");
+  assert.equal(activities[SOURCE_CRUNCHY].details, "Series Name", "the newest source owns the card");
 });
 
 test("presence-get-status answers with the shared status payload", () => {
@@ -175,6 +179,56 @@ function sendMusic(worker, state, url = WATCH) {
     { id: "extension-under-test", frameId: 0, url, tab: { id: 7, url } }
   );
 }
+
+const CRUNCHY_URL = "https://www.crunchyroll.com/watch/G6VU774M5/episode";
+
+function sendCrunchyPlaying(worker) {
+  worker.handleMessage(
+    {
+      t: "presence-state",
+      source: SOURCE_CRUNCHY,
+      state: {
+        series: "Series", episodeTitle: "Episode", seasonNumber: 1, episodeNumber: 2,
+        hasVideo: true, paused: false, duration: 120, position: 10, visible: true,
+      },
+    },
+    { id: "extension-under-test", frameId: 0, url: CRUNCHY_URL, tab: { id: 8, url: CRUNCHY_URL } }
+  );
+}
+
+test("two playing sources publish exactly one card, the newest", async () => {
+  const chrome = fakeChrome();
+  let clock = Date.now();
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  const activities = () => worker.status().activities;
+  const live = () => [SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC]
+    .filter((source) => activities()[source] !== null);
+
+  sendMusic(worker, musicState({ at: clock }));
+  assert.deepEqual(live(), [SOURCE_YOUTUBE_MUSIC]);
+
+  clock += 1_000;
+  sendCrunchyPlaying(worker);
+  assert.deepEqual(live(), [SOURCE_CRUNCHY], "the newest playing source wins");
+  assert.equal(activities()[SOURCE_YOUTUBE_MUSIC], null, "the losing card is cleared");
+});
+
+test("a late YouTube state older than the stored sample is ignored", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  const details = () => worker.status().activities[SOURCE_YOUTUBE_MUSIC]?.details ?? null;
+
+  sendMusic(worker, musicState({ title: "New", at: clock }));
+  assert.equal(details(), "New");
+
+  clock += 1_000;
+  sendMusic(worker, musicState({ title: "Old", at: clock - 5_000 }));
+  assert.equal(details(), "New", "an older sample cannot resurrect the previous track");
+  assert.equal(worker.status().activities[SOURCE_CRUNCHY], null);
+});
 
 test("minimal clock keeps one anchor across a loop, pause and song change while playback continues", async () => {
   const chrome = fakeChrome();

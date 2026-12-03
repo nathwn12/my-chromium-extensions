@@ -44,7 +44,7 @@ function createWorld() {
     setInterval: (fn, ms) => { const id = intervals.length + 1; intervals.push({ fn, ms, id }); return id; },
     clearInterval: (id) => { const i = intervals.findIndex((t) => t.id === id); if (i >= 0) intervals.splice(i, 1); },
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
-    location: { get href() { return hrefHolder.value; }, hostname: 'example.com' },
+    location: { get href() { return hrefHolder.value; }, get hostname() { return new URL(hrefHolder.value).hostname; } },
     history: isoHistory,
     window: busWindow,
     chrome: {
@@ -120,7 +120,7 @@ function createWorld() {
       querySelectorAll: () => [],
       addEventListener() {}, removeEventListener() {},
     },
-    location: { get href() { return hrefHolder.value; }, hostname: 'example.com' },
+    location: { get href() { return hrefHolder.value; }, get hostname() { return new URL(hrefHolder.value).hostname; } },
     history: mainHistory,
     Element: FakeMedia, HTMLMediaElement: FakeMedia, AudioNode: FakeNode,
     AudioContext: FakeContext, OfflineAudioContext: FakeContext, AudioWorkletNode: FakeWorkletNode,
@@ -166,6 +166,23 @@ test('MAIN pushState signal drives the content script; fallback covers missed na
   await sleep(2250);
   assert.ok(countSync(w.runtimeCalls) > beforeFallback, 'the 2 s fallback rescues a navigation with no signal');
   assert.ok(w.intervals.some((t) => t.ms === 2000), 'the fallback interval is 2 s');
+});
+
+test('cross-host SPA navigation destroys the previous hook and applies no gain to the new host', async () => {
+  const w = createWorld();
+  await sleep(80);
+  w.main.__tnHookV6('start', { gainDb: 4, workletUrl: WORKLET_URL });
+  await sleep(80);
+
+  w.hrefHolder.value = 'https://other.example/watch';
+  w.busWindow.postMessage({ channel: 'tab-normalizer-v5', type: 'tn-spa-navigation' });
+  await sleep(150);
+
+  const destroyIndex = w.runtimeCalls.findIndex((m) => m && m.type === 'CONTROL_HOOK' && m.action === 'destroy');
+  assert.ok(destroyIndex >= 0, 'a host change destroys the previous host hook');
+  const after = w.runtimeCalls.slice(destroyIndex + 1)
+    .filter((m) => m && m.type === 'CONTROL_HOOK' && (m.action === 'start' || m.action === 'setGain'));
+  assert.deepEqual(after, [], 'the unknown new host never receives the previous gain');
 });
 
 test('dispose restores the page history wrapper', async () => {

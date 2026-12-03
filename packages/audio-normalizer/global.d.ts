@@ -30,6 +30,7 @@ interface TabNormalizerSharedApi {
   }) => string;
   SITE_KEY_PREFIX: string;
   siteStorageKey: (siteKey: string) => string;
+  wwwAliasStorageKey: (siteKey: string) => string;
   legacySiteStorageKey: (siteKey: string) => string;
   isSiteStorageKey: (key: string) => boolean;
   siteKeyFromStorageKey: (key: string) => string;

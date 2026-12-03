@@ -40,14 +40,23 @@
 
 ## Site keys (injection contract)
 
-- The canonical site key is the FULL normalized hostname:
-  `alice.github.io` and `bob.github.io` are different sites. `getSiteKey`
-  no longer collapses subdomains.
-- The old collapsed (eTLD+1, ccTLD-aware) form survives ONLY as
-  `getLegacySiteKey`: a read-only fallback consulted when no full-key record
-  exists (legacy maps, legacy `site:<collapsed>` records). The first write
-  migrates to the full key. Broadcast tab matching accepts the full key or
-  the legacy key.
+- The canonical site key is the normalized hostname with a leading `www.`
+  stripped: `www.example.com` and `example.com` share one record
+  (`example.com`). Other subdomains stay distinct: `alice.github.io` and
+  `bob.github.io` are different sites.
+- Reading adopts a legacy `site:www.<key>` record when the bare key has none
+  (`fromLegacy: true`); the old key is kept, and the first write persists
+  under the bare key.
+- `getLegacySiteKey` is the legacy collapsed form: a read-only fallback
+  consulted when no full-key record exists (legacy maps, legacy
+  `site:<collapsed>` records). It uses a fixed heuristic suffix list
+  (`MULTI_LABEL_SUFFIXES`: `co.uk`, `com.au`, …), not the Public Suffix
+  List, so an unlisted multi-label suffix collapses to its last two labels.
+- `ancestorSiteKeys` (parent-host exclusions) never yields fewer than two
+  labels, and never a two-label key whose last two labels are a heuristic
+  suffix: `a.b.example.co.uk` yields `b.example.co.uk` and
+  `example.co.uk`, never `co.uk` or `uk`.
+- Broadcast tab matching accepts the canonical key or the legacy key.
 
 ## Frame targeting (opaque origins)
 

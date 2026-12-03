@@ -292,16 +292,20 @@ export function buildPlan({ pkgs, bump, date, files }) {
   const summary = entries.map((entry) => `${entry.pkg} ${entry.nextText}`).join(", ");
   const commitMessage = entries.length === 1
     ? `release(${entries[0].pkg}): ${entries[0].nextText}`
-    : `release: ${summary}`;
+    : `release: bump ${entries.length} packages`;
+  const commitBody = entries.length === 1 ? "" : summary;
   const plan = {
     packages: entries.map((entry) => ({
       pkg: entry.pkg, current: entry.currentText, next: entry.nextText,
     })),
     writes,
     commitMessage,
+    commitBody,
     commands: {
       add: `git add ${writes.map((write) => write.path).join(" ")}`,
-      commit: `git commit -m "${commitMessage}"`,
+      commit: commitBody
+        ? `git commit -m "${commitMessage}" -m "${commitBody}"`
+        : `git commit -m "${commitMessage}"`,
     },
     bump: parsedBump,
     date,

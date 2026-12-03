@@ -24,6 +24,7 @@ const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
 
 export const FRAME_TTL_MS = 120000;
+export const HOLD_TIMEOUT_MS = 3000;
 export const SESSION_TABS_KEY = "crpTabs";
 export const METADATA_FIELDS = [
   "series",
@@ -311,6 +312,8 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     playbackRate: frame.playbackRate ?? null,
     hasVideo: frame.hasVideo === true,
     visible: frame.visible !== false,
+    mediaId: typeof frame.mediaId === "string" && frame.mediaId ? frame.mediaId : null,
+    trusted: frame.trusted === true,
     signals: Array.isArray(frame.signals) ? frame.signals : [],
     receivedAt: Number.isFinite(frame.receivedAt) ? frame.receivedAt : now
   };
@@ -343,7 +346,10 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     if (changed) {
       if (entry.awaitingTop) entry.awaitingTop = false;
       // A frame carrying its own video is already self-confirmed.
-      else if (!stored.hasVideo) entry.awaitingVideo = true;
+      else if (!stored.hasVideo) {
+        entry.awaitingVideo = true;
+        entry.holdAt = stored.receivedAt;
+      }
     }
   } else {
     const prev = entry.frames[stored.frameId];
@@ -405,6 +411,7 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     if (opensHold) {
       entry.videoFrameId = stored.frameId;
       entry.awaitingTop = true;
+      entry.holdAt = stored.receivedAt;
     } else if (releasesHold) {
       entry.videoFrameId = stored.frameId;
       entry.awaitingVideo = false;
@@ -412,6 +419,7 @@ export function mergeFrame(entry, frame, now = Date.now()) {
       entry.videoFrameId = stored.frameId;
     }
   }
+  if (!entry.awaitingTop && !entry.awaitingVideo) entry.holdAt = undefined;
   entry.updatedAt = Math.max(entry.updatedAt || 0, stored.receivedAt);
   if (frame.keepalive !== true) {
     entry.rankAt = Math.max(entry.rankAt || 0, stored.receivedAt);
@@ -425,14 +433,26 @@ export function mergeFrame(entry, frame, now = Date.now()) {
 /**
  * Merge a tab's frames into one state.
  * Video truth comes from the newest frame that has a video; every metadata
- * field prefers the top frame, then any frame that actually carries it.
+ * field prefers the reporter frame, then any frame that actually carries it.
  */
+function holdExpired(entry, now) {
+  if (!Number.isFinite(entry.holdAt)) return true;
+  return now - entry.holdAt >= HOLD_TIMEOUT_MS;
+}
+
 export function resolveTab(entry, now = Date.now()) {
   if (!entry) return null;
   pruneFrames(entry, now);
-  // One source changed episode and the other has not confirmed it. Publishing
-  // now would join one episode's identity to another episode's timing.
-  if (entry.awaitingTop || entry.awaitingVideo) return null;
+  // A hold freezes the last card for at most HOLD_TIMEOUT_MS. Past the
+  // deadline the newest evidence wins: clearing would blank presence for the
+  // rest of the session, because a keepalive can refresh the hold forever.
+  const holdActive = entry.awaitingTop || entry.awaitingVideo;
+  if (holdActive) {
+    if (!holdExpired(entry, now)) return null;
+    entry.awaitingTop = false;
+    entry.awaitingVideo = false;
+    entry.holdAt = undefined;
+  }
 
   const frames = [];
   if (entry.top) frames.push(entry.top);
@@ -443,16 +463,29 @@ export function resolveTab(entry, now = Date.now()) {
   const byRecency = frames
     .slice()
     .sort((a, b) => b.receivedAt - a.receivedAt || a.frameId - b.frameId);
+  const reporter = frames.find((frame) => frame.frameId === pickReporter(entry, null, now)) || top;
   const pinned = entry.videoFrameId === 0
     ? entry.top
     : entry.frames[entry.videoFrameId];
+  const reporterFresh = Boolean(reporter && now - reporter.receivedAt <= HOLD_TIMEOUT_MS);
+  let adopted = null;
+  if (holdActive && reporter && reporter.mediaId && reporterFresh) {
+    adopted = byRecency.find((frame) => frame.hasVideo && frame.mediaId === reporter.mediaId) || null;
+  }
+  if (holdActive && reporter && !reporterFresh) {
+    entry.videoFrameId = undefined;
+    if (entry.lastResolved) return { ...entry.lastResolved };
+    return null;
+  }
+  if (adopted) entry.videoFrameId = adopted.frameId;
   const videoFrame =
+    adopted ||
     (pinned && pinned.hasVideo ? pinned : null) ||
     byRecency.find((frame) => frame.hasVideo) ||
     null;
 
   const pick = (field) => {
-    if (top && top[field] !== null && top[field] !== undefined) return top[field];
+    if (reporter && reporter[field] !== null && reporter[field] !== undefined) return reporter[field];
     return null;
   };
 
@@ -468,6 +501,7 @@ export function resolveTab(entry, now = Date.now()) {
   };
   for (const field of METADATA_FIELDS) resolved[field] = pick(field);
   for (const field of VIDEO_FIELDS) resolved[field] = videoFrame ? videoFrame[field] : null;
+  entry.lastResolved = { ...resolved };
   return resolved;
 }
 
@@ -664,6 +698,44 @@ export function isCrunchyrollPageUrl(raw) {
   }
 }
 
+// Must stay in step with RULES.dom.watchPath in extract.js: the classic content
+// script cannot share a module with this worker, so the pattern is duplicated.
+export function episodeIdFromUrl(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  const match = /\/watch\/(G[A-Z0-9]+)(?:[/?#]|$)/.exec(raw);
+  return match ? match[1] : null;
+}
+
+export function mediaIdConflict(stateMediaId, frameUrl) {
+  if (typeof stateMediaId !== "string" || !stateMediaId) return false;
+  const frameMediaId = episodeIdFromUrl(frameUrl);
+  return frameMediaId !== null && stateMediaId !== frameMediaId;
+}
+
+// Policy, not preference: the top frame owns identity whenever it has reported,
+// and ties among subframes break on the lowest frameId so arrival order cannot
+// change the winner.
+
+export function pickReporter(entry, candidate = null, now = Date.now()) {
+  const frames = [];
+  if (entry && entry.top) frames.push(entry.top);
+  for (const frame of Object.values((entry && entry.frames) || {})) frames.push(frame);
+  if (candidate) frames.push(candidate);
+  if (!frames.length) return null;
+  const hasTopFrame = Boolean((entry && entry.top) || (candidate && candidate.frameId === 0));
+  const topStale = Boolean(entry && entry.top && now - entry.top.receivedAt > FRAME_TTL_MS);
+  if (hasTopFrame && !topStale) return 0;
+  const eligible = frames.filter((frame) => frame.frameId !== 0 && now - frame.receivedAt <= FRAME_TTL_MS);
+  const pool = eligible.length ? eligible : frames.filter((frame) => frame.frameId !== 0);
+  if (!pool.length) return null;
+  const identity = pool.filter(hasIdentity);
+  const base = identity.length ? identity : pool;
+  const trusted = base.filter((frame) => frame.trusted === true);
+  const final = trusted.length ? trusted : base;
+  if (!final.length) return null;
+  return final.reduce((best, frame) => (frame.frameId < best ? frame.frameId : best), final[0].frameId);
+}
+
 /**
  * True while a non-top frame URL may contribute state: an https Crunchyroll
  * watch page on the same origin as the tab. Any other subdomain frame is
@@ -693,8 +765,11 @@ export function isTrustedFrameUrl(frameUrl, tabUrl) {
 export function applyGoneToEntry(entry, frameId, scope = "frame", now = Date.now()) {
   if (!entry) return "delete";
   if (scope === "tab") return "delete";
-  if (frameId === 0) entry.top = null;
-  else if (entry.frames) delete entry.frames[frameId];
+  if (frameId === 0) {
+    entry.top = null;
+  } else if (entry.frames) {
+    delete entry.frames[frameId];
+  }
   pruneFrames(entry, now);
   const frames = [];
   if (entry.top) frames.push(entry.top);
@@ -1149,6 +1224,61 @@ if (hasChrome) {
     if (!tab || tab.id === undefined) return;
     if (!sender || sender.id !== chromeApi.runtime.id) return;
     if (!isCrunchyrollPageUrl(sender.url) && !isCrunchyrollPageUrl(tab.url)) return;
+    const rejected = message.mediaMismatch === true || mediaIdConflict(message.mediaId, sender.url);
+    if (rejected) {
+      seenState = true;
+      cancelNoUrlClear(tab.id);
+      const entry = entryFor(tab);
+      entry.restored = false;
+      const frameId = frameIdOf(sender);
+      const now = Date.now();
+      if (frameId === 0) {
+        if (!entry.top) {
+          entry.top = {
+            frameId: 0, series: null, episodeTitle: null, seasonNumber: null,
+            episodeNumber: null, artworkUrl: null, seriesUrl: null, episodeUrl: null,
+            synopsis: null, duration: null, position: null, paused: null,
+            playbackRate: null, hasVideo: false, visible: message.visible !== false,
+            mediaId: typeof message.mediaId === "string" ? message.mediaId : null,
+            trusted: false, signals: [], receivedAt: now
+          };
+        } else {
+          if (message.duration != null) entry.top.duration = message.duration;
+          if (message.position != null) entry.top.position = message.position;
+          if (typeof message.paused === "boolean") entry.top.paused = message.paused;
+          if (message.playbackRate != null) entry.top.playbackRate = message.playbackRate;
+          entry.top.visible = message.visible !== false;
+          entry.top.receivedAt = now;
+        }
+        entry.updatedAt = Math.max(entry.updatedAt || 0, now);
+      } else {
+        mergeFrame(entry, {
+          frameId,
+          series: null, episodeTitle: null, seasonNumber: null, episodeNumber: null,
+          artworkUrl: null, seriesUrl: null, episodeUrl: null, synopsis: null,
+          duration: message.duration ?? null,
+          position: message.position ?? null,
+          paused: message.paused ?? null,
+          playbackRate: message.playbackRate ?? null,
+          hasVideo: message.hasVideo === true,
+          visible: message.visible !== false,
+          mediaId: typeof message.mediaId === "string" ? message.mediaId : null,
+          trusted: false,
+          signals: Array.isArray(message.signals) ? message.signals : [],
+          keepalive: message.keepalive === true
+        }, now);
+      }
+      if (!entry.lastAcceptedAt || now - entry.lastAcceptedAt >= FRAME_TTL_MS) {
+        if (!entry.firstRejectedAt) entry.firstRejectedAt = now;
+      }
+      if (entry.firstRejectedAt && now - entry.firstRejectedAt >= FRAME_TTL_MS) {
+        tabStates.delete(tab.id);
+        recompute();
+        return;
+      }
+      recompute();
+      return;
+    }
     seenState = true;
     cancelNoUrlClear(tab.id);
     const carriesData =
@@ -1159,8 +1289,19 @@ if (hasChrome) {
     const entry = entryFor(tab);
     entry.restored = false;
     const frameId = frameIdOf(sender);
-    const trustedMetadata =
+    const trustedUrl =
       frameId === 0 || isTrustedFrameUrl(sender.url, tab.url) || isTrustedFrameUrl(sender.url, entry.pageUrl);
+    const carriesIdentity = IDENTITY_FIELDS.some(
+      (field) => message[field] !== null && message[field] !== undefined
+    );
+    const reporter = pickReporter(entry, {
+      ...(carriesIdentity ? message : null),
+      frameId,
+      trusted: trustedUrl
+    }, Date.now());
+    const trustedMetadata = trustedUrl && (!carriesIdentity || reporter === frameId);
+    entry.lastAcceptedAt = Date.now();
+    entry.firstRejectedAt = undefined;
     mergeFrame(entry, {
       frameId,
       series: trustedMetadata ? (message.series ?? null) : null,
@@ -1177,6 +1318,8 @@ if (hasChrome) {
       playbackRate: message.playbackRate ?? null,
       hasVideo: message.hasVideo === true,
       visible: message.visible !== false,
+      mediaId: typeof message.mediaId === "string" ? message.mediaId : null,
+      trusted: trustedUrl,
       signals: Array.isArray(message.signals) ? message.signals : [],
       keepalive: message.keepalive === true
     });

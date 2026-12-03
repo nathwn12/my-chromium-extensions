@@ -85,7 +85,7 @@ test('invariant: the readout is permanent and sits beside Repeat', () => {
 
 test('invariant: the latch is enforced on the element, not only on a timer', () => {
   assert.match(playerActions, /bindMediaListener\('timeupdate', handleProgress\)/);
-  assert.match(playerActions, /bindMediaListener\('seeked', handleProgress\)/);
+  assert.match(playerActions, /bindMediaListener\('seeked', handleSeeked\)/);
   assert.match(playerActions, /function handleProgress\(/);
 });
 

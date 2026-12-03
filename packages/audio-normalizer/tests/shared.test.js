@@ -14,6 +14,8 @@ const {
   migrateSiteSettings,
   migrateLegacyToRecord,
   normalizeSiteRecord,
+  ancestorSiteKeys,
+  wwwAliasStorageKey,
 } = require('../shared.js');
 
 test('getSiteKey collapses localhost ports', () => {
@@ -21,12 +23,27 @@ test('getSiteKey collapses localhost ports', () => {
   assert.equal(getSiteKey('127.0.0.1:8080'), '127.0.0.1');
 });
 
-test('getSiteKey keeps the full hostname (no shared toggles)', () => {
-  assert.equal(getSiteKey('www.youtube.com'), 'www.youtube.com');
+test('getSiteKey strips a leading www and keeps other subdomains distinct', () => {
+  assert.equal(getSiteKey('www.youtube.com'), 'youtube.com');
   assert.equal(getSiteKey('music.youtube.com'), 'music.youtube.com');
   assert.equal(getSiteKey('alice.github.io'), 'alice.github.io');
   assert.equal(getSiteKey('bob.github.io'), 'bob.github.io');
   assert.notEqual(getSiteKey('alice.github.io'), getSiteKey('bob.github.io'));
+});
+
+test('www alias is the legacy storage key for the bare site', () => {
+  assert.equal(wwwAliasStorageKey('youtube.com'), 'site:www.youtube.com');
+  assert.equal(wwwAliasStorageKey('www.youtube.com'), 'site:www.youtube.com');
+  assert.equal(wwwAliasStorageKey(''), '');
+});
+
+test('ancestorSiteKeys never reaches a bare label or a lone multi-label suffix', () => {
+  const ancestors = ancestorSiteKeys('a.b.example.co.uk');
+  assert.deepEqual(ancestors, ['b.example.co.uk', 'example.co.uk']);
+  assert.ok(!ancestors.includes('uk'));
+  assert.ok(!ancestors.includes('co.uk'));
+  assert.deepEqual(ancestorSiteKeys('www.youtube.com'), []);
+  assert.deepEqual(ancestorSiteKeys('example.com'), []);
 });
 
 test('getLegacySiteKey is the read-only collapsed fallback', () => {
