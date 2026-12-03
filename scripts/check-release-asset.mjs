@@ -4,7 +4,11 @@
 //        node scripts/check-release-asset.mjs --asset <downloaded.zip> --product <product>
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { releaseBody, requiresNativeHost } from "./release-body.mjs";
+
+const SELF = fileURLToPath(import.meta.url);
 
 function fail(message) {
   console.error(`check-release-asset: ${message}`);
@@ -84,47 +88,65 @@ function zipEntries(zip) {
 // are zip candidates; URLs and source-tree paths are not shipped files.
 const FILE_TOKEN = /(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]+/g;
 
-function bodyPaths(body) {
+// A dotted token is prose unless it is directory-rooted or names a shipped file type:
+// a public suffix such as co.uk or a version such as 1.4.1 is never a zip entry.
+const PATH_EXTENSIONS = [
+  ".js", ".mjs", ".cjs", ".json", ".html", ".css", ".md", ".svg", ".png",
+  ".ico", ".wasm", ".txt", ".ps1", ".cmd", ".sh",
+];
+
+function isPathToken(token) {
+  if (token.includes("/")) return true;
+  return PATH_EXTENSIONS.some((extension) => token.endsWith(extension));
+}
+
+export function bodyPaths(body) {
   const paths = new Set();
   for (const span of body.match(/`[^`]+`/g) ?? []) {
     const text = span.slice(1, -1);
     for (const token of text.match(FILE_TOKEN) ?? []) {
       if (token.includes("://") || token.startsWith("packages/")) continue;
+      if (!isPathToken(token)) continue;
       paths.add(token);
     }
   }
   return paths;
 }
 
-const { zip, product } = parseArgs(process.argv.slice(2));
+function main() {
+  const { zip, product } = parseArgs(process.argv.slice(2));
 
-let body;
-try {
-  body = releaseBody(product);
-} catch (error) {
-  fail(error.message);
+  let body;
+  try {
+    body = releaseBody(product);
+  } catch (error) {
+    fail(error.message);
+  }
+
+  const paths = bodyPaths(body);
+  const required = ["manifest.json"];
+  if (requiresNativeHost(product)) required.push("scripts/install-host.mjs");
+  const shapeMissing = required.filter((path) => !paths.has(path));
+  if (shapeMissing.length > 0) {
+    for (const path of shapeMissing) console.log(`MISSING ${path}`);
+    process.exit(1);
+  }
+
+  let entries;
+  try {
+    entries = zipEntries(zip);
+  } catch (error) {
+    fail(error.message);
+  }
+
+  let missing = 0;
+  for (const path of [...paths].sort()) {
+    const ok = entries.has(path);
+    console.log(`${ok ? "OK" : "MISSING"} ${path}`);
+    if (!ok) missing += 1;
+  }
+  process.exit(missing === 0 ? 0 : 1);
 }
 
-const paths = bodyPaths(body);
-const required = ["manifest.json"];
-if (requiresNativeHost(product)) required.push("scripts/install-host.mjs");
-const shapeMissing = required.filter((path) => !paths.has(path));
-if (shapeMissing.length > 0) {
-  for (const path of shapeMissing) console.log(`MISSING ${path}`);
-  process.exit(1);
-}
-
-let entries;
-try {
-  entries = zipEntries(zip);
-} catch (error) {
-  fail(error.message);
-}
-
-let missing = 0;
-for (const path of [...paths].sort()) {
-  const ok = entries.has(path);
-  console.log(`${ok ? "OK" : "MISSING"} ${path}`);
-  if (!ok) missing += 1;
-}
-process.exit(missing === 0 ? 0 : 1);
+const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === SELF;
+if (invokedDirectly) main();

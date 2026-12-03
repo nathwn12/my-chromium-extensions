@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { bodyPaths } from "./check-release-asset.mjs";
 import { PRODUCTS, releaseBody, requiresNativeHost } from "./release-body.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -190,4 +192,105 @@ test("the CLI prints the body verbatim and exits 1 for an unknown product", () =
   }
   const unknown = spawnSync(process.execPath, [script, "not-a-product"], { encoding: "utf8" });
   assert.equal(unknown.status, 1);
+});
+
+function crc32(buf) {
+  let crc = -1;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return ~crc >>> 0;
+}
+
+// A stored-entry zip is enough for the entry-name readers; no host zip tool needed.
+function storedZip(files) {
+  const entries = Object.entries(files);
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const data = Buffer.from(content, "utf8");
+    const sum = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(sum, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(sum, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+    offset += local.length + nameBuf.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt16LE(directory.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, eocd]);
+}
+
+function checkAsset(zip, product) {
+  return spawnSync(
+    process.execPath,
+    [join(ROOT, "scripts", "check-release-asset.mjs"), "--zip", zip, "--product", product],
+    { encoding: "utf8" }
+  );
+}
+
+test("only directory-rooted or shipped-type tokens are asserted as zip paths", () => {
+  const prose = bodyPaths("suffix such as `co.uk` in `chrome://extensions`, plus `manifest.json`.");
+  assert.deepEqual([...prose], ["manifest.json"], "a public suffix and a URL are not zip entries");
+  assert.equal(prose.has("co.uk"), false);
+
+  const mixed = bodyPaths("use `missing/file.js`, `icons/logo.svg` and `1.4.1` and `notes.txt`.");
+  assert.deepEqual([...mixed].sort(), ["icons/logo.svg", "missing/file.js", "notes.txt"]);
+
+  const audio = bodyPaths(releaseBody("audio-normalizer"));
+  assert.equal(audio.has("co.uk"), false, "the released bullet names co.uk as prose");
+  assert.deepEqual([...audio].sort(), ["manifest.json"]);
+});
+
+test("the asset check passes a body that mentions co.uk and still fails a missing path", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asset-check-"));
+  try {
+    const good = join(dir, "audio-normalizer.zip");
+    writeFileSync(good, storedZip({ "manifest.json": JSON.stringify({ version: "5.9.1" }) }));
+    const passed = checkAsset(good, "audio-normalizer");
+    assert.equal(passed.status, 0, `${passed.stdout}${passed.stderr}`);
+    assert.equal(passed.stdout.includes("co.uk"), false, passed.stdout);
+    assert.match(passed.stdout, /^OK manifest\.json$/m, passed.stdout);
+
+    const hostOnly = join(dir, "crunchy-presence-host.zip");
+    writeFileSync(hostOnly, storedZip({
+      "manifest.json": JSON.stringify({ version: "1.3.1" }),
+      "scripts/install-host.mjs": "// host installer\n",
+    }));
+    const complete = checkAsset(hostOnly, "crunchy-presence");
+    assert.equal(complete.status, 0, `${complete.stdout}${complete.stderr}`);
+    assert.match(complete.stdout, /^OK scripts\/install-host\.mjs$/m, complete.stdout);
+
+    const incomplete = join(dir, "crunchy-presence.zip");
+    writeFileSync(incomplete, storedZip({ "manifest.json": JSON.stringify({ version: "1.3.1" }) }));
+    const failed = checkAsset(incomplete, "crunchy-presence");
+    assert.equal(failed.status, 1, `${failed.stdout}${failed.stderr}`);
+    assert.match(failed.stdout, /^MISSING scripts\/install-host\.mjs$/m, failed.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
