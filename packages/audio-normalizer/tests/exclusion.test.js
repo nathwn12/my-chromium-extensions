@@ -484,7 +484,7 @@ test('registration: enabled hosts are matches, excluded hosts are excludeMatches
   assert.equal(registration.allFrames, true);
   assert.equal(registration.world, 'ISOLATED');
   assert.equal(registration.matchOriginAsFallback, true);
-  assert.deepEqual(registration.matches, ['*://example.com/*'], 'only hosts that can actually be active, exact host');
+  assert.deepEqual(registration.matches, ['*://example.com/*', '*://www.example.com/*'], 'only hosts that can actually be active, exact host');
   assert.deepEqual(registration.excludeMatches, ['*://*.tiktok.com/*'], 'derived from excluded hosts');
   assert.ok(!registration.matches.includes('<all_urls>'), 'never all_urls');
 
@@ -521,18 +521,18 @@ test('registration: an exclusion change re-registers, an install and a startup b
   await bg.runInstalled();
   const initial = Array.from(bg.scripting.registered.values())[0];
   assert.deepEqual(initial.excludeMatches, []);
-  assert.deepEqual(initial.matches, ['*://example.com/*', '*://tiktok.com/*']);
+  assert.deepEqual(initial.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*']);
 
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'tiktok.com', set: { excluded: true } });
   await settle();
   const afterExclude = Array.from(bg.scripting.registered.values())[0];
   assert.deepEqual(afterExclude.excludeMatches, ['*://*.tiktok.com/*'], 'exclusion re-registered');
-  assert.deepEqual(afterExclude.matches, ['*://example.com/*'], 'excluded host is no longer a match');
+  assert.deepEqual(afterExclude.matches, ['*://example.com/*', '*://www.example.com/*'], 'excluded host is no longer a match');
 
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'tiktok.com', set: { excluded: false } });
   await settle();
   const afterUndo = Array.from(bg.scripting.registered.values())[0];
-  assert.deepEqual(afterUndo.matches, ['*://example.com/*', '*://tiktok.com/*'], 'undo re-registers the host');
+  assert.deepEqual(afterUndo.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'], 'undo re-registers the host');
   assert.deepEqual(afterUndo.excludeMatches, []);
 
   bg.scripting.calls.register.length = 0;
@@ -546,14 +546,14 @@ test('registration: an exclusion change re-registers, an install and a startup b
   );
   bg.scripting.registered.set('tab-normalizer-content-script', {
     ...Array.from(bg.scripting.registered.values())[0],
-    matches: ['*://example.com/*'],
+    matches: ['*://example.com/*', '*://www.example.com/*'],
     excludeMatches: [],
   });
   await bg.runStartup();
   await settle();
   assert.deepEqual(
     Array.from(bg.scripting.registered.values())[0].matches,
-    ['*://example.com/*', '*://tiktok.com/*'],
+    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
     'startup restored the host the stale descriptor had lost',
   );
 });
@@ -567,7 +567,7 @@ test('registration: a worker WAKE reconciles a descriptor a dead worker left beh
   scripting.registered.set('tab-normalizer-content-script', {
     id: 'tab-normalizer-content-script',
     js: ['shared.js', 'content-script.js'],
-    matches: ['*://example.com/*', '*://tiktok.com/*'],
+    matches: ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
     excludeMatches: [],
     runAt: 'document_start',
     allFrames: true,
@@ -606,7 +606,7 @@ test('registration: a rejected update fails closed, and the next wake heals it',
   await bg.runInstalled();
   assert.deepEqual(
     Array.from(scripting.registered.values())[0].matches,
-    ['*://example.com/*', '*://tiktok.com/*'],
+    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
     'both hosts are matches while enabled',
   );
 
@@ -624,7 +624,7 @@ test('registration: a rejected update fails closed, and the next wake heals it',
   await settle(120);
   const healed = Array.from(scripting.registered.values())[0];
   assert.ok(healed, 'the registration is rebuilt');
-  assert.deepEqual(healed.matches, ['*://example.com/*'], 'the allowed host is back');
+  assert.deepEqual(healed.matches, ['*://example.com/*', '*://www.example.com/*'], 'the allowed host is back');
   assert.deepEqual(healed.excludeMatches, ['*://*.tiktok.com/*'], 'the excluded host is only an exclusion');
   void revived;
 });
@@ -677,7 +677,7 @@ test('registration: when the descriptor cannot be updated OR removed, it is repo
   await settle(150);
   const healed = Array.from(scripting.registered.values())[0];
   assert.ok(healed, 'a registration exists after the wake');
-  assert.deepEqual(healed.matches, ['*://example.com/*'], 'the excluded host is gone from matches');
+  assert.deepEqual(healed.matches, ['*://example.com/*', '*://www.example.com/*'], 'the excluded host is gone from matches');
   assert.deepEqual(healed.excludeMatches, ['*://*.tiktok.com/*'], 'and present as an exclusion');
   void revived;
 });
@@ -705,7 +705,7 @@ test('registration failure is logged, not fatal, the gate layer still works, and
   assert.equal(bg.scripting.registered.size, 1, 'the retry registered the content script');
   assert.deepEqual(
     Array.from(bg.scripting.registered.values())[0].matches,
-    ['*://example.com/*'],
+    ['*://example.com/*', '*://www.example.com/*'],
     'and with the derived matches',
   );
 });
