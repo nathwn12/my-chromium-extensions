@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Live-preview publisher. Brave loads packages/<name> unpacked straight from the
-// repository's main worktree, so a finished build made elsewhere must be mirrored
+// repository's main checkout, so a finished build made elsewhere must be mirrored
 // there byte-exact. Refuses a destination dirty outside the named package: those
 // edits belong to another lane. Every copied file is verified by SHA-256. A
 // successful publish writes a hash manifest beside the destination; --verify
 // re-reads the destination against that manifest so "live matches build" is a
 // command with an exit code instead of a habit. No dependencies.
-// Usage: node scripts/preview.mjs <package> --from <worktree-root|package-dir>
+// Usage: node scripts/preview.mjs <package> --from <checkout-root|package-dir>
 //        [--to <checkout-root>] [--check] [--verify] [--dry-run] [--help]
 // Exit 0 = synced/verified/planned, 1 = drift or dirty outside package, 2 = bad args.
 
@@ -19,27 +19,27 @@ import { fileURLToPath } from "node:url";
 const HERE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NEXT = "Next: open chrome://extensions and click Reload.";
 const SKIP = new Set([".git", "node_modules", "docs", "native"]);
-const MANIFEST_DIR = ".worktrees";
+const MANIFEST_DIR = ".preview";
 const HELP = [
   "preview - mirror a finished package into the live preview checkout",
   "",
-  "Usage: node scripts/preview.mjs <package> --from <worktree-root|package-dir>",
+  "Usage: node scripts/preview.mjs <package> --from <checkout-root|package-dir>",
   "       [--to <checkout-root>] [--check] [--verify] [--dry-run] [--help]",
   "",
   "  --check    verify the checkout matches the source without writing",
   "  --verify   re-read the DESTINATION against the manifest written by a publish",
   "  --dry-run  list the plan without writing",
-  "  --to <dir> destination checkout root (default: repository main worktree)",
+  "  --to <dir> destination checkout root (default: this repository's checkout)",
   "Copies runtime (.js .mjs .html .css, manifest.json) and test(s)/ files byte-exact.",
   "Refuses .git, node_modules, docs/, native/ and files outside <package>.",
   "Publish rewrites only the published package's bun.lock workspace version;",
   "--check/--verify fail on lock-vs-manifest disagreement, naming the package.",
-  "Manifest: <destination>/.worktrees/preview-manifest-<package>.json (gitignored).",
+  "Manifest: <destination>/.preview/preview-manifest-<package>.json (gitignored).",
 ].join("\n");
 
 function bad(msg) { console.error("preview: " + msg); process.exit(2); }
 
-function mainWorktree() {
+function mainCheckout() {
   try {
     const text = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: HERE, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     const first = /^worktree\s+(.+)$/m.exec(text);
@@ -80,7 +80,7 @@ function dirtyOutside(root, name) {
     text = execFileSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (error) { return ["cannot read destination status: " + error.message]; }
   const inside = "packages/" + name + "/";
-  // .worktrees/ is script-owned scratch (worktrees and hash manifests), never a lane's source edit.
+  // .preview/ is script-owned scratch (hash manifests), never a lane's source edit.
   return text.split(/\r?\n/).map((line) => line.slice(3)).filter(Boolean)
     .map((p) => p.includes(" -> ") ? p.split(" -> ").pop() : p)
     .filter((p) => !p.startsWith(inside) && !p.startsWith(MANIFEST_DIR + "/") && p !== MANIFEST_DIR && !(p === "bun.lock" && lockSelfEdit(root, name)));
@@ -226,9 +226,9 @@ for (let i = 0; i < argv.length; i++) {
   } else if (!a.startsWith("--") && name === null) name = a;
   else bad("unknown argument " + a);
 }
-if (!name) bad("usage: preview <package> --from <worktree-root|package-dir> [--to <root>] [--check] [--verify] [--dry-run]");
+if (!name) bad("usage: preview <package> --from <checkout-root|package-dir> [--to <root>] [--check] [--verify] [--dry-run]");
 if (!/^[\w.-]+$/.test(name)) bad("invalid package name " + name);
-const destRoot = to ?? mainWorktree();
+const destRoot = to ?? mainCheckout();
 if (verify) runVerify(destRoot, name);
 if (!from) bad("--from is required unless --verify");
 const src = sourceDir(from, name);

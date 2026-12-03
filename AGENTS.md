@@ -12,15 +12,15 @@
 
 ## Live preview surface
 
-- Pre-release development may run in an isolated worktree, but this checkout is the owner's live preview: Brave loads unpacked straight from `packages/<name>`.
+- This checkout is the owner's live preview: Brave loads unpacked straight from `packages/<name>`, and pre-release development happens here on the active branch.
 - Before a user-visible change is reported ready, mirror it into that checkout: runtime files and their tests byte-exact, versions consistent; name `chrome://extensions` -> Reload in the handback, so the owner is never asked to sync.
 - A user-visible change bumps the version and CHANGELOG in the same change, not a later release pass; shipping is separate from previewing.
-- A worktree-only build is a change still under test; say so plainly in the handback.
+- A build not yet mirrored into this checkout is a change still under test; say so plainly in the handback.
 
 ## Worktrees and litter
 
-- Worktrees live at `<repo>/.worktrees/<name>` (the harness sets `worktree.directory=".worktrees"`); a worktree in a system temp directory is forbidden and a brief naming one is defective — the root check enforces this via the worktree-location gate (`scripts/check-worktrees.mjs`). `.git/info/exclude` is local-only; the tracked `.gitignore` line is what counts.
-- Mechanical gates the root check enforces: a version bump in the same change, worktree location, no untracked litter, and preview hash verification.
+- Worktree creation is banned in this repo: one checkout, one active branch, one Git writer. Parallel work is read-only, or disjoint files on the same branch with zero Git operations; a brief naming a worktree is defective. `scripts/check-worktrees.mjs` fails the build when `git worktree list` returns more than one entry (each extra path is named) or when any entry is prunable.
+- Mechanical gates the root check enforces: a version bump in the same change, no extra worktree, no untracked litter, and preview hash verification.
 
 ## One writer per lockfile
 
