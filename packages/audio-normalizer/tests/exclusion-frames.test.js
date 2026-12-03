@@ -667,7 +667,7 @@ test('registration: an excluded parent removes its descendants from matches', as
   assert.deepEqual(registration.excludeMatches, ['*://*.example.com/*']);
   assert.deepEqual(
     registration.matches,
-    ['*://other.test/*', '*://brand-new.test/*'],
+    ['*://other.test/*', '*://www.other.test/*', '*://brand-new.test/*', '*://www.brand-new.test/*'],
     'only genuinely active hosts; the descendant is covered by the parent exclusion alone',
   );
   assert.ok(registration.excludeMatches.includes('*://*.example.com/*'));

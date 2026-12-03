@@ -97,9 +97,15 @@
     return SITE_KEY_PREFIX + normalized;
   }
 
-  function wwwAliasStorageKey(siteKey) {
+  function wwwAliasSiteKey(siteKey) {
     const key = getSiteKey(siteKey);
-    return key ? SITE_KEY_PREFIX + 'www.' + key : '';
+    if (!key || key === 'localhost' || /^[\d.:]+$/.test(key)) return '';
+    return 'www.' + key;
+  }
+
+  function wwwAliasStorageKey(siteKey) {
+    const alias = wwwAliasSiteKey(siteKey);
+    return alias ? SITE_KEY_PREFIX + alias : '';
   }
 
   function legacySiteStorageKey(siteKey) {
@@ -145,8 +151,7 @@
     return !(parts.length < 3 && MULTI_LABEL_SUFFIXES.has(parts.slice(-2).join('.')));
   }
 
-  function matchPatternFor(siteKey, wildcard) {
-    const host = getSiteKey(siteKey);
+  function normalizedHostMatchPattern(host, wildcard) {
     if (!host) return '';
     if (host === 'localhost' || /^[\d.]+$/.test(host)) {
       return `*://${host}/*`;
@@ -155,6 +160,10 @@
       return `*://[${host}]/*`;
     }
     return wildcard ? `*://*.${host}/*` : `*://${host}/*`;
+  }
+
+  function matchPatternFor(siteKey, wildcard) {
+    return normalizedHostMatchPattern(getSiteKey(siteKey), wildcard);
   }
 
   function siteExcludeMatchPattern(siteKey) {
@@ -182,7 +191,18 @@
   }
 
   function siteHostMatchPatterns(siteKeys) {
-    return patternsFor(siteKeys, siteHostMatchPattern);
+    const out = [];
+    const seen = new Set();
+    for (const key of siteKeys || []) {
+      const alias = wwwAliasSiteKey(key);
+      for (const candidate of alias ? [key, alias] : [key]) {
+        const pattern = normalizedHostMatchPattern(candidate, false);
+        if (!pattern || seen.has(pattern)) continue;
+        seen.add(pattern);
+        out.push(pattern);
+      }
+    }
+    return out;
   }
 
   function siteKeyFromStorageKey(key) {
