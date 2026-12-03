@@ -55,13 +55,14 @@ import {
   applyGoneToEntry,
   isTrustedFrameUrl,
   mergeFrame,
-  pickBestTab as pickCrunchyTab,
+  isEligible,
   resolveTab,
 } from "./sources/crunchy/frame-merge.js";
 
 export const ALARM_NAME = "presence-watchdog";
 export const ALARM_PERIOD_MINUTES = 0.5;
 export const TAB_TTL_MS = 30 * 60 * 1000;
+export const RESTORED_TTL_MS = 5 * 60 * 1000;
 export const PONG_TIMEOUT_MS = 10000;
 export const MAX_UPDATES = 5;
 export const UPDATE_WINDOW_MS = 20000;
@@ -440,6 +441,7 @@ export function createWorker({
 
   function hydrateTabs(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const restoredAt = now();
     let restoredAny = false;
     for (const source of SOURCES) {
       const bucket = raw[source];
@@ -452,6 +454,7 @@ export function createWorker({
         if (source === SOURCE_CRUNCHY) {
           if (!entry.entry || typeof entry.entry !== "object") continue;
           entry.entry.restored = true;
+          entry.entry.restoredAt = restoredAt;
           tabs.get(source).set(tabId, entry.entry);
         } else {
           if (!entry.state || typeof entry.state !== "object") continue;
@@ -461,6 +464,7 @@ export function createWorker({
             at,
             rankAt: Number.isFinite(rankAt) ? rankAt : at,
             restored: true,
+            restoredAt,
           });
         }
         restoredAny = true;
@@ -504,8 +508,16 @@ export function createWorker({
       port.postMessage(message);
       return true;
     } catch (error) {
-      detail = String((error && error.message) || error);
+      const text = String((error && error.message) || error);
+      detail = text;
       dropPort();
+      const verdict = applyFailure(text);
+      const nextState = verdict.bridgeState === BRIDGE.CONNECTED ? BRIDGE.WAITING : verdict.bridgeState;
+      setBridge(nextState, text, {
+        availability: verdict.availability,
+        reason: verdict.reason,
+        reasonKind: verdict.kind,
+      });
       scheduleReconnect();
       return false;
     }
@@ -625,9 +637,18 @@ export function createWorker({
     }
   }
 
+  function isRestoredFresh(entry, at) {
+    if (entry?.restored !== true) return true;
+    const stamp = Number(entry.restoredAt);
+    return Number.isFinite(stamp) && at - stamp < RESTORED_TTL_MS;
+  }
+
   function pruneStale(map, at) {
     for (const [tabId, entry] of map) {
-      if (entry && entry.restored === true) continue;
+      if (entry && entry.restored === true) {
+        if (!isRestoredFresh(entry, at)) map.delete(tabId);
+        continue;
+      }
       const stamp = entry.at ?? entry.updatedAt ?? 0;
       if (at - stamp > TAB_TTL_MS) map.delete(tabId);
     }
@@ -1034,16 +1055,38 @@ export function createWorker({
     return entry.rankAt ?? entry.at ?? 0;
   }
 
+  function resolutionRank(entry, activeTabId) {
+    return [
+      entry.restored === true ? 1 : 0,
+      entry.paused === false ? 0 : 1,
+      activeTabId !== null && entry.tabId === activeTabId ? 0 : 1,
+      -(entry.stamp ?? 0),
+      entry.tabId ?? 0,
+    ];
+  }
+
+  function compareResolutionEntries(a, b, activeTabId) {
+    const left = resolutionRank(a, activeTabId);
+    const right = resolutionRank(b, activeTabId);
+    for (let i = 0; i < left.length; i += 1) {
+      if (left[i] !== right[i]) return left[i] - right[i];
+    }
+    return 0;
+  }
+
+  function pickResolutionEntry(entries, at, activeTabId) {
+    const usable = entries.filter((entry) => entry && isRestoredFresh(entry, at));
+    if (!usable.length) return null;
+    usable.sort((a, b) => compareResolutionEntries(a, b, activeTabId));
+    return usable[0];
+  }
+
   function pickWinner(candidates) {
-    const live = candidates.filter((candidate) => candidate.card);
-    if (!live.length) return null;
-    const rank = (candidate) => (candidate.paused === false ? 2 : 1);
-    live.sort((a, b) =>
-      (rank(b) - rank(a)) ||
-      (Number(b.active) - Number(a.active)) ||
-      (b.stamp - a.stamp) ||
-      (a.order - b.order));
-    return live[0].source;
+    const ranked = candidates.filter((candidate) => candidate.card);
+    if (!ranked.length) return null;
+    ranked.sort((a, b) =>
+      compareResolutionEntries(a, b, activeTabId) || (a.order - b.order));
+    return ranked[0].source;
   }
 
   function recompute() {
@@ -1060,19 +1103,33 @@ export function createWorker({
     // title; an arbitrary title or a stale page ID never promotes a tab.
     const youtubeEntries = [];
     for (const [tabId, entry] of tabs.get(SOURCE_YOUTUBE_MUSIC)) {
-      if (!entry.state) continue;
+      if (!entry.state || !isRestoredFresh(entry, at)) continue;
       const state = withCachedMetadata(SOURCE_YOUTUBE_MUSIC, entry.state);
       if (!keepPaused && state.paused !== false) continue;
-      youtubeEntries.push({ ...entry, tabId, state });
+      if (!clampYoutube(state.title)) continue;
+      youtubeEntries.push({
+        ...entry, tabId, state,
+        restored: entry.restored === true,
+        paused: state.paused,
+        stamp: youtubeStamp(entry),
+      });
     }
-    const bestYoutube = pickBestYoutubeTab(youtubeEntries);
+    const bestYoutube = pickResolutionEntry(youtubeEntries, at, activeTabId);
 
-    const crunchyEntries = {};
+    const crunchyEntries = [];
     for (const [tabId, entry] of tabs.get(SOURCE_CRUNCHY)) {
+      if (!isRestoredFresh(entry, at)) continue;
       const resolved = resolveTab(entry, at);
-      if (resolved) crunchyEntries[tabId] = { ...resolved, restored: entry.restored === true };
+      if (!resolved || !isEligible(resolved)) continue;
+      crunchyEntries.push({
+        ...resolved, tabId: resolved.tabId ?? tabId,
+        restored: entry.restored === true,
+        restoredAt: entry.restoredAt,
+        paused: resolved.paused,
+        stamp: resolved.rankAt ?? resolved.updatedAt ?? 0,
+      });
     }
-    const bestCrunchy = pickCrunchyTab(crunchyEntries);
+    const bestCrunchy = pickResolutionEntry(crunchyEntries, at, activeTabId);
     const crunchyPresence = bestCrunchy;
     const crunchyUsable = Boolean(crunchyPresence) && !crunchyPresence.adBreak &&
       crunchyPresence.paused === false;
@@ -1097,18 +1154,20 @@ export function createWorker({
       {
         source: SOURCE_YOUTUBE_MUSIC,
         card: youtubeCard,
+        tabId: bestYoutube?.tabId,
         paused: !bestYoutube || bestYoutube.state.paused !== false || !tabAudible(bestYoutube.tabId),
-        active: Boolean(bestYoutube) && activeTabId !== null && bestYoutube.tabId === activeTabId,
         stamp: bestYoutube ? youtubeStamp(bestYoutube) : 0,
         order: 0,
+        restored: Boolean(bestYoutube?.restored),
       },
       {
         source: SOURCE_CRUNCHY,
         card: crunchyCard,
+        tabId: bestCrunchy?.tabId,
         paused: !crunchyPresence || crunchyPresence.paused !== false || !tabAudible(bestCrunchy.tabId),
-        active: Boolean(bestCrunchy) && activeTabId !== null && bestCrunchy.tabId === activeTabId,
         stamp: bestCrunchy ? bestCrunchy.rankAt ?? bestCrunchy.updatedAt ?? 0 : 0,
         order: 1,
+        restored: Boolean(bestCrunchy?.restored),
       },
     ]);
 

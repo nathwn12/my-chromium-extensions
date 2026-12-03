@@ -10,7 +10,7 @@ import {
 import { CLOCK_DETAILED, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY, TOTALS_KEY } from "../config.js";
 
 function fakeChrome() {
-  const listeners = { message: [], alarm: [], removed: [], changed: [] };
+  const listeners = { message: [], alarm: [], removed: [], changed: [], port: [] };
   const writes = [];
   const state = { local: {}, session: {} };
   const alarms = [];
@@ -32,7 +32,7 @@ function fakeChrome() {
 
   const port = {
     posts: [],
-    onMessage: { addListener() {}, removeListener() {} },
+    onMessage: { addListener(fn) { listeners.port.push(fn); }, removeListener() {} },
     onDisconnect: { addListener() {}, removeListener() {} },
     postMessage(message) { this.posts.push(message); },
     disconnect() {},
@@ -212,6 +212,20 @@ test("two playing sources publish exactly one card, the newest", async () => {
   sendCrunchyPlaying(worker);
   assert.deepEqual(live(), [SOURCE_CRUNCHY], "the newest playing source wins");
   assert.equal(activities()[SOURCE_YOUTUBE_MUSIC], null, "the losing card is cleared");
+});
+
+test("a failed post marks the bridge not connected before reconnect", async () => {
+  const chrome = fakeChrome();
+  const worker = createWorker({ chrome: chrome.api, schedule: () => 1, cancel: () => {} });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", sources: {} });
+  assert.equal(worker.status().bridgeState, "connected");
+  chrome.port.postMessage = () => { throw new Error("native host disconnected"); };
+  worker.handleAlarm({ name: ALARM_NAME });
+  const state = worker.status();
+  assert.notEqual(state.bridgeState, "connected", "a send failure cannot leave a connected claim");
+  assert.equal(state.bridgeState, "waiting");
+  assert.equal(state.availability, "unavailable");
 });
 
 test("a late YouTube state older than the stored sample is ignored", async () => {

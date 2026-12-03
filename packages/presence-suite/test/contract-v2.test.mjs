@@ -5,7 +5,7 @@ import { createContext, runInContext } from "node:vm";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createCoalescingLimiter, createWorker } from "../background.js";
+import { RESTORED_TTL_MS, createCoalescingLimiter, createWorker } from "../background.js";
 import { buildActivity as buildCrunchy } from "../sources/crunchy/activity.js";
 import { isAdBreak, resolveTab } from "../sources/crunchy/frame-merge.js";
 import { clientIdKey, ENABLED_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY } from "../config.js";
@@ -159,6 +159,35 @@ test("a restored-only playing tab publishes a text card with no timestamps", asy
   const frame = h.activities().at(-1);
   assert.equal(frame.activity.details, "Restored");
   assert.equal("timestamps" in frame.activity, false);
+});
+
+test("a restored card expires and never outranks a live playing tab", async () => {
+  const watch = "https://music.youtube.com/watch?v=abcdefghijk";
+  const state = {
+    title: "Restored", channel: "Artist", mediaId: "abcdefghijk",
+    trackUrl: watch, pageUrl: watch, paused: false,
+    position: 10, duration: 100, at: BASE - 1000,
+  };
+  const session = {
+    [TABS_KEY]: { [SOURCE_YOUTUBE_MUSIC]: { 7: { state, at: BASE - 1000, rankAt: BASE + 100000 } } },
+  };
+  const h = fakeWorker({ session });
+  await h.start();
+  h.connect();
+  const restoredCard = h.worker.status().activities[SOURCE_YOUTUBE_MUSIC];
+  assert.equal(restoredCard.details, "Restored");
+  assert.equal("timestamps" in restoredCard, false, "a restored card carries no timestamps");
+
+  h.sendState(SOURCE_YOUTUBE_MUSIC, 9, watch, { ...state, title: "Live", at: BASE });
+  assert.equal(
+    h.worker.status().activities[SOURCE_YOUTUBE_MUSIC].details,
+    "Live",
+    "a live playing tab outranks a restored one"
+  );
+
+  h.advance(RESTORED_TTL_MS + 1);
+  h.worker.handleTabRemoved(9);
+  assert.equal(h.worker.status().activities[SOURCE_YOUTUBE_MUSIC], null, "an expired restored card is not published");
 });
 
 test("a clear while the bridge is down is re-posted on reconnect", async () => {
