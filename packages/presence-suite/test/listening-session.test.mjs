@@ -304,12 +304,11 @@ test("a watchdog alarm during boot hydration cannot re-anchor the stored session
   await starting;
 
   assert.equal(stored(fx).anchorMs, EXPECTED_ANCHOR, "the alarm did not re-anchor the stored session");
-  // Crunchyroll no longer reads the YouTube Music listening anchor: its card
-  // carries its own full elapsed/end pair from the tab's measured playhead.
-  assert.deepEqual(activityOf(fx)?.timestamps, {
-    start: Math.floor(fx.clock.t / 1000) - 10,
-    end: Math.floor(fx.clock.t / 1000) + 110,
-  }, "the Crunchyroll card keeps its own bar, independent of the YouTube Music anchor");
+  const restoredCard = activityOf(fx);
+  assert.ok(restoredCard, "the restored Crunchyroll card still publishes");
+  assert.equal(restoredCard.details, "Series", "restored identity survives");
+  assert.equal(restoredCard.state, "S1E2 - Episode", "restored episode identity survives");
+  assert.equal("timestamps" in restoredCard, false, "a restored Crunchyroll card carries no stale bar");
 });
 
 /**
@@ -700,7 +699,11 @@ test("chrome event listeners are all registered synchronously at module load", a
     },
     storage: { local: area, session: area, onChanged: signal("storage.onChanged") },
     alarms: { create() {}, get() { return null; }, onAlarm: signal("alarms.onAlarm") },
-    tabs: { onRemoved: signal("tabs.onRemoved") },
+    tabs: {
+      onActivated: signal("tabs.onActivated"),
+      onUpdated: signal("tabs.onUpdated"),
+      onRemoved: signal("tabs.onRemoved"),
+    },
   };
   const previous = globalThis.chrome;
   globalThis.chrome = fake;
@@ -715,7 +718,8 @@ test("chrome event listeners are all registered synchronously at module load", a
     .map((entry) => entry.name)
     .sort();
   assert.deepEqual(events, [
-    "alarms.onAlarm", "runtime.onMessage", "storage.onChanged", "tabs.onRemoved",
+    "alarms.onAlarm", "runtime.onMessage", "storage.onChanged",
+    "tabs.onActivated", "tabs.onRemoved", "tabs.onUpdated",
   ], "every chrome listener is added during the first evaluation, before any await");
   assert.equal(registrations.filter((e) => e.name === "runtime.onInstalled").length, 0,
     "no install handler can reset state on an unpacked reload");

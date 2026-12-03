@@ -283,7 +283,10 @@
         }
       }, true);
     });
-    window.addEventListener('yt-navigate-finish', () => requestSongIdentity(), true);
+    window.addEventListener('yt-navigate-finish', () => {
+      requestSongIdentity();
+      reassertPlaybackRates();
+    }, true);
     window.addEventListener('yt-player-updated', () => requestSongIdentity(), true);
 
     ['input', 'change'].forEach((eventName) => {
@@ -534,13 +537,22 @@
       token = Math.random().toString(36).slice(2) + Date.now().toString(36);
     }
     state.pageHookToken = token;
+    writePageHookToken(token);
+    return token;
+
+  function writePageHookToken(token) {
+    let wrote = false;
     try {
-      if (document && document.documentElement && document.documentElement.dataset) {
-        document.documentElement.dataset.slraToken = token;
+      const root = document && document.documentElement;
+      if (root && root.dataset) {
+        root.dataset.slraToken = token;
+        wrote = true;
       }
     } catch {
     }
-    return token;
+    if (wrote || state.retired) return;
+    setTimeout(() => writePageHookToken(token), 50);
+  }
   }
 
   function maybeSuspendContext() {
@@ -887,8 +899,7 @@
     stopRateWatchdog();
     rateWatchdogTimer = setInterval(() => {
       if (!state.eligible || state.bypass) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      let anyPlaying = false;
+        let anyPlaying = false;
       for (const controller of state.media.values()) {
         const element = controller.media;
         if (element && !element.paused && !element.ended) {
@@ -1023,6 +1034,7 @@
       attachedSrc: '',
       sourceStale: false,
       failed: false,
+      processorFailures: 0,
       generation: 0,
       pendingRetry: null,
       attachAttempts: 0,
@@ -1047,6 +1059,7 @@
       rateHandler: null,
       resetHandler: null,
       loadHandler: null,
+      loadedDataHandler: null,
       volumeHandler: null,
       rateTimer: null,
       ratePending: false,
@@ -1058,7 +1071,7 @@
       controller.lastRateCorrectionAt = Date.now();
       if (shouldBeActiveForController(controller)) {
         const intended = intendedPlaybackState(controller, state.settings.slow, state.settings.lockPitch);
-        const rateDiffers = media.playbackRate !== intended.intendedRate || !pitchStateMatches(media, intended.intendedPitch);
+        const rateDiffers = media.playbackRate !== intended.intendedRate || media.defaultPlaybackRate !== intended.intendedRate || !pitchStateMatches(media, intended.intendedPitch);
         if (!rateDiffers && media.muted === isAudible(controller)) return;
         const coverParam = rateDiffers && !controller.sourceStale && controller.masterGain ? controller.masterGain.gain : null;
         if (coverParam) {
@@ -1109,6 +1122,11 @@
       queueCriticalRecovery('loadedmetadata');
     };
 
+    controller.loadedDataHandler = () => {
+      if (!controller.attached || controller.failed) return;
+      writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch);
+    };
+
     controller.volumeHandler = () => {
       if (controller.attached && controller.masterGain) {
         if (controller.sourceStale || controller.budgetBypassed) {
@@ -1123,6 +1141,7 @@
     media.addEventListener('ratechange', controller.rateHandler);
     media.addEventListener('emptied', controller.resetHandler);
     media.addEventListener('loadedmetadata', controller.loadHandler);
+    media.addEventListener('loadeddata', controller.loadedDataHandler);
     media.addEventListener('volumechange', controller.volumeHandler);
     state.media.set(media, controller);
     return controller;
@@ -1327,6 +1346,7 @@
       const reverbCompGain = context.createGain();
       const masterGain = context.createGain();
       const dattorroNode = new AudioWorkletNode(context, 'dattorro-reverb');
+      watchProcessorErrors(controller, dattorroNode);
 
       const initial = computeMixLevels(state.settings.reverbIntensity);
       const initialParams = initial.params;
@@ -1759,7 +1779,7 @@
   function writeIntendedRate(controller, rate, lockPitch = false) {
     const media = controller.media;
     const { neutral, intendedRate, intendedPitch } = intendedPlaybackState(controller, rate, lockPitch);
-    if (media.playbackRate === intendedRate && pitchStateMatches(media, intendedPitch)) return true;
+    if (media.playbackRate === intendedRate && media.defaultPlaybackRate === intendedRate && pitchStateMatches(media, intendedPitch)) return true;
 
     controller.internalRateWrite = true;
 
@@ -1767,16 +1787,18 @@
       if (neutral) {
         applyPitchState(media, controller.originalPitch);
         media.playbackRate = controller.originalRate;
+        media.defaultPlaybackRate = controller.originalRate;
       } else {
         setPreservesPitch(media, lockPitch === true);
         media.playbackRate = parseFloat(rate.toFixed(2));
+        media.defaultPlaybackRate = parseFloat(rate.toFixed(2));
       }
     } finally {
       queueMicrotask(() => {
         controller.internalRateWrite = false;
       });
     }
-    return media.playbackRate === intendedRate && pitchStateMatches(media, intendedPitch);
+    return media.playbackRate === intendedRate && media.defaultPlaybackRate === intendedRate && pitchStateMatches(media, intendedPitch);
   }
 
   function alignBeforeAudible(controller) {
@@ -1801,7 +1823,7 @@
     const { intendedRate, intendedPitch } = intendedPlaybackState(controller, rate, lockPitch);
     const intendedMuted = isAudible(controller);
 
-    if (media.playbackRate === intendedRate && media.muted === intendedMuted && pitchStateMatches(media, intendedPitch)) {
+    if (media.playbackRate === intendedRate && media.defaultPlaybackRate === intendedRate && media.muted === intendedMuted && pitchStateMatches(media, intendedPitch)) {
       return;
     }
 
@@ -1812,6 +1834,61 @@
     } else {
       media.muted = false;
     }
+  }
+
+  function reassertPlaybackRates() {
+    if (state.retired || !state.eligible || state.bypass) return;
+    for (const controller of state.media.values()) {
+      if (!controller.attached || controller.failed) continue;
+      writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch);
+    }
+  }
+
+  const PROCESSOR_REATTACH_MAX = 1;
+
+  function watchProcessorErrors(controller, node) {
+    const fail = () => handleProcessorFailure(controller, node);
+    node.onprocessorerror = fail;
+    if (typeof node.addEventListener === 'function') {
+      node.addEventListener('error', fail);
+    }
+  }
+
+  function handleProcessorFailure(controller, node) {
+    if (state.retired || !controller || !node || controller.dattorroNode !== node) return;
+    controller.processorFailures = (controller.processorFailures || 0) + 1;
+    cancelAttachRetry(controller);
+    bumpGeneration(controller);
+    if (controller.masterGain) hardZero(controller.masterGain.gain);
+    disconnectNode(controller.source);
+    disconnectNode(controller.dryGain);
+    disconnectNode(controller.reverbCompGain);
+    disconnectNode(controller.masterGain);
+    disconnectNode(node);
+    if (controller.stream) {
+      controller.stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+        }
+      });
+    }
+    if (controller.media) controller.media.muted = false;
+    controller.attached = false;
+    controller.attachedSrc = '';
+    controller.sourceStale = false;
+    controller.stream = null;
+    controller.source = null;
+    controller.dryGain = null;
+    controller.reverbCompGain = null;
+    controller.masterGain = null;
+    controller.dattorroNode = null;
+    controller.failed = true;
+    controller.attachError = 'Audio processor failed.';
+    state.lastError = 'Audio processor failed.';
+    if ((controller.processorFailures || 0) > PROCESSOR_REATTACH_MAX) return;
+    if (!controller.media || !controller.media.isConnected || !state.eligible || state.bypass) return;
+    scheduleAttachRetry(controller, 0);
   }
 
   function teardownController(controller, removeCompletely, context) {
@@ -1874,6 +1951,10 @@
         controller.media.removeEventListener('loadedmetadata', controller.loadHandler);
         controller.loadHandler = null;
       }
+      if (controller.loadedDataHandler) {
+        controller.media.removeEventListener('loadeddata', controller.loadedDataHandler);
+        controller.loadedDataHandler = null;
+      }
       if (controller.volumeHandler) {
         controller.media.removeEventListener('volumechange', controller.volumeHandler);
         controller.volumeHandler = null;
@@ -1895,6 +1976,7 @@
     try {
       applyPitchState(media, controller.originalPitch);
       media.playbackRate = controller.originalRate;
+      media.defaultPlaybackRate = controller.originalRate;
       media.muted = false;
     } catch {
     } finally {
@@ -1945,21 +2027,24 @@
     let attachedCount = 0;
     let failedCount = 0;
     let budgetBypassedCount = 0;
+    let liveAttachedCount = 0;
 
     for (const controller of state.media.values()) {
       if (controller.failed) failedCount += 1;
       if (controller.attached) attachedCount += 1;
       if (controller.budgetBypassed) budgetBypassedCount += 1;
+      if (controller.attached && !controller.failed && !controller.sourceStale) liveAttachedCount += 1;
     }
 
     const totalCount = state.media.size;
+    const contextRunning = Boolean(state.context && state.context.state === 'running');
     const active = state.eligible && !state.bypass;
     let text = 'Waiting for media.';
     if (!state.eligible) {
       text = 'Waiting for tab.';
     } else if (state.bypass) {
       text = 'Off.';
-    } else if (attachedCount > 0) {
+    } else if (contextRunning && liveAttachedCount > 0) {
       text = 'Active.';
     }
 

@@ -231,7 +231,7 @@ test("CLI: --dry-run writes nothing and makes commit a no-op", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(snapshot(dir), before, "no file changed");
   assert.match(result.stdout, /git add packages\/alpha\/manifest\.json/);
-  assert.match(result.stdout, /git commit -m "release: alpha 1\.2\.4, beta 2\.4\.6"/);
+  assert.match(result.stdout, /git commit -m "release: bump 2 packages" -m "alpha 1\.2\.4, beta 2\.4\.6"/);
   assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no tag or push commands in the plan");
   assert.match(git(["log", "-1", "--pretty=%s"], dir).stdout, /^init$/m, "no commit was made");
   assert.equal(git(["tag", "-l"], dir).stdout.trim(), "", "no tag was made");
@@ -352,7 +352,8 @@ test("lib: buildPlan and validatePlan agree on writes, tags and commit message",
   const plan = lib.buildPlan({ pkgs: ["alpha", "beta"], bump: "patch", date: "2026-11-28", files });
   assert.deepEqual(lib.validatePlan(plan), []);
   assert.equal("tags" in plan, false, "the plan carries no tags");
-  assert.equal(plan.commitMessage, "release: alpha 1.2.4, beta 2.4.6");
+  assert.equal(plan.commitMessage, "release: bump 2 packages");
+  assert.equal(plan.commitBody, "alpha 1.2.4, beta 2.4.6");
   assert.deepEqual(plan.writes.map((write) => write.path), [
     "packages/alpha/manifest.json",
     "packages/alpha/package.json",

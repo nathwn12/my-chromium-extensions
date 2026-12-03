@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.1] - 2026-12-03
+
+### Fixed
+
+- Navigating between sites without a reload no longer leaves the previous site's audio processing running in the page.
+- `www.` and the bare domain now share one setting instead of splitting into two records.
+- Parent-site exclusions can no longer collapse to a bare public suffix such as `co.uk`.
+
 ## [5.9.0] - 2026-11-30
 
 ### Fixed

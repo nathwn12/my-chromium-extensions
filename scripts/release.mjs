@@ -268,5 +268,7 @@ for (const pkg of pkgs) {
 if (dryRun) process.exit(0);
 if (flags.has("--commit")) {
   git(["add", ...plan.writes.map((write) => write.path)], ROOT);
-  git(["commit", "-m", plan.commitMessage], ROOT);
+  const commitArgs = ["commit", "-m", plan.commitMessage];
+  if (plan.commitBody) commitArgs.push("-m", plan.commitBody);
+  git(commitArgs, ROOT);
 }

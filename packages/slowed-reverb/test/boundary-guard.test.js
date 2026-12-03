@@ -331,7 +331,7 @@ test('scope: native repeat-one is external; the custom section owns the loop', a
 
   harness.panel('Repeat').checked = false;
   harness.panel('Repeat').dispatchEvent('change');
-  assert.equal(harness.backstop(), false, 'only the custom section control can release the loop');
+  assert.equal(harness.backstop(), true, 'the committed range keeps the tick armed');
 });
 
 

@@ -603,7 +603,7 @@ const resolveCases = [
   { name: 'clear stays disarmed', state: loop(), player: sample({ currentTime: 100, duration: 400 }), expected: null },
   { name: 'to-only loop collapsed into the song tail stays disarmed', state: loop({ endSeconds: 0.2 }), player: sample({ currentTime: 0.15, duration: 0.2 }), expected: null },
   { name: 'paused', state: loop({ startSeconds: 300, endSeconds: 340 }), player: sample({ currentTime: 340, duration: 400, paused: true }), expected: null },
-  { name: 'seeking', state: loop({ startSeconds: 300, endSeconds: 340 }), player: sample({ currentTime: 340, duration: 400, seeking: true }), expected: null },
+  { name: 'seeking no longer bails', state: loop({ startSeconds: 300, endSeconds: 340 }), player: sample({ currentTime: 340, duration: 400, seeking: true }), expected: 300 },
   { name: 'currentTime NaN', state: loop({ startSeconds: 300, endSeconds: 340 }), player: sample({ currentTime: NaN, duration: 400 }), expected: null },
   { name: 'start NaN', state: loop({ startSeconds: NaN, endSeconds: 340 }), player: sample({ currentTime: 340, duration: 400 }), expected: null },
   { name: 'end equals start', state: loop({ startSeconds: 300, endSeconds: 300 }), player: sample({ currentTime: 340, duration: 400 }), expected: null },
@@ -1337,7 +1337,8 @@ test('controller: guard - committing From seeks with Repeat off and no known dur
 
   harness.commit('From', '0:30');
   assert.equal(harness.media().currentTime, 30);
-  assert.equal(harness.status(), 'Repeat off');
+  assert.equal(harness.status(), '0:30 → end of song');
+  assert.equal(harness.panel('Repeat').checked, true);
 });
 
 test('controller: guard - a swallowed From seek is retried and lands', async () => {
@@ -2074,7 +2075,7 @@ test('controller: status copy mirrors the section state', async () => {
   harness.panel('Repeat').checked = false;
   harness.panel('Repeat').dispatchEvent('change');
   assert.equal(harness.status(), 'Repeat off');
-  assert.equal(harness.timers.intervalCount(), 0);
+  assert.equal(harness.timers.intervalCount(), 1);
 });
 
 

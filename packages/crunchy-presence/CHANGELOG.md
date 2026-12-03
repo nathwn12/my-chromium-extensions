@@ -4,6 +4,12 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-03
+
+- Stale DOM under a new episode URL is no longer published: the extractor records the URL's episode id as `mediaId` and rejects states whose id conflicts with the frame URL; `readEpisodeUrl` nulls a mismatched episode link.
+- Episode handoff holds now expire after 3000 ms and adopt the best available frame instead of clearing.
+- A single deterministic identity reporter per tab (top frame, else the trusted subframe with the lowest frameId) replaces merged identity reports, so two frames reporting different ids yield one card.
+
 ## [1.3.0] - 2026-11-30
 
 - An ad or player iframe unloading no longer clears a still-playing episode: only the top frame's unload ends the whole tab.

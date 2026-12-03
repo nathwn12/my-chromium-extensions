@@ -465,7 +465,7 @@ test('guard: Repeat off ends the loop', async () => {
   harness.panel('Repeat').checked = false;
   harness.panel('Repeat').dispatchEvent('change');
 
-  assert.equal(harness.backstop(), false);
+  assert.equal(harness.backstop(), true, 'the committed range keeps the tick armed');
   assert.equal(timeupdatePass(harness), SECTION.endSeconds);
   harness.timers.tickIntervals();
   assert.equal(harness.media().currentTime, SECTION.endSeconds);
@@ -523,10 +523,9 @@ test('background: a hidden timeupdate with the backstop withheld still returns t
   media.currentTime = SECTION.endSeconds;
 
   assert.equal(harness.backstop(), true, 'the latch interval survives the hide');
-  assert.equal(media.currentTime, SECTION.endSeconds, 'withheld timers leave playback past B');
 
   media.dispatchEvent('timeupdate');
-  assert.equal(media.currentTime, SECTION.startSeconds, 'a hidden timeupdate returns to A');
+  assert.equal(media.currentTime, SECTION.startSeconds, 'withheld timers must not leave playback past B');
   assert.equal(harness.backstop(), true, 'and the latch is still armed');
 });
 
@@ -561,8 +560,10 @@ test('background: a hidden seek keeps identity, paused/seeking and song isolatio
 
   media.seeking = true;
   media.dispatchEvent('timeupdate');
-  assert.equal(media.currentTime, SECTION.endSeconds, 'a hidden seeking player is not seeked');
+  assert.equal(media.currentTime, SECTION.startSeconds, 'a hidden seek still enforces the boundary');
   media.seeking = false;
+
+  media.currentTime = SECTION.endSeconds;
 
   harness.pushSong(null);
   await settle();
@@ -889,7 +890,7 @@ test('identity: a URL-sourced adoption after invalidation is not a virgin visit'
   assert.equal(media.currentTime, 45, 'a post-invalidation URL adoption must not seek');
 });
 
-test('identity: a read in flight suspends the armed section', async () => {
+test('identity: a read in flight no longer suspends the armed boundary', async () => {
   const harness = createHarness({ storage: createStorage([SECTION]) });
   await harness.start();
   const media = harness.media();
@@ -900,7 +901,7 @@ test('identity: a read in flight suspends the armed section', async () => {
   media.currentTime = SECTION.endSeconds;
   media.dispatchEvent('timeupdate');
   harness.timers.tickIntervals();
-  assert.equal(media.currentTime, SECTION.endSeconds, 'no seek while the id is being re-read');
+  assert.equal(media.currentTime, SECTION.startSeconds, 'the boundary still enforces while the id is being re-read');
 
   harness.controller.setSongId('song-a', songUrl('song-a'));
   await settle();
@@ -1425,6 +1426,23 @@ test('panel: a dropped identity keeps the saved range visible without a refresh'
   assert.equal(replaced.backstop(), true, 'the loop re-arms once identity is confirmed');
 });
 
+test('identity: a never-reconfirmed element still enforces the armed boundary', async () => {
+  const harness = await armed();
+  const media = harness.media();
+  assert.equal(harness.backstop(), true, 'precondition: the latch runs');
+
+  harness.controller.suspendSongIdentity();
+  media.currentTime = SECTION.endSeconds;
+  media.dispatchEvent('timeupdate');
+  assert.equal(media.currentTime, SECTION.startSeconds, 'the boundary holds without a reconfirmation');
+
+  media.currentTime = SECTION.endSeconds;
+  harness.timers.tickIntervals();
+  assert.equal(media.currentTime, SECTION.startSeconds, 'the tick holds it too');
+  assert.equal(harness.status(), '0:30 → 1:00', 'the range is still reported');
+});
+
+
 
 test('status: an in-progress edit keeps reporting the committed armed range', async () => {
   const toEmpty = createHarness({ storage: createStorage([SECTION]) });
@@ -1458,3 +1476,25 @@ test('status: an in-progress edit keeps reporting the committed armed range', as
   assert.equal(from.getAttribute('data-editing'), 'true', 'the dirty field is marked as being edited');
   assert.equal(fromEmpty.status(), '0:30 → 1:00', 'status still reports the committed range');
 });
+
+
+test('panel: a commit after an unticked Repeat re-arms the loop', async () => {
+  const harness = await armed();
+  const media = harness.media();
+  const repeat = harness.panel('Repeat');
+  repeat.checked = false;
+  repeat.dispatchEvent('change');
+  assert.equal(harness.backstop(), true, 'the committed range keeps the tick armed');
+
+  const to = harness.panel('To');
+  to.value = '0:50';
+  to.dispatchEvent('change');
+  await settle();
+
+  assert.equal(harness.panel('Repeat').checked, true, 'the commit re-arms the panel');
+  assert.equal(harness.backstop(), true, 'the backstop restarts');
+  media.currentTime = SECTION.endSeconds;
+  media.dispatchEvent('timeupdate');
+  assert.equal(media.currentTime, SECTION.startSeconds, 'the new range enforces its boundary');
+});
+

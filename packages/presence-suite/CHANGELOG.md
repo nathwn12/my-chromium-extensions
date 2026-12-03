@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-03
+
 ## [1.4.0] - 2026-11-30
 
 - A saved application ID now takes effect. Both client-ID fields were stored

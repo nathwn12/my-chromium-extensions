@@ -325,7 +325,7 @@ test("a new player frame does not release a hold with duplicate A timing", () =>
   assertCoherent(tab.last(), EP.B, "new frame B timing releases the hold");
 });
 
-test("a pruned player frame does not latch the hold when B arrives on a new frame", () => {
+test("a pruned player frame cannot latch the hold past the deadline", () => {
   const entry = { tabId: 12, top: null, frames: {}, pageUrl: urlFor("A"), updatedAt: 0, rankAt: 0 };
   const topA = { frameId: 0, series: EP.A.series, episodeTitle: EP.A.episodeTitle,
     seasonNumber: 1, episodeNumber: 1, hasVideo: false, visible: true };
@@ -338,11 +338,14 @@ test("a pruned player frame does not latch the hold when B arrives on a new fram
   mergeFrame(entry, topB, 100000);   // keep top fresh while frame 1 ages out
   mergeFrame(entry, topB, 130000);   // frame 1 is now past FRAME_TTL_MS
   assert.equal(entry.frames[1], undefined, "old player frame was pruned");
+  const adopted = resolveTab(entry, 130100);
+  assert.ok(adopted, "the expired hold adopts the newest evidence instead of clearing");
+  assert.equal(adopted.series, EP.B.series);
+  assert.equal(adopted.hasVideo, false, "the pruned player leaves no timing to adopt");
   mergeFrame(entry, { frameId: 2, hasVideo: true, paused: false, position: 12, duration: 100 }, 130050);
-  assert.equal(resolveTab(entry, 130100), null, "duplicate A on a fresh frame does not release");
   mergeFrame(entry, { frameId: 3, hasVideo: true, paused: false, position: 20, duration: 200 }, 130200);
   const resolved = resolveTab(entry, 130300);
-  assert.ok(resolved, "genuine B on a fresh frame releases the hold");
+  assert.ok(resolved, "a fresh frame keeps the card live after the deadline");
   assert.equal(resolved.series, EP.B.series);
   assert.equal(resolved.position, 20);
 });
@@ -461,7 +464,7 @@ test("a supported short episode with matching identity is not an ad", () => {
   assert.equal(resolved.position, 5);
 });
 
-test("a real A keepalive does not release a top-first hold", () => {
+test("a duplicate A report inside the deadline does not release a top-first hold", () => {
   const { top, vf, tab, drain } = twoFrames();
   top.setHref(urlFor("B"));
   top.setExtractor(() => metaOf(EP.B));
@@ -469,9 +472,10 @@ test("a real A keepalive does not release a top-first hold", () => {
   top.clock.advance(301);
   drain();
   const held = tab.size();
-  vf.clock.advance(30000);             // the poll sends a real keepalive from A
+  vf.clock.advance(2000);              // still inside HOLD_TIMEOUT_MS
+  vf.fireDoc("play");                  // outgoing duplicate from A
   drain();
-  assert.equal(tab.size(), held, "keepalive carries no new episode evidence");
+  assert.equal(tab.size(), held, "duplicate evidence carries no new episode");
   assert.equal(tab.from(held).some((c) => isMixed(c, EP.A, EP.B)), false);
   vf.setExtractor(() => vidOf(EP.B));
   vf.fireDoc("play");

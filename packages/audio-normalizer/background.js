@@ -78,8 +78,10 @@ const SITE_SEQ_KEY = 'siteSeq';
  */
 async function readSiteRecord(siteKey) {
   const perKey = backgroundShared.siteStorageKey(siteKey);
+  const wwwPerKey = backgroundShared.wwwAliasStorageKey(siteKey);
   const stored = await chrome.storage.local.get([
     perKey,
+    wwwPerKey,
     'activeSites',
     'siteSettings',
     'siteToggles',
@@ -88,6 +90,10 @@ async function readSiteRecord(siteKey) {
   const existing = stored[perKey];
   if (existing && typeof existing === 'object') {
     return { record: backgroundShared.normalizeSiteRecord(existing), fromLegacy: false };
+  }
+  const wwwExisting = wwwPerKey && wwwPerKey !== perKey ? stored[wwwPerKey] : undefined;
+  if (wwwExisting && typeof wwwExisting === 'object') {
+    return { record: backgroundShared.normalizeSiteRecord(wwwExisting), fromLegacy: true };
   }
   const legacyPerKey = backgroundShared.legacySiteStorageKey(siteKey);
   if (legacyPerKey && legacyPerKey !== perKey) {

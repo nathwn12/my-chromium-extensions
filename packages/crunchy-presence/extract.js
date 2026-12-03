@@ -102,7 +102,7 @@
       button: "a.show-title-link",
       testId: "[data-testid]",
       ancestorDepth: 8,
-      watchPath: /\/watch\/(G[A-Z0-9]+)/,
+      watchPath: /\/watch\/(G[A-Z0-9]+)(?:[/?#]|$)/,
       generic: [
         "crunchyroll",
         "watch",
@@ -631,6 +631,12 @@
     return null;
   }
 
+  /** The `/watch/<id>` token a URL names, or null. Same pattern as RULES.dom.watchPath. */
+  function episodeIdFromUrl(href) {
+    const match = RULES.dom.watchPath.exec(typeof href === "string" ? href : "");
+    return match ? match[1] : null;
+  }
+
   function readEpisodeUrl(ld, doc, base) {
     const fromLd = ld && ld.episodeUrl ? absoluteHttps(ld.episodeUrl, base) : null;
     if (fromLd) return fromLd;
@@ -675,6 +681,8 @@
       seriesUrl: null,
       episodeUrl: null,
       synopsis: null,
+      mediaId: null,
+      mediaMismatch: false,
       duration: null,
       position: null,
       paused: null,
@@ -687,6 +695,7 @@
     let href = "";
     if (doc.location && typeof doc.location.href === "string") href = doc.location.href;
     else if (root.location && typeof root.location.href === "string") href = root.location.href;
+    const mediaId = episodeIdFromUrl(href);
 
     const video = firstMatch(doc, RULES.dom.video);
     if (video) {
@@ -764,6 +773,10 @@
     out.seriesUrl = absoluteHttps(out.seriesUrl, href);
     out.episodeUrl = absoluteHttps(out.episodeUrl, href);
     out.synopsis = cleanSynopsis(out.synopsis);
+    const episodeId = episodeIdFromUrl(out.episodeUrl);
+    out.mediaId = mediaId;
+    out.mediaMismatch = Boolean(mediaId && episodeId && mediaId !== episodeId);
+    if (out.mediaMismatch) out.episodeUrl = null;
     out.seasonNumber = number(out.seasonNumber);
     out.episodeNumber = number(out.episodeNumber);
     out.duration = finite(out.duration);

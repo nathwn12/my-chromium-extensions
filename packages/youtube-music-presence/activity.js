@@ -80,6 +80,8 @@ export const SAMPLE_SKEW_MS = 5000;
  * because a content script cannot import.
  */
 export const RATE_EPSILON = 0.01;
+/** A longer item publishes an elapsed-only timer; a reconnect cannot replay a multi-hour end. */
+export const LONG_DURATION_NO_END_SECONDS = 1800;
 
 /** Member-list line: 1 = State (the artist). See header UNVERIFIED note. */
 export const STATUS_DISPLAY_STATE = 1;
@@ -284,7 +286,7 @@ export function buildActivity(sourceOrState, stateOrNow, nowArg) {
       const end = start + seconds;
       /** Never put an empty or already-expired pair on the wire. */
       if (end > start && end > Math.floor(now / 1000)) {
-        activity.timestamps = { start, end };
+        activity.timestamps = duration > LONG_DURATION_NO_END_SECONDS ? { start } : { start, end };
       }
     }
   }

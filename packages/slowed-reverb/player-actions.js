@@ -20,6 +20,10 @@
   const SEEK_TOLERANCE_SECONDS = 0.25;
   const SETTLE_MS = 1200;
   const SETTLE_NEAR_ZERO_SECONDS = 1;
+  const SEEK_GUARD_SEED_SECONDS = 0.15;
+  const SEEK_GUARD_MIN_SECONDS = 0.05;
+  const SEEK_GUARD_MAX_SECONDS = 0.35;
+  const SEEK_GUARD_ALPHA = 0.25;
 const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
   const BOUNDARY_HOLD_MARGIN_SECONDS = 0.5;
   const STORAGE_KEY = 'playerActions';
@@ -99,16 +103,25 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     const threshold = toSongEnd ? loopEnd - 0.3 : loopEnd - 0.05;
     if (!Number.isFinite(threshold)) return null;
     if (!(threshold > start + 0.05)) return null;
-    return { start: start, threshold: threshold };
+    return { start: start, end: loopEnd, threshold: threshold, toSongEnd: toSongEnd };
+  }
+
+  function clampSeekGuard(value) {
+    if (!Number.isFinite(value)) return null;
+    return Math.min(SEEK_GUARD_MAX_SECONDS, Math.max(SEEK_GUARD_MIN_SECONDS, value));
   }
 
   function resolveSeekTarget(state, player) {
     const sample = player || {};
     const armed = resolveArmedLoop(state, sample.duration);
     if (armed === null) return null;
-    if (sample.paused || sample.seeking) return null;
+    if (sample.paused) return null;
     if (!Number.isFinite(sample.currentTime)) return null;
-    return sample.currentTime >= armed.threshold ? armed.start : null;
+    const guard = clampSeekGuard(sample.guard);
+    let threshold = armed.threshold;
+    if (guard !== null && armed.toSongEnd !== true) threshold = armed.end - guard;
+    if (!(threshold > armed.start + 0.05)) return null;
+    return sample.currentTime >= threshold ? armed.start : null;
   }
 
   function resolveEndSeekTarget(state, duration) {
@@ -563,6 +576,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     let seekRetryTimer = null;
     let seekRetryCount = 0;
     let seekToken = 0;
+    let seekGuardSeconds = SEEK_GUARD_SEED_SECONDS;
+    let seekStartedAt = null;
     let seekOnLanded = null;
     let settleTimer = null;
     let saveChain = Promise.resolve();
@@ -887,7 +902,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       bindMediaListener('emptied', handleSourceChange);
       bindMediaListener('volumechange', refreshVolume);
       bindMediaListener('timeupdate', handleProgress);
-      bindMediaListener('seeked', handleProgress);
+      bindMediaListener('seeking', noteSeeking);
+      bindMediaListener('seeked', handleSeeked);
       bindMediaListener('play', handleVolumeRestoreSignal);
       bindMediaListener('playing', handleVolumeRestoreSignal);
     }
@@ -1059,8 +1075,12 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       tickTimer = null;
     }
 
+    function hasCommittedRange() {
+      return session.startSeconds !== null || session.endSeconds !== null;
+    }
+
     function syncTick() {
-      if (started && (isLoopEngaged(currentState()) || (session.pendingRestore && session.restoreDeadlineAt > 0))) {
+      if (started && (hasCommittedRange() || (session.pendingRestore && session.restoreDeadlineAt > 0))) {
         if (tickTimer === null) tickTimer = timers.setInterval(handleTick, TICK_MS);
         return;
       }
@@ -1111,13 +1131,11 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         applySavedSection(key);
         return;
       }
-      if (session.identityPending) return;
-
       const target = resolveSeekTarget(currentState(), {
         currentTime: media.currentTime,
         duration: media.duration,
         paused: media.paused,
-        seeking: media.seeking,
+        guard: seekGuardSeconds,
       });
       if (target === null) return;
       clearBoundaryHold();
@@ -1125,6 +1143,26 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         media.currentTime = target;
       } catch {
       }
+    }
+
+    function noteSeeking() {
+      seekStartedAt = now();
+    }
+
+    function noteSeeked() {
+      if (seekStartedAt === null) return;
+      const elapsed = (now() - seekStartedAt) / 1000;
+      seekStartedAt = null;
+      if (!Number.isFinite(elapsed) || elapsed < 0) return;
+      seekGuardSeconds = Math.min(
+        SEEK_GUARD_MAX_SECONDS,
+        Math.max(SEEK_GUARD_MIN_SECONDS, seekGuardSeconds + SEEK_GUARD_ALPHA * (elapsed - seekGuardSeconds)),
+      );
+    }
+
+    function handleSeeked() {
+      noteSeeked();
+      handleProgress();
     }
 
     function handleProgress() {
@@ -1135,13 +1173,12 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         return;
       }
       if (session.pendingRestore) return;
-      if (session.identityPending) return;
       if (!session.identityKnown || session.songKey === null) return;
       const target = resolveSeekTarget(currentState(), {
         currentTime: media.currentTime,
         duration: media.duration,
         paused: media.paused,
-        seeking: media.seeking,
+        guard: seekGuardSeconds,
       });
       if (target === null) return;
       clearBoundaryHold();
@@ -1769,6 +1806,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       clearSettleCheck();
       clearPendingRestore(session);
       clearSavedDisplay();
+      if (live.startSeconds !== null || live.endSeconds !== null) active = true;
 
       let adoptedByPress = false;
       if (session.songKey === null) {

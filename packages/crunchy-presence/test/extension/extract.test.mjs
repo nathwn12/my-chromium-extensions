@@ -62,7 +62,7 @@ test("RULES keeps every selector and regex in one table", () => {
   assert.equal(RULES.jsonLd.script, 'script[type="application/ld+json"]');
   assert.ok(Array.isArray(RULES.title.patterns));
   assert.ok(RULES.title.patterns.length >= 3);
-  assert.equal(String(RULES.dom.watchPath), String(/\/watch\/(G[A-Z0-9]+)/));
+  assert.equal(String(RULES.dom.watchPath), String(/\/watch\/(G[A-Z0-9]+)(?:[/?#]|$)/));
 });
 
 test("mediaSession only: title/artist/artwork feed the result", () => {
@@ -91,6 +91,8 @@ test("mediaSession only: title/artist/artwork feed the result", () => {
     seriesUrl: null,
     episodeUrl: "https://www.crunchyroll.com/watch/G6VU774M5/the-beginning",
     synopsis: null,
+    mediaId: "G6VU774M5",
+    mediaMismatch: false,
     duration: 1440,
     position: 754,
     paused: false,
@@ -127,6 +129,8 @@ test("JSON-LD only: TVEpisode supplies series, season, episode, artwork", () => 
     seriesUrl: null,
     episodeUrl: "https://www.crunchyroll.com/watch/GX1",
     synopsis: null,
+    mediaId: "GX1",
+    mediaMismatch: false,
     duration: null,
     position: null,
     paused: null,
@@ -178,6 +182,8 @@ test("og + title only: noise stripped, SxxExx parsed, series derived", () => {
     seriesUrl: null,
     episodeUrl: null,
     synopsis: null,
+    mediaId: null,
+    mediaMismatch: false,
     duration: null,
     position: null,
     paused: null,
@@ -204,6 +210,8 @@ test("ad frame: no video, no metadata, nothing extracted", () => {
     seriesUrl: null,
     episodeUrl: null,
     synopsis: null,
+    mediaId: null,
+    mediaMismatch: false,
     duration: null,
     position: null,
     paused: null,

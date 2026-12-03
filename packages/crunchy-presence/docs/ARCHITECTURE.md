@@ -136,7 +136,7 @@ The video element is read first for playback state. Metadata then follows first-
 | 3 | Open Graph | `meta[property="og:image"]`, `meta[name="twitter:image"]`, `meta[property="og:title"]` | artwork, title text |
 | 4 | Document title | `SxxExx`, `Season N Episode M`, `Ep N`; the series is the text before the match | season, episode, series |
 | 5 | DOM | `#player-container video`, `h1.title`, `a > h4`, `a.show-title-link`; generic fallbacks `video`, `h1`/`h2`, `[data-testid]` | playback state, series/episode text |
-| 6 | Watch URL | `/watch/<id>` in the page URL | eligibility signal only |
+| 6 | Watch URL | `/watch/<id>` in the page URL | eligibility signal and the episode `mediaId` used to reject stale DOM |
 
 Only the video element contributes playback fields: `duration`, `currentTime`, `paused`, `playbackRate`. The media pipeline behind it is never touched.
 
@@ -163,6 +163,8 @@ A meta description carries the episode title before the synopsis, so that prefix
 The content script runs with `all_frames: true`, so the top page and the player frame both report. The worker keys state by `sender.tab.id`:
 
 - One record per tab. The newest informative report from any frame in that tab becomes the tab's record.
+- One identity reporter per tab: the top frame whenever it has reported, else the trusted identity subframe with the lowest frameId. A frame that is not the reporter may still merge video truth, but its episode identity is dropped rather than merged.
+- A handoff hold expires after 3000 ms and then resolves to the best available frame instead of clearing.
 - A much shorter read from the same episode (under half the known length) is a different video and never replaces the known total, whether it arrives from the top frame or the player. `knownDurationIdentity` records which identity set the length, so a changed episode, or a player frame verifying the current episode under an identity that has not set it yet, still accepts a new length.
 - A report with neither a video nor real metadata is ignored by the content script; `crp-gone` carries a scope — `pagehide` sends `scope: "tab"` and deletes the whole tab entry at once, an SPA URL change sends `scope: "frame"` and drops just that frame (the entry is deleted only when no frames remain) so a still-playing iframe survives a top-frame navigation. A same-tab navigation away from Crunchyroll drops the entry via `tabs.onUpdated`, and a loading/discarded signal with no readable URL schedules a 1.5 s clear that any arriving `crp-state` cancels, so a reload never blanks.
 - Across tabs, a playing tab beats a paused one; ties go to the most recently updated tab.

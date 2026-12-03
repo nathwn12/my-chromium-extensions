@@ -777,3 +777,49 @@ test("a handoff reports metadata first and refreshes timing once it is coherent"
   assert.equal(refreshed.position, 48, refreshedDetail);
   assert.equal(refreshed.paused, false, refreshedDetail);
 });
+
+
+test("a mutation observer is attached to the player bar with the required options", () => {
+  const page = musicWatch();
+  const handle = boot(page);
+  const observer = handle.mutationObservers[0];
+  assert.ok(observer, "an observer is created for the player bar");
+  assert.equal(observer.observeCalls.length, 1);
+  assert.deepEqual(observer.observeCalls[0].options, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["href", "title", "aria-label"]
+  });
+});
+
+test("a hidden tab still schedules and runs the mutation tick", () => {
+  const page = musicWatch();
+  const handle = boot(page);
+  const baseline = states(handle).length;
+  const observer = handle.mutationObservers[0];
+  page.doc.querySelector("ytmusic-player-bar .title").textContent = "Second Song";
+  observer.trigger();
+  assert.equal(handle.pendingTimeouts(), 1, "a timer is scheduled without requestAnimationFrame");
+  handle.flush();
+  assert.equal(states(handle).length, baseline + 1, "the tick runs and reports the change");
+});
+
+test("a re-attached player bar gets a new observer", () => {
+  const page = musicWatch();
+  const handle = boot(page);
+  const first = handle.mutationObservers[0];
+  assert.ok(first);
+  const newBar = node("ytmusic-player-bar", {
+    children: [node("div", { attrs: { class: "title" }, text: "Second Song" })]
+  });
+  const originalQuery = page.doc.querySelector.bind(page.doc);
+  page.doc.querySelector = (selector) =>
+    selector === "ytmusic-player-bar" ? newBar : originalQuery(selector);
+  handle.poll();
+  const second = handle.mutationObservers[handle.mutationObservers.length - 1];
+  assert.notEqual(second, first, "a new observer is created for the new bar");
+  assert.equal(second.observeCalls[0].target, newBar);
+  assert.equal(first.disconnected, true, "the old observer is disconnected");
+});
