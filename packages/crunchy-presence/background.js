@@ -23,6 +23,7 @@ const MAX_TEXT = 128;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
 export const MAX_RECONNECT_ATTEMPTS = 6;
+const UNAVAILABLE_TTL_MS = 10 * 60 * 1000;
 
 export const FRAME_TTL_MS = 120000;
 export const RESTORED_TTL_MS = 5 * 60 * 1000;
@@ -832,6 +833,7 @@ if (hasChrome) {
   let backoffMs = BACKOFF_MIN_MS;
   let reconnectAttempts = 0;
   let hostUnavailable = false;
+  let hostUnavailableAt = 0;
   let reconnectTimer = null;
   let clientId = null;
   let enabled = true;
@@ -1014,12 +1016,14 @@ if (hasChrome) {
   function clearHostUnavailable() {
     if (!hostUnavailable && reconnectAttempts === 0) return;
     hostUnavailable = false;
+    hostUnavailableAt = 0;
     reconnectAttempts = 0;
     backoffMs = BACKOFF_MIN_MS;
   }
 
   function setHostUnavailable() {
     hostUnavailable = true;
+    hostUnavailableAt = Date.now();
     setBridge("error", "host unavailable", {
       availability: "unavailable",
       reason: "Host unavailable — restart Chrome or retry from Settings.",
@@ -1028,6 +1032,9 @@ if (hasChrome) {
   }
 
   function scheduleReconnect() {
+    if (hostUnavailable && hostUnavailableAt && Date.now() - hostUnavailableAt >= UNAVAILABLE_TTL_MS) {
+      clearHostUnavailable();
+    }
     if (reconnectTimer || !clientId || hostUnavailable) return;
     if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       setHostUnavailable();
@@ -1051,6 +1058,7 @@ if (hasChrome) {
         hungCount
       );
       if (next.bridgeState === "connected") {
+        clearHostUnavailable();
         backoffMs = BACKOFF_MIN_MS;
         reconnectAttempts = 0;
         hungCount = 0;
@@ -1071,6 +1079,7 @@ if (hasChrome) {
       const canPromote = Boolean(port && bridgeState === "connecting");
       const next = applyAckResult({ bridgeState, lastError }, message, canPromote);
       if (message.ok) {
+        clearHostUnavailable();
         backoffMs = BACKOFF_MIN_MS;
         reconnectAttempts = 0;
         hungCount = 0;
@@ -1108,6 +1117,7 @@ if (hasChrome) {
       return;
     }
     if (message.t === "pong") {
+      clearHostUnavailable();
       backoffMs = BACKOFF_MIN_MS;
       reconnectAttempts = 0;
       hungCount = 0;

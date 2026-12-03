@@ -88,6 +88,15 @@ export const BRIDGE_LABELS = Object.freeze({
 /** A bounded run of pong timeouts before a hang is worth the user's attention. */
 export const HUNG_RETRY_LIMIT = 3;
 
+/** A connected label is only honest while a host frame is this recent. */
+export const PONG_STALE_MS = 15000;
+
+export function freshBridgeState(state, lastPongAt, now = Date.now()) {
+  if (state !== BRIDGE.CONNECTED) return state;
+  const fresh = Number.isFinite(lastPongAt) && now - lastPongAt <= PONG_STALE_MS;
+  return fresh ? BRIDGE.CONNECTED : BRIDGE.CONNECTING;
+}
+
 const PATTERNS = [
   [/no arrpc|arrpc.*(closed|unreachable|unavailable)|connection closed/i, REASON.ARRPC_CLOSED],
   [/\bECONNREFUSED\b|\bECONNRESET\b|\bEHOSTUNREACH\b/i, REASON.ARRPC_CLOSED],

@@ -6,6 +6,7 @@ import {
   CHOSEN_TRANSPORT,
   CHOSEN_TRANSPORTS,
   HUNG_RETRY_LIMIT,
+  PONG_STALE_MS,
   REASON,
   REASON_COPY,
   STATUS_KEY,
@@ -13,9 +14,21 @@ import {
   chosenTransportOf,
   classifyBridgeFailure,
   copyForReason,
+  freshBridgeState,
   presentStatus,
   presentSources,
 } from "../../bridge-status.js";
+
+test("a stale pong never reports a connected bridge", () => {
+  const at = 1_700_000_000_000;
+  assert.equal(PONG_STALE_MS, 15000);
+  assert.equal(freshBridgeState(BRIDGE.CONNECTED, at, at), BRIDGE.CONNECTED);
+  assert.equal(freshBridgeState(BRIDGE.CONNECTED, at - PONG_STALE_MS, at), BRIDGE.CONNECTED);
+  assert.equal(freshBridgeState(BRIDGE.CONNECTED, at - PONG_STALE_MS - 1, at), BRIDGE.CONNECTING);
+  assert.equal(freshBridgeState(BRIDGE.CONNECTED, Number.NaN, at), BRIDGE.CONNECTING);
+  assert.equal(freshBridgeState(BRIDGE.CONNECTED, undefined, at), BRIDGE.CONNECTING);
+  assert.equal(freshBridgeState(BRIDGE.WAITING, at, at), BRIDGE.WAITING);
+});
 
 test("the reason vocabulary is the one the host puts on the wire", () => {
   assert.equal(REASON.ARRPC_CLOSED, "arrpc-closed");
