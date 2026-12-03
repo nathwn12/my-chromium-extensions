@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-03
+
 ## [1.3.1] - 2026-12-03
 
 - Stale DOM under a new episode URL is no longer published: the extractor records the URL's episode id as `mediaId` and rejects states whose id conflicts with the frame URL; `readEpisodeUrl` nulls a mismatched episode link.
