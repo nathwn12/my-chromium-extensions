@@ -1134,7 +1134,11 @@ if (hasChrome) {
   }
 
   function ensurePort() {
-    if (!enabled || hostUnavailable) return;
+    if (!enabled) return;
+    if (hostUnavailable && hostUnavailableAt && Date.now() - hostUnavailableAt >= UNAVAILABLE_TTL_MS) {
+      clearHostUnavailable();
+    }
+    if (hostUnavailable) return;
     if (!clientId) {
       setBridge("idle");
       return;
