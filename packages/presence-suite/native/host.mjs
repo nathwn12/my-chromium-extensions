@@ -26,6 +26,8 @@ const TRANSPORT = Object.freeze({ IPC: "discord-ipc", ARRPC: "arrpc", MIXED: "mi
 const PREFERENCES = new Set(Object.values(TRANSPORTS));
 
 export const RECONNECT = Object.freeze({ baseMs: 1000, maxMs: 5_000, jitter: 0.3 });
+export const REPLAY_MAX_AGE_MS = 5 * 60 * 1000;
+const SEND_STAMP = "__presenceSentAt";
 const CLIENT_ID_RE = /^\d{17,20}$/;
 
 function stderrLogger() {
@@ -62,13 +64,16 @@ export function transportOverridesFromEnv(env = process.env) {
 
 /**
  * Whether a remembered activity may be replayed after a reconnect. Only a
- * proven-expired range is withheld: Discord renders a finished {start,end}
- * pair as an elapsed-only card, a stale 0:00 counting up. A missing or junk
- * end is not proof of staleness, so it may be replayed. Ends below 1e12 are
- * seconds; larger ones are milliseconds.
+ * A remembered activity also carries a send wall-clock stamp; past
+ * REPLAY_MAX_AGE_MS it is withheld even when its range is unknown or still
+ * ahead. Ends below 1e12 are seconds; larger ones are milliseconds.
  */
 export function isReplayable(activity, now = Date.now()) {
   if (!activity || typeof activity !== "object" || Array.isArray(activity)) return true;
+  const stampedAt = activity[SEND_STAMP];
+  const currentAt = Number(now);
+  if (typeof stampedAt === "number" && Number.isFinite(stampedAt) &&
+      Number.isFinite(currentAt) && currentAt - stampedAt > REPLAY_MAX_AGE_MS) return false;
   const timestamps = activity.timestamps;
   if (!timestamps || typeof timestamps !== "object" || Array.isArray(timestamps)) return true;
   const raw = timestamps.end;
@@ -460,6 +465,13 @@ export function createHost({
       return Promise.resolve();
     }
 
+    if (activity !== null) {
+      try {
+        Object.defineProperty(activity, SEND_STAMP, {
+          value: Date.now(), configurable: true, writable: true,
+        });
+      } catch (_) {}
+    }
     entry.lastActivity = activity;
     if (activity === null) entry.pendingClear = true;
     entry.queue = entry.queue.then(() => deliver(source, entry, activity, id));
