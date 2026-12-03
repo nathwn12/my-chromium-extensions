@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-03
+
 ## [1.3.2] - 2026-12-03
 
 ## [1.3.1] - 2026-12-03

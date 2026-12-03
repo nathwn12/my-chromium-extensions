@@ -193,3 +193,26 @@ test("12: README states ad breaks freeze the episode card", () => {
   assert.match(readme, /ad break/i);
   assert.match(readme, /episode card is frozen|never renders as episode progress/i);
 });
+
+test("13: pong after the reconnect cap clears terminal unavailable state", () => {
+  assert.match(bgSource, /function setHostUnavailable\(\) \{[\s\S]{0,80}hostUnavailableAt = Date\.now\(\);/, "unavailable timestamp stamped");
+  assert.match(bgSource, /if \(message\.t === "pong"\) \{\s*clearHostUnavailable\(\);/, "pong reuses clearHostUnavailable after the cap");
+  assert.match(bgSource, /function clearHostUnavailable\(\) \{[\s\S]{0,160}hostUnavailable = false;[\s\S]{0,80}reconnectAttempts = 0;/, "clear drops flag and attempt count");
+});
+
+test("14: unavailable flag expires after TTL and resets reconnect attempts", () => {
+  assert.match(bgSource, /UNAVAILABLE_TTL_MS = 10 \* 60 \* 1000;/, "ten minute TTL");
+  assert.match(bgSource, /if \(hostUnavailable && hostUnavailableAt && Date\.now\(\) - hostUnavailableAt >= UNAVAILABLE_TTL_MS\) \{\s*clearHostUnavailable\(\);/, "expired flag cleared at reconnect guard");
+  assert.match(bgSource, /hostUnavailable = false;[\s\S]{0,80}reconnectAttempts = 0;/, "expiry resets attempts through clear");
+});
+
+test("15: hidden schedule flushes synchronously without a timer tick", () => {
+  assert.match(contentSource, /else if \(document\.hidden\) flush\(\);/, "hidden mutations flush in place");
+  const body = contentSource.match(/const schedule = \(\) => \{[\s\S]*?\n    \};/)[0];
+  let flushed = 0;
+  let timers = 0;
+  const run = new Function("document", "requestAnimationFrame", "setTimeout", "scheduled", "flush", `${body}\n    schedule();`);
+  run({ hidden: true }, undefined, () => { timers += 1; }, false, () => { flushed += 1; });
+  assert.equal(flushed, 1, "flush ran without waiting for a timer");
+  assert.equal(timers, 0, "no throttled timer while hidden");
+});
