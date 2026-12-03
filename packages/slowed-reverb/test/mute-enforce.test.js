@@ -1320,10 +1320,11 @@ async function main() {
     'stream/source not hoisted above try'
   );
   check(
-    'import-time rehydrate is gated by a session flag (static)',
+    'import-time rehydrate is gated by a per-worker hydration guard (static)',
     backgroundText.indexOf('chrome.storage.session') !== -1 &&
-      backgroundText.indexOf('slowedReverbRehydrated') !== -1,
-    'no session gate on import-time rehydrate'
+      backgroundText.indexOf('hydrateTabStateOnce()') !== -1 &&
+      backgroundText.indexOf('slowedReverbRehydrated') === -1,
+    'no per-worker guard on import-time rehydrate'
   );
   check(
     'waiting pill uses the waiting tone, off stays for bypass (static)',
@@ -1938,12 +1939,12 @@ async function main() {
   );
 
   check(
-    'Z6 rehydrate flag set only after success (static)',
-    backgroundText.indexOf('await scheduleRehydrate') !== -1 &&
-      backgroundText.indexOf('slowedReverbRehydrated: true') !== -1 &&
-      backgroundText.indexOf('await scheduleRehydrate') <
-        backgroundText.indexOf('slowedReverbRehydrated: true'),
-    'flag still set before rehydrate'
+    'Z6 snapshot hydration runs before tab rehydrate (static)',
+    backgroundText.indexOf('await hydrateTabStateOnce()') !== -1 &&
+      backgroundText.indexOf('await scheduleRehydrate') !== -1 &&
+      backgroundText.indexOf('await hydrateTabStateOnce()') <
+        backgroundText.indexOf('await scheduleRehydrate'),
+    'snapshot hydration no longer precedes rehydrate'
   );
 
   const allForSuspend = globalThis.document.querySelectorAll('audio,video');

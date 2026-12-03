@@ -602,6 +602,10 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       };
     }
 
+    function getArmedBoundary(duration) {
+      return resolveArmedLoop(currentState(), duration);
+    }
+
     function currentHref() {
       try {
         return (win.location && win.location.href) || '';
@@ -2041,6 +2045,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       suspendSongIdentity: suspendSongIdentity,
       setPlayerVolume: setPlayerVolume,
       restoreVolume: restoreVolume,
+      getArmedBoundary: getArmedBoundary,
     };
   }
   const api = {

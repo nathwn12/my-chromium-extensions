@@ -1,3 +1,4 @@
+/* global currentTime */
 class DelayLine {
   constructor(maxDelay) {
     let size = 1;
@@ -56,10 +57,23 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.port.onmessage = (e) => this.handleMessage(e.data);
+    this.boundary = null;
     this.init();
   }
 
   handleMessage(data) {
+    if (data.type === 'boundary') {
+      const anchorCtx = Number(data.anchorCtx);
+      const anchorMedia = Number(data.anchorMedia);
+      const rate = Number(data.rate);
+      const start = Number(data.start);
+      const end = Number(data.end);
+      if (!Number.isFinite(anchorCtx) || !Number.isFinite(anchorMedia)
+        || !Number.isFinite(rate) || rate <= 0
+        || !Number.isFinite(start) || !Number.isFinite(end)) return;
+      this.boundary = { anchorCtx, anchorMedia, rate, start, end, armed: true };
+      return;
+    }
     if (data.type === 'reset') {
       this.init();
       return;
@@ -112,6 +126,7 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
   }
 
   init() {
+    this.boundary = null;
     this.t = 0;
     this.sr = sampleRate;
     this.predelay = 0.1;
@@ -293,7 +308,17 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     this.postDampDL[1].write(this.t, x2);
   }
 
+  checkBoundary() {
+    const boundary = this.boundary;
+    if (!boundary || !boundary.armed) return;
+    const projected = boundary.anchorMedia + (currentTime - boundary.anchorCtx) * boundary.rate;
+    if (!Number.isFinite(projected) || projected < boundary.end) return;
+    boundary.armed = false;
+    this.port.postMessage({ type: 'boundary-hit' });
+  }
+
   process(inputs, outputs) {
+    this.checkBoundary();
     const inp = inputs[0];
     const out = outputs[0];
     if (!out || !out.length || !out[0]) return true;

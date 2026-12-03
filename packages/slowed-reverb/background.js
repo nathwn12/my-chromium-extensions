@@ -20,6 +20,7 @@ const TAB_BYPASS_KEY = 'tabBypassById';
 const SITE_SETTINGS_KEY = 'siteSettings';
 const SITE_TOGGLES_KEY = 'siteToggles';
 const TAB_SESSION_KEY = 'tabSessionById';
+const TAB_STATE_SESSION_KEY = 'slowedReverbTabState';
 const PLAYER_ACTIONS_KEY = 'playerActions';
 const DEV_IMPORT_PATH = '.dev/section-import.json';
 const DEV_IMPORT_KEY = 'devSectionImport';
@@ -27,6 +28,70 @@ const DEV_IMPORT_SUMMARY_KEY = 'devSectionImportSummary';
 
 const tabBypassById = new Map();
 const tabSessionById = new Map();
+
+let hydrationPromise = null;
+let hydrated = false;
+
+function tabStateSnapshot() {
+  return {
+    bypass: Array.from(tabBypassById.entries()),
+    session: Array.from(tabSessionById.entries()).map(([tabId, settings]) => [tabId, settings]),
+  };
+}
+
+function saveTabState() {
+  if (!hydrated) return;
+  try {
+    void chrome.storage.session.set({ [TAB_STATE_SESSION_KEY]: tabStateSnapshot() }).catch(() => {});
+  } catch {
+  }
+}
+
+async function rehydrateTabState() {
+  let stored;
+  try {
+    stored = await chrome.storage.session.get(TAB_STATE_SESSION_KEY);
+  } catch {
+    hydrated = true;
+    return;
+  }
+  const snapshot = stored ? stored[TAB_STATE_SESSION_KEY] : null;
+  if (!isPlainObject(snapshot)) {
+    hydrated = true;
+    return;
+  }
+  if (Array.isArray(snapshot.bypass)) {
+    for (const entry of snapshot.bypass) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const tabId = Number(entry[0]);
+      if (!Number.isInteger(tabId) || tabId < 0) continue;
+      if (typeof entry[1] !== 'string' || entry[1] === '') continue;
+      if (!tabBypassById.has(tabId)) tabBypassById.set(tabId, entry[1]);
+    }
+  }
+  if (Array.isArray(snapshot.session)) {
+    for (const entry of snapshot.session) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue;
+      const tabId = Number(entry[0]);
+      if (!Number.isInteger(tabId) || tabId < 0) continue;
+      if (!tabSessionById.has(tabId)) tabSessionById.set(tabId, normalizeSettings(entry[1]));
+    }
+  }
+  hydrated = true;
+}
+
+function hydrateTabStateOnce() {
+  return ensureHydrated();
+}
+
+function ensureHydrated() {
+  if (hydrationPromise === null) {
+    hydrationPromise = rehydrateTabState().catch(() => {
+      hydrated = true;
+    });
+  }
+  return hydrationPromise;
+}
 
 let playerSectionSaveChain = Promise.resolve();
 let settingsWriteChain = Promise.resolve();
@@ -320,6 +385,7 @@ async function injectMainWorldHook(tabId) {
 }
 
 async function getTabBypass(tabId, siteKey) {
+  await ensureHydrated();
   if (siteKey) {
     try {
       const stored = await chrome.storage.local.get({ [SITE_TOGGLES_KEY]: {} });
@@ -331,12 +397,14 @@ async function getTabBypass(tabId, siteKey) {
   if (tabBypassById.has(tabId)) {
     if (tabBypassById.get(tabId) === siteKey) return true;
     tabBypassById.delete(tabId);
+    saveTabState();
   }
   return false;
 }
 
 async function setTabBypass(tabId, bypass) {
   return serializeSettingsWrite(async () => {
+    await ensureHydrated();
     let tab = null;
     try {
       tab = await getEligibleTab(tabId);
@@ -351,13 +419,16 @@ async function setTabBypass(tabId, bypass) {
     } else {
       tabBypassById.delete(tabId);
     }
+    saveTabState();
     return {};
   });
 }
 
 async function clearTabBypass(tabId) {
+  await ensureHydrated();
   if (!tabBypassById.has(tabId)) return;
   tabBypassById.delete(tabId);
+  saveTabState();
 }
 
 async function getStoredSiteSettings() {
@@ -402,15 +473,21 @@ async function setStoredSiteSettings(siteKey, patch) {
 }
 
 async function getTabSession(tabId) {
+  await ensureHydrated();
   return tabSessionById.get(tabId) || null;
 }
 
 async function setTabSession(tabId, settings) {
+  await ensureHydrated();
   tabSessionById.set(tabId, normalizeSettings(settings));
+  saveTabState();
 }
 
 async function clearTabSession(tabId) {
+  await ensureHydrated();
+  if (!tabSessionById.has(tabId)) return;
   tabSessionById.delete(tabId);
+  saveTabState();
 }
 
 async function resolveSettingsForTab(tabId) {
@@ -508,7 +585,7 @@ async function rehydrateAllTabs() {
 
 const pendingUpdates = new Map();
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!tabId || (changeInfo.status !== 'complete' && typeof changeInfo.url !== 'string')) {
     return;
   }
@@ -516,6 +593,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (pendingUpdates.has(tabId)) return;
   pendingUpdates.set(tabId, true);
 
+  await ensureHydrated();
   pushTabState(tabId).finally(() => {
     pendingUpdates.delete(tabId);
   });
@@ -528,7 +606,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   ]).catch(() => {});
 });
 
-chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+chrome.tabs.onReplaced.addListener(async (addedTabId, removedTabId) => {
+  await ensureHydrated();
   if (tabBypassById.has(removedTabId)) {
     tabBypassById.set(addedTabId, tabBypassById.get(removedTabId));
     tabBypassById.delete(removedTabId);
@@ -537,6 +616,7 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
     tabSessionById.set(addedTabId, tabSessionById.get(removedTabId));
     tabSessionById.delete(removedTabId);
   }
+  saveTabState();
   pushTabState(addedTabId).catch(() => {});
 });
 
@@ -568,26 +648,16 @@ try {
 } catch {
 }
 
-try {
-  void (async () => {
-    try {
-      const flag = await chrome.storage.session.get({ slowedReverbRehydrated: false });
-      if (flag && flag.slowedReverbRehydrated) return;
-    } catch {
-    }
-    await scheduleRehydrate().catch(() => {});
-    try {
-      await chrome.storage.session.set({ slowedReverbRehydrated: true });
-    } catch {
-    }
-  })().catch(() => {});
-} catch {
-}
+void (async () => {
+  await hydrateTabStateOnce();
+  await scheduleRehydrate().catch(() => {});
+})().catch(() => {});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message?.type) return false;
 
   void (async () => {
+    await ensureHydrated();
     switch (message.type) {
       case 'GET_POPUP_STATE': {
         const tabId = Number(message.tabId);

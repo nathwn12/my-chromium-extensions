@@ -234,12 +234,22 @@
       resetMuteDampener(controller);
       state.workletRetryCount = 0;
       syncMediaController(controller);
+      armWorkletBoundary(controller);
       const generation = controller.generation;
       void resumeContext().then(() => {
         if (generation !== controller.generation) return;
         syncMediaController(controller);
       });
     }, true);
+
+    ['seeking', 'seeked', 'ratechange', 'loadeddata'].forEach((eventName) => {
+      document.addEventListener(eventName, (event) => {
+        const media = event && event.target;
+        if (!(media instanceof HTMLMediaElement)) return;
+        const controller = state.media.get(media);
+        if (controller) armWorkletBoundary(controller);
+      }, true);
+    });
 
     document.addEventListener('playing', (event) => {
       const media = event.target;
@@ -818,6 +828,45 @@
     }
   }
 
+  function armWorkletBoundary(controller, anchorPosition) {
+    const node = controller && controller.dattorroNode;
+    const media = controller && controller.media;
+    const context = state.context;
+    if (!node || !node.port || !media || !context) return;
+    const armed = playerActions && typeof playerActions.getArmedBoundary === 'function'
+      ? playerActions.getArmedBoundary(Number(media.duration))
+      : null;
+    controller.boundaryArmed = armed ? { start: armed.start, threshold: armed.threshold } : null;
+    if (!armed) return;
+    node.port.postMessage({
+      type: 'boundary',
+      anchorCtx: context.currentTime,
+      anchorMedia: Number.isFinite(anchorPosition) ? Number(anchorPosition) : Number(media.currentTime),
+      rate: Number(media.playbackRate),
+      start: armed.start,
+      end: armed.end,
+    });
+  }
+
+  function handleWorkletBoundary(controller) {
+    if (state.retired || !controller || !controller.attached) return;
+    const armed = controller.boundaryArmed;
+    const media = controller.media;
+    if (!armed || !media) return;
+    const at = Number(media.currentTime);
+    if (!Number.isFinite(at) || at < armed.threshold) {
+      armWorkletBoundary(controller);
+      return;
+    }
+    try {
+      media.currentTime = armed.start;
+    } catch {
+      armWorkletBoundary(controller);
+      return;
+    }
+    armWorkletBoundary(controller, armed.start);
+  }
+
   function ensurePlayerActions() {
     if (playerActions || state.retired) return playerActions;
     state.lastActionsSongKey = null;
@@ -1046,6 +1095,7 @@
       reverbCompGain: null,
       masterGain: null,
       dattorroNode: null,
+      boundaryArmed: null,
       originalRate: media.playbackRate,
       originalPitch: readPitchState(media),
       originalMuted: media.muted,
@@ -1347,6 +1397,9 @@
       const masterGain = context.createGain();
       const dattorroNode = new AudioWorkletNode(context, 'dattorro-reverb');
       watchProcessorErrors(controller, dattorroNode);
+      dattorroNode.port.onmessage = (event) => {
+        if (event && event.data && event.data.type === 'boundary-hit') handleWorkletBoundary(controller);
+      };
 
       const initial = computeMixLevels(state.settings.reverbIntensity);
       const initialParams = initial.params;
@@ -1919,6 +1972,7 @@
     controller.attachedSrc = '';
     controller.sourceStale = false;
     controller.lastPostedParams = null;
+    controller.boundaryArmed = null;
     controller.stream = null;
     controller.source = null;
     controller.dryGain = null;

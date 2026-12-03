@@ -1,6 +1,6 @@
 'use strict';
 
-/* global require, __dirname */
+/* global require, __dirname, setImmediate */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -60,11 +60,12 @@ function makeStorage(initial = {}, opts = {}) {
   };
 }
 
-function loadBackground(storage, opts = {}) {
+function loadBackground(storage) {
   const listeners = [];
   const tab = { id: 1, url: 'https://music.youtube.com/watch?v=abc' };
-  let tabGetCalls = 0;
   let releaseTabGet = null;
+  let tabGetGateArmed = null;
+  let slowNextTabGet = false;
   const sandbox = {
     console,
     URL,
@@ -96,9 +97,15 @@ function loadBackground(storage, opts = {}) {
       tabs: {
         query: async () => [tab],
         get: async (id) => {
-          tabGetCalls += 1;
-          if (opts.slowFirstTabGet && tabGetCalls === 1) {
-            await new Promise((resolve) => { releaseTabGet = resolve; });
+          if (slowNextTabGet) {
+            slowNextTabGet = false;
+            await new Promise((resolve) => {
+              releaseTabGet = resolve;
+              if (tabGetGateArmed) {
+                tabGetGateArmed();
+                tabGetGateArmed = null;
+              }
+            });
           }
           return id === 1 ? tab : null;
         },
@@ -120,6 +127,11 @@ function loadBackground(storage, opts = {}) {
   assert.equal(listeners.length, 1, 'background registered one onMessage listener');
 
   return {
+    armSlowTabGet() { slowNextTabGet = true; },
+    waitForTabGetGate() {
+      if (releaseTabGet) return Promise.resolve();
+      return new Promise((resolve) => { tabGetGateArmed = resolve; });
+    },
     releaseTabGet() { if (releaseTabGet) releaseTabGet(); },
     send(message, sender = {}) {
       return new Promise((resolve) => {
@@ -231,11 +243,13 @@ test('corrupt bypass container must not surface as active', async () => {
 
 test('opposite toggles keep request order when tab lookups resolve late', async () => {
   const storage = makeStorage();
-  const worker = loadBackground(storage, { slowFirstTabGet: true });
+  const worker = loadBackground(storage);
+  await new Promise((resolve) => setImmediate(resolve));
+  worker.armSlowTabGet();
 
   const first = worker.send({ type: 'SET_TAB_BYPASS', tabId: 1, bypass: true });
   const second = worker.send({ type: 'SET_TAB_BYPASS', tabId: 1, bypass: false });
-  await Promise.resolve();
+  await worker.waitForTabGetGate();
   worker.releaseTabGet();
   await Promise.all([first, second]);
 
