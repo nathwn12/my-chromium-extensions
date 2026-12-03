@@ -35,6 +35,7 @@ import {
   STATUS_KEY,
   bridgeStatusOf,
   classifyBridgeFailure,
+  freshBridgeState,
 } from "./bridge-status.js";
 
 /** Music is the only source. */
@@ -389,8 +390,9 @@ export function createWorker({
 
 
   function status() {
+    const at = now();
     return {
-      bridgeState,
+      bridgeState: freshBridgeState(bridgeState, lastPongAt, at),
       availability,
       reason,
       reasonKind,
@@ -399,7 +401,7 @@ export function createWorker({
       transport: chosenTransport,
       activities: { [SOURCE_YOUTUBE_MUSIC]: desired },
       hostSources,
-      updatedAt: now(),
+      updatedAt: at,
     };
   }
 
@@ -565,6 +567,7 @@ export function createWorker({
 
   function onNativeMessage(message) {
     if (!message || typeof message !== "object") return;
+    lastPongAt = now();
 
     if (message.t === "status") {
       if (message.sources && typeof message.sources === "object") hostSources = message.sources;
@@ -622,7 +625,6 @@ export function createWorker({
     if (message.t === "pong") {
       backoffMs = BACKOFF_MIN_MS;
       hungCount = 0;
-      lastPongAt = now();
     }
   }
 

@@ -19,7 +19,7 @@ import {
   sampleAt,
   wire,
 } from "../../background.js";
-import { STATUS_KEY } from "../../bridge-status.js";
+import { PONG_STALE_MS, STATUS_KEY } from "../../bridge-status.js";
 
 const BASE = 1_700_000_000_000;
 
@@ -1016,6 +1016,22 @@ test("the status payload carries the Music activity and is persisted for the pop
   const persisted = chrome.writes.filter((write) => write[STATUS_KEY]).at(-1);
   assert.ok(persisted, "status is written to extension storage");
   assert.equal(persisted[STATUS_KEY].activities["youtube-music"].state, "An Artist");
+});
+
+test("a stale pong degrades the reported and persisted status until any host frame arrives", async () => {
+  const { chrome, clock, worker, port } = await boot();
+  connect(port);
+  assert.equal(worker.status().bridgeState, "connected");
+
+  clock.advance(PONG_STALE_MS + 1);
+  assert.equal(worker.status().bridgeState, "connecting");
+
+  sendState(chrome, 1, musicState());
+  const persisted = chrome.writes.filter((write) => write[STATUS_KEY]).at(-1);
+  assert.equal(persisted[STATUS_KEY].bridgeState, "connecting");
+
+  port.onMessage.fire({ t: "status", state: "connected", transport: "discord-ipc" });
+  assert.equal(worker.status().bridgeState, "connected");
 });
 
 test("the status payload names desktop IPC and the transport the host chose", async () => {
