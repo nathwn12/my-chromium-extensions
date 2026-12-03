@@ -239,6 +239,7 @@
       if (scheduled) return;
       scheduled = true;
       if (!document.hidden && typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+      else if (document.hidden) flush();
       else setTimeout(flush, 0);
     };
     const observer = new MutationObserver(() => {

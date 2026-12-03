@@ -318,8 +318,8 @@ function bootContent({ hidden = false } = {}) {
   };
 }
 
-test("H5: hidden-tab observer flushes via setTimeout and visibility survives SPA settle", async () => {
-  assert.match(contentSource, /!document\.hidden && typeof requestAnimationFrame === "function"[\s\S]{0,80}setTimeout\(flush, 0\)/);
+test("H5: hidden-tab observer flushes synchronously and visibility survives SPA settle", async () => {
+  assert.match(contentSource, /!document\.hidden && typeof requestAnimationFrame === "function"[\s\S]{0,120}else if \(document\.hidden\) flush\(\);[\s\S]{0,80}setTimeout\(flush, 0\)/);
   assert.match(contentSource, /report\(false, \{ ignoreSettle: true \}\)/);
   assert.match(contentSource, /settleTimer !== null && !options\.ignoreSettle/);
 
@@ -327,9 +327,8 @@ test("H5: hidden-tab observer flushes via setTimeout and visibility survives SPA
   const beforeQueries = hidden.queries.length;
   hidden.mutate();
   assert.equal(hidden.rafs.length, 0, "a hidden tab never schedules an animation frame");
-  assert.ok(hidden.timeouts.some((timer) => timer.ms === 0), "a hidden tab flushes through setTimeout");
-  hidden.flushTimeouts();
-  assert.ok(hidden.queries.length > beforeQueries, "the hidden observer actually ran its body");
+  assert.equal(hidden.timeouts.some((timer) => timer.ms === 0), false, "a hidden tab flushes without a throttled timer");
+  assert.ok(hidden.queries.length > beforeQueries, "the hidden observer flushes in the same tick");
 
   const visible = bootContent();
   visible.setUrl(TAB_URL + "?ep=2");
