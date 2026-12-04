@@ -3029,6 +3029,29 @@ test('F4: a commit never drags a mid-stream element that provenance names as ano
   assert.equal(media.currentTime, 45, 'never seek into another song: the unconfirmed mid-stream element stays put');
 });
 
+test('F4: a suspended identity refuses edits until the song is re-confirmed', async () => {
+  const storage = createStorage();
+  const harness = createHarness({ storage });
+  await harness.start();
+  const media = harness.media();
+  harness.commit('From', '0:30');
+  await settle();
+  assert.equal(media.currentTime, 30, 'precondition: the first From commit seeks');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: null }]);
+
+  harness.controller.suspendSongIdentity();
+  harness.commit('From', '0:45');
+  await settle();
+  assert.equal(media.currentTime, 30, 'a suspended identity refuses the edit');
+  assert.equal(storage.sections()[0].startSeconds, 30, 'and the stored range keeps its start');
+
+  harness.controller.setSongId('song-a', 'https://music.youtube.com/watch?v=song-a');
+  harness.commit('From', '0:45');
+  await settle();
+  assert.equal(media.currentTime, 45, 'a re-confirmed identity accepts the edit');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 45, endSeconds: null }]);
+});
+
 test('lock pitch: the in-player toggle reads, writes and resyncs the persisted flag', async () => {
   const writes = [];
   let lockPitch = false;

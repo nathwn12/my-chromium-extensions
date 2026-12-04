@@ -577,6 +577,7 @@ function createPlayerActionsRecorder() {
         restoreCalls: [],
         playerVolumeCalls: [],
         songIds: [],
+        pending: false,
         invalidations: 0,
         suspends: 0,
         started: 0,
@@ -590,12 +591,14 @@ function createPlayerActionsRecorder() {
         },
         setSongId(id, href) {
           instance.songIds.push({ id: id, href: href });
+          instance.pending = false;
         },
         invalidateSongIdentity() {
           instance.invalidations += 1;
         },
         suspendSongIdentity() {
           instance.suspends += 1;
+          instance.pending = true;
         },
         start() {
           instance.started += 1;
@@ -1030,6 +1033,68 @@ test('M2: a player/navigation signal asks the player too', async () => {
   replyPageSongState(env, { id: songQueries(env)[0].id, videoId: 'song-b', href: 'https://music.youtube.com/' });
   await env.settle(2);
   assert.equal(recorder.instances[0].songIds.at(-1).id, 'song-b', 'and adopts what it reads');
+});
+
+test('M3: a same-song identity query re-confirms a suspended identity', async () => {
+  const recorder = createPlayerActionsRecorder();
+  const env = createContentEnv({
+    playerActions: recorder.api,
+    runtimeSettings: { slow: 0.8, reverbIntensity: 0.5, volume: 20 },
+  });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(6);
+  env.holdTimeouts = true;
+  pushHookReady(env);
+  const href = 'https://music.youtube.com/watch?v=song-a';
+  env.sandbox.location.href = href;
+  pushPageSong(env, { videoId: 'song-a', href });
+  await env.settle(2);
+  assert.equal(recorder.instances[0].songIds.length, 1, 'precondition: the song was pushed once');
+
+  env.fireWin('yt-player-updated', {});
+  await env.settle(2);
+  assert.ok(recorder.instances[0].suspends >= 1, 'the identity query suspends the section');
+  const query = songQueries(env).at(-1);
+  assert.ok(query, 'the query was posted');
+
+  replyPageSongState(env, { id: query.id, videoId: 'song-a', href });
+  await env.settle(2);
+  assert.equal(recorder.instances[0].songIds.length, 2, 'an unchanged id still re-confirms a suspended identity');
+  assert.equal(recorder.instances[0].pending, false, 'the reply clears the suspension');
+});
+
+test('M4: a duplicate push keeps dedupe while a superseded reply still confirms', async () => {
+  const recorder = createPlayerActionsRecorder();
+  const env = createContentEnv({
+    playerActions: recorder.api,
+    runtimeSettings: { slow: 0.8, reverbIntensity: 0.5, volume: 20 },
+  });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(6);
+  env.holdTimeouts = true;
+  pushHookReady(env);
+  const href = 'https://music.youtube.com/watch?v=song-a';
+  env.sandbox.location.href = href;
+  pushPageSong(env, { videoId: 'song-a', href });
+  await env.settle(2);
+  assert.equal(recorder.instances[0].songIds.length, 1, 'precondition: the song was pushed once');
+
+  env.fireWin('yt-player-updated', {});
+  await env.settle(2);
+  const query = songQueries(env).at(-1);
+  assert.ok(query, 'the query was posted');
+
+  pushPageSong(env, { videoId: 'song-a', href });
+  await env.settle(2);
+  assert.equal(recorder.instances[0].songIds.length, 1, 'the duplicate push is still deduped');
+  assert.equal(recorder.instances[0].pending, true, 'the identity is still suspended');
+
+  replyPageSongState(env, { id: query.id, videoId: 'song-a', href });
+  await env.settle(2);
+  assert.equal(recorder.instances[0].songIds.length, 2, 'the superseded reply re-confirms the suspended identity');
+  assert.equal(recorder.instances[0].pending, false, 'the reply clears the suspension');
 });
 
 test('N: an unreadable player invalidates instead of keeping the old id', async () => {
