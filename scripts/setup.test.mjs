@@ -138,6 +138,10 @@ function output(result) {
 ${result.stderr ?? ""}`;
 }
 
+function samePath(a, b) {
+  return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+}
+
 // The seam accepts only the production-pinned executable: no caller hash override.
 function fixtureExecutable(t, pinned) {
   if (process.platform !== "win32") {
@@ -237,8 +241,12 @@ test("offline bundle installs the host and payload, then -Check stays green", (t
   assert.ok(existsSync(path.join(extensionDir, "manifest.json")));
   assert.ok(existsSync(path.join(extensionDir, ".install-state.json")));
   assert.ok(existsSync(path.join(installDir, "native", "host.mjs")));
-  assert.ok(install.stdout.includes(`Load unpacked: ${extensionDir}`));
-  assert.ok(readFileSync(path.join(installDir, "host.cmd"), "utf8").includes(`"${portable}"`));
+  const unpackedLine = install.stdout.match(/^Load unpacked:\s*(.+)$/m);
+  assert.ok(unpackedLine, `install did not print the load-unpacked folder: ${output(install)}`);
+  assert.ok(samePath(unpackedLine[1].trim(), extensionDir), `load-unpacked ${unpackedLine[1]} is not ${extensionDir}`);
+  const hostCmd = readFileSync(path.join(installDir, "host.cmd"), "utf8");
+  const launcherNode = hostCmd.match(/^"([^"]+)"/m)?.[1] ?? "";
+  assert.ok(samePath(launcherNode, portable), `launcher Node ${launcherNode} is not ${portable}`);
   const hostManifest = JSON.parse(readFileSync(path.join(installDir, "host-manifest.json"), "utf8"));
   assert.equal(hostManifest.type, "stdio");
   assert.equal(hostManifest.path, path.join(installDir, "host.cmd"));
@@ -300,7 +308,7 @@ test("-Check rejects a launcher that names a different Node path", (t) => {
   const alternate = path.join(freshTemp("wdr-setup-alt-runtime-"), "node.exe");
   copyFileSync(exe, alternate);
   const cmdPath = path.join(localAppData, PACKAGE, "host.cmd");
-  writeFileSync(cmdPath, readFileSync(cmdPath, "utf8").split(portable).join(alternate));
+  writeFileSync(cmdPath, readFileSync(cmdPath, "utf8").replace(/^"[^"]+"/m, `"${alternate}"`));
   const result = runSetup(releaseRoot, localAppData, ["-Check"]);
   assert.equal(result.status, 1, output(result));
   assert.match(result.stdout, /FAIL\s+host\.cmd/);
