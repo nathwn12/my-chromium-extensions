@@ -397,7 +397,10 @@
         if (!pending || data.id !== pending.id) return;
         clearTimeout(pending.timer);
         state.pendingSongQuery = null;
-        if (state.songPushSeq !== pending.pushSeq) return;
+        if (state.songPushSeq !== pending.pushSeq) {
+          if (state.pageSongId !== null) confirmSongToActions(state.pageSongId, state.pageSongHref);
+          return;
+        }
         if (typeof data.videoId === 'string' && data.videoId !== '') {
           if (state.pendingSourceChange && data.videoId === state.suspendedSongId) {
             if (!sameSongSourceConfirmed(data.videoId, data.href)) {
@@ -414,7 +417,7 @@
           }
           state.pageSongPushed = true;
           state.pageSongId = data.videoId;
-          pushSongToActions(state.pageSongId, state.pageSongHref);
+          confirmSongToActions(state.pageSongId, state.pageSongHref);
           return;
         }
         invalidatePlayerSongIdentity();
@@ -667,6 +670,12 @@
     const key = String(id === null || id === undefined ? '' : id) + '\u0000' + String(href || '');
     if (state.lastActionsSongKey === key) return;
     state.lastActionsSongKey = key;
+    playerActions.setSongId(id, href);
+  }
+
+  function confirmSongToActions(id, href) {
+    if (!playerActions) return;
+    state.lastActionsSongKey = String(id === null || id === undefined ? '' : id) + '\u0000' + String(href || '');
     playerActions.setSongId(id, href);
   }
 
