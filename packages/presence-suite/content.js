@@ -82,17 +82,17 @@
   }
 
   /**
-   * Which song and which sample this is. Title, link, id and duration travel
-   * together: two songs can share a title, and a reused media element can keep
-   * the old duration after the player bar has switched to the next track.
+   * The player-bar link names the song on both pages; the page id exists only
+   * on watch. One confirmed video id is the same song across layout swaps,
+   * while a page id that disagrees with the bar stays a distinct identity.
    */
   function trackIdentity(state) {
-    return JSON.stringify([
-      state.title || null,
-      state.channel || null,
-      state.trackUrl || null,
-      state.mediaId || null
-    ]);
+    const urlId = watchId(state.trackUrl);
+    const mediaId = typeof state.mediaId === "string" && VIDEO_ID.test(state.mediaId) ? state.mediaId : null;
+    if (mediaId && urlId && mediaId !== urlId) return JSON.stringify(["conflict", urlId, mediaId]);
+    const id = mediaId || urlId;
+    if (id) return "video:" + id;
+    return JSON.stringify([state.title || null, state.channel || null, state.trackUrl || null, null]);
   }
 
   function sampleIdentity(state) {
@@ -301,11 +301,26 @@
      * time alone never releases a hold.
      */
     const rawDuration = state.duration;
-    const identity = trackIdentity(state);
+    const videoIdentity = trackIdentity(state);
+    const titleIdentity = JSON.stringify([
+      state.title || null,
+      state.channel || null,
+      state.trackUrl || null,
+      videoIdentity
+    ]);
     const mediaSource = sourceEvidence();
     const rawUnit = durationUnit(rawDuration);
     const credible = rawUnit !== null ? rawUnit : lastCredibleDuration;
     const owned = ownsFreshTiming(state, rawUnit, mediaSource);
+    const position = state.position;
+    const nearZero =
+      typeof position === "number" && isFinite(position) && position >= 0 && position <= FRESH_POSITION_SECONDS;
+    const changedTotal =
+      Boolean(lastTimed) && lastTimed.unit !== null && rawUnit !== null && rawUnit !== lastTimed.unit;
+    /** A title source swap is the same song only while its total does not move. */
+    const titleDrift =
+      Boolean(lastTimed) && videoIdentity === lastTimed.video && lastTimed.title !== state.title;
+    const identity = titleDrift && changedTotal && !nearZero ? titleIdentity : videoIdentity;
     if (!lastSample && pendingTiming && pendingTiming.track === null) {
       pendingTiming.track = identity;
     }
@@ -357,6 +372,17 @@
       !playheadInside(state, rawUnit);
     /** A collapse is a hold on the current track, not a new total. */
     if (collapsedShrink) pendingHold = true;
+    /**
+     * A layout swap can change which clock supplies the total mid-song. A
+     * changed total is owned only by a fresh play at the start, never by a
+     * stale bar, a DASH growth or a reused element. A stale bar can still name
+     * the outgoing song after the media element has moved on, so a changed
+     * total at a mid-song head cannot be credited: withhold all timing until
+     * a coherent near-zero read proves ownership of the new total.
+     */
+    const sameTrackChangedTotal =
+      Boolean(lastTimed) && identity === lastTimed.track && changedTotal && !nearZero;
+    if (sameTrackChangedTotal) pendingHold = true;
     if (pendingTiming) {
       /** An earlier hold already withheld this read, as the old null-and-fall-through did. */
       const sampleUnit = pendingHold ? null : durationUnit(state.duration);
@@ -371,10 +397,6 @@
        */
       const sameTrackHold = Boolean(lastTimed) && identity === lastTimed.track;
       const baselineSource = sameTrackHold ? lastTimed.source : lastSample && lastSample.source;
-      const position = state.position;
-      const nearZero =
-        typeof position === "number" && isFinite(position) && position >= 0 &&
-        position <= FRESH_POSITION_SECONDS;
       const newSource = Boolean(mediaSource) && (!baselineSource || mediaSource !== baselineSource);
       const newIdentityOwns = Boolean(mediaSource) && !sameTrackHold && clockAgreement();
       if (
@@ -388,10 +410,16 @@
         pendingTiming = null;
       }
     }
-    /** One publish decision for every withheld read; credit stays untouched. */
-    if (pendingHold) holdTiming(state, identity);
-    /** A withheld read never becomes the credited duration baseline. */
-    if (!pendingHold && state.duration !== null && credible !== null) lastCredibleDuration = credible;
+    if (sameTrackChangedTotal) {
+      /** The credited total may belong to a different song behind a stale link. */
+      state.duration = null;
+      state.position = null;
+    } else {
+      /** One publish decision for every withheld read; credit stays untouched. */
+      if (pendingHold) holdTiming(state, identity);
+      /** A withheld read never becomes the credited duration baseline. */
+      if (!pendingHold && state.duration !== null && credible !== null) lastCredibleDuration = credible;
+    }
 
     state.at = Date.now();
     lastSource = source;
@@ -410,6 +438,8 @@
     if (state.duration !== null && typeof state.position === "number" && isFinite(state.position)) {
       lastTimed = {
         track: identity,
+        video: videoIdentity,
+        title: state.title,
         unit: durationUnit(state.duration),
         source: mediaSource,
         position: state.position,
