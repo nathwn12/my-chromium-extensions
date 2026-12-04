@@ -4,6 +4,10 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-04
+
+- A YouTube Music layout swap no longer credits a changed total to the old song when the player-bar link goes stale. A mid-song read withholds its timer until a coherent near-zero playhead proves which clock owns the new total.
+
 ## [1.4.4] - 2026-12-04
 - The release zip now bundles a Windows x64 Node runtime and a `scripts/setup.cmd` installer: double-click it to register the native host and copy the extension offline, with no Node install or admin rights.
 
