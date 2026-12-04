@@ -152,7 +152,8 @@ jobs:
             exit 1
           fi
           cd "$repo"
-          export MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE="$(cygpath -w "$exe")"
+          fixture="$(cygpath -w "$exe")"
+          export MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE="$fixture"
           bun run test:scripts
       - name: Version bump against PR base
         if: steps.scope.outputs.code == 'true'
