@@ -4,6 +4,8 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-04
+
 - A YouTube Music layout swap no longer credits a changed total to the old song when the player-bar link goes stale. A mid-song read withholds its timer until a coherent near-zero playhead proves which clock owns the new total.
 
 ## [1.4.4] - 2026-12-04
