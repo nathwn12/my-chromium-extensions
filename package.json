@@ -19,7 +19,7 @@
     "check:native": "node scripts/native-check.mjs",
     "preview": "node scripts/preview.mjs",
     "test:installer": "node --test scripts/install-extension.test.mjs",
-    "test:scripts": "node --test scripts/release-body.test.mjs scripts/release.test.mjs scripts/release-workflow.test.mjs scripts/check-versions.test.mjs scripts/ui-kit-check.test.mjs scripts/native-check.test.mjs scripts/payload.test.mjs scripts/check-worktrees.test.mjs",
+    "test:scripts": "node --test scripts/release-body.test.mjs scripts/release.test.mjs scripts/release-workflow.test.mjs scripts/check-versions.test.mjs scripts/ui-kit-check.test.mjs scripts/native-check.test.mjs scripts/payload.test.mjs scripts/setup.test.mjs scripts/check-worktrees.test.mjs",
     "lint": "bun run --filter slowed-reverb lint",
     "typecheck": "bun run --filter audio-normalizer typecheck",
     "docs:check": "node scripts/docs-check.mjs --strict",

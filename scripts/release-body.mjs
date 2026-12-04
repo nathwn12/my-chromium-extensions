@@ -91,7 +91,8 @@ export function releaseBody(product) {
     `**Install:** download the zip, unzip it anywhere, then Load unpacked the folder containing \`manifest.json\` in \`chrome://extensions\` with Developer mode on.`,
   );
   if (requiresNativeHost(product)) {
-    lines.push("**Native host:** run `node scripts/install-host.mjs` once from the unzipped folder to register the host for Discord.");
+    lines.push("**Native host:** double-click `scripts/setup.cmd` in the unzipped folder once; it uses the bundled Windows x64 Node runtime, so no Node install is needed, registers the host for Discord and prints the folder to load unpacked.");
+    lines.push("**Manual alternative:** run `node scripts/install-host.mjs` from the unzipped folder if you already have Node 22 or newer and only want to register the host.");
   }
   lines.push(needsLine(product));
   lines.push(`**Source:** \`packages/${product}\` in this repository. See \`packages/${product}/CHANGELOG.md\` for the full history.`);
