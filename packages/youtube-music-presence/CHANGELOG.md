@@ -4,6 +4,10 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-04
+- The release zip now bundles a Windows x64 Node runtime and a `scripts/setup.cmd` installer: double-click it to register the native host and copy the extension offline, with no Node install or admin rights.
+
+
 ## [1.2.2] - 2026-12-03
 
 ## [1.2.1] - 2026-12-03
