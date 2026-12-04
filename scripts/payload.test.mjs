@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { INSTALLERS, NOT_SHIPPED, shippedFiles } from "./payload.mjs";
+import {
+  INSTALLERS, NODE_EXE_SHA256, NODE_VERSION, NOT_SHIPPED,
+  RUNTIME_FILES, runtimeFiles, shippedFiles, verifyRuntime,
+} from "./payload.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PRODUCTS = ["audio-normalizer", "slowed-reverb", "crunchy-presence", "youtube-music-presence", "presence-suite"];
@@ -33,6 +38,36 @@ test("every shipped file exists and none is development litter", () => {
   }
 });
 
+test("only the three RPC products carry a bundled runtime", () => {
+  for (const product of PRODUCTS) {
+    assert.deepEqual(runtimeFiles(product), NATIVE.includes(product) ? [...RUNTIME_FILES] : [], product);
+  }
+});
+
+test("the pinned runtime constants name the verified Node release", () => {
+  assert.equal(NODE_VERSION, "26.14.0");
+  assert.equal(NODE_EXE_SHA256, "14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623");
+  assert.deepEqual(RUNTIME_FILES, ["runtime/LICENSE", "runtime/node.exe"]);
+});
+
+test("verifyRuntime accepts valid bytes and rejects a missing or corrupted exe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "payload-runtime-"));
+  try {
+    mkdirSync(join(dir, "runtime"));
+    writeFileSync(join(dir, "runtime", "LICENSE"), "fixture license\n");
+    const exe = Buffer.from("fixture node exe\n", "utf8");
+    const sha = createHash("sha256").update(exe).digest("hex");
+    writeFileSync(join(dir, "runtime", "node.exe"), exe);
+    assert.equal(verifyRuntime(dir, sha), sha);
+    writeFileSync(join(dir, "runtime", "node.exe"), "tampered exe\n");
+    assert.throws(() => verifyRuntime(dir, sha), /runtime: node.exe sha256 .* is not /);
+    rmSync(join(dir, "runtime", "node.exe"));
+    assert.throws(() => verifyRuntime(dir, sha), /runtime: missing runtime\/node\.exe/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a new native file cannot silently miss the zip", () => {
   for (const product of NATIVE) {
     const shipped = new Set(shippedFiles(product));
@@ -55,6 +90,18 @@ test("only the nativeMessaging products ship host code", () => {
     const shipsHost = shippedFiles(product).some((rel) => rel.startsWith("native/") || rel.startsWith("scripts/"));
     assert.equal(shipsHost, manifestOf(product).permissions.includes("nativeMessaging"), product);
   }
+});
+
+test("the release zip includes the installer module the setup script imports", () => {
+  const workflow = readFileSync(join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+  assert.match(workflow, /zip -r "dist\/\$PRODUCT\.zip" scripts\/install-extension\.mjs/);
+  const setup = readFileSync(join(ROOT, "scripts", "setup.ps1"), "utf8");
+  assert.match(setup, /\$resolverPath = \[IO\.Path\]::Combine\(\$scriptRoot, 'install-extension\.mjs'\)/);
+});
+
+test("a host selftest entrypoint cannot be excluded from the zip", () => {
+  assert.ok(shippedFiles("presence-suite").includes("native/selftest.mjs"));
+  assert.ok(shippedFiles("crunchy-presence").includes("native/protocol.mjs"));
 });
 
 test("the release workflow zips the derived payload, not a retyped list", () => {

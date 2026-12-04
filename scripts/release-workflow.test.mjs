@@ -132,6 +132,29 @@ test("failure reports an incomplete overwrite without deleting a live release or
   assert.match(workflow, /## Incomplete release overwrite/);
 });
 
+test("the zip step appends the payload-derived runtime files for RPC products only", () => {
+  assert.ok(workflow.includes('runtime=$(node scripts/payload.mjs --runtime "$PRODUCT")'));
+  assert.ok(workflow.includes('if [ -n "$runtime" ]; then'));
+  assert.ok(workflow.includes('read -r -a runtime_files <<< "$runtime"'));
+  assert.ok(workflow.includes('(zip -r "dist/$PRODUCT.zip" "${runtime_files[@]}")'));
+  const staging = workflow.indexOf("Stage verified portable Node runtime");
+  const zip = workflow.indexOf("Zip selected extension");
+  assert.ok(staging >= 0 && staging < zip, "the runtime is staged before it is zipped");
+});
+
+test("the published asset readback verifies the real node.exe SHA for RPC products", () => {
+  assert.match(workflow, /NODE_EXE_SHA256: 14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623/);
+  assert.match(workflow, /crunchy-presence\|youtube-music-presence\|presence-suite\)\n\s+asset_node_sha=/);
+  assert.ok(
+    workflow.includes('asset_node_sha="$(unzip -p "$tmp/$PRODUCT.zip" runtime/node.exe | sha256sum | awk \'{ print $1 }\')"'),
+    "the published node.exe is hashed from the downloaded asset"
+  );
+  assert.ok(workflow.includes('[ "$asset_node_sha" != "$NODE_EXE_SHA256" ]'));
+  const download = workflow.indexOf('gh release download "$PRODUCT"');
+  const readback = workflow.indexOf("asset_node_sha=");
+  assert.ok(download >= 0 && download < readback, "readback runs on the downloaded asset");
+});
+
 test("orphan sweep lives in its own daily report-only workflow", () => {
   assert.doesNotMatch(workflow, /orphan-sweep:/);
   assert.match(sweep, /cron: "17 3 \* \* \*"/);
