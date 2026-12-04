@@ -3,12 +3,17 @@
 // Usage: node scripts/check-release-asset.mjs --zip dist/<product>.zip --product <product>
 //        node scripts/check-release-asset.mjs --asset <downloaded.zip> --product <product>
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { inflateRawSync } from "node:zlib";
+import { NODE_EXE_SHA256, RUNTIME_EXE_FILE, RUNTIME_FILES } from "./payload.mjs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseBody, requiresNativeHost } from "./release-body.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
+
+const SETUP_ENTRYPOINTS = ["scripts/setup.cmd", "scripts/setup.ps1", "scripts/install-extension.mjs"];
 
 function fail(message) {
   console.error(`check-release-asset: ${message}`);
@@ -50,7 +55,14 @@ function entriesFromUnzip(zip) {
   return result.stdout.split(/\r?\n/).filter((name) => name !== "");
 }
 
-function entriesFromCentralDirectory(zip) {
+function assertCanonicalEntryName(name) {
+  const slash = name.replace(/\\/g, "/");
+  if (slash.startsWith("./") || slash.includes("/./") || slash.endsWith("/.")) {
+    throw new Error(`suspicious zip entry name ${JSON.stringify(name)}`);
+  }
+}
+
+function centralDirectory(zip) {
   const buf = readFileSync(zip);
   const EOCD = 0x06054b50;
   const CENTRAL = 0x02014b50;
@@ -65,22 +77,67 @@ function entriesFromCentralDirectory(zip) {
   if (eocd < 0) throw new Error(`${zip} is not a zip archive`);
   const count = buf.readUInt16LE(eocd + 10);
   let offset = buf.readUInt32LE(eocd + 16);
-  const names = [];
+  const entries = [];
   for (let i = 0; i < count; i += 1) {
     if (buf.readUInt32LE(offset) !== CENTRAL) throw new Error(`${zip} has a broken central directory`);
     const nameLength = buf.readUInt16LE(offset + 28);
     const extraLength = buf.readUInt16LE(offset + 30);
     const commentLength = buf.readUInt16LE(offset + 32);
-    names.push(buf.subarray(offset + 46, offset + 46 + nameLength).toString("utf8"));
+    const name = buf.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    assertCanonicalEntryName(name);
+    entries.push({
+      name,
+      method: buf.readUInt16LE(offset + 10),
+      crc: buf.readUInt32LE(offset + 16),
+      compressedSize: buf.readUInt32LE(offset + 20),
+      localOffset: buf.readUInt32LE(offset + 42),
+    });
     offset += 46 + nameLength + extraLength + commentLength;
   }
-  return names;
+  return { buf, entries };
+}
+
+function entriesFromCentralDirectory(zip) {
+  return centralDirectory(zip).entries.map((entry) => entry.name);
+}
+
+function crc32(buf) {
+  let crc = -1;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+export function zipEntryBuffer(zip, name) {
+  assertCanonicalEntryName(name);
+  const { buf, entries } = centralDirectory(zip);
+  const entry = entries.find((candidate) => candidate.name === name);
+  if (!entry) throw new Error(`${zip} has no ${name}`);
+  if (buf.readUInt32LE(entry.localOffset) !== 0x04034b50) throw new Error(`${zip} has a broken local header for ${name}`);
+  const nameLength = buf.readUInt16LE(entry.localOffset + 26);
+  const extraLength = buf.readUInt16LE(entry.localOffset + 28);
+  const start = entry.localOffset + 30 + nameLength + extraLength;
+  const compressed = buf.subarray(start, start + entry.compressedSize);
+  const data = entry.method === 0 ? compressed : entry.method === 8 ? inflateRawSync(compressed) : null;
+  if (!data) throw new Error(`${zip} uses unsupported compression ${entry.method} for ${name}`);
+  if (crc32(data) !== entry.crc) throw new Error(`${zip} has a CRC mismatch for ${name}`);
+  return data;
+}
+
+export function verifyRuntimeExeHash(zip, expectedHash = NODE_EXE_SHA256) {
+  const data = zipEntryBuffer(zip, RUNTIME_EXE_FILE);
+  const actual = createHash("sha256").update(data).digest("hex");
+  if (actual !== expectedHash) throw new Error(`runtime/node.exe sha256 ${actual} is not ${expectedHash}`);
+  return actual;
 }
 
 function zipEntries(zip) {
   const fromUnzip = entriesFromUnzip(zip);
   const names = fromUnzip ?? entriesFromCentralDirectory(zip);
-  return new Set(names.map((name) => name.replace(/\\/g, "/").replace(/^\.\//, "")));
+  for (const name of fromUnzip ?? []) assertCanonicalEntryName(name);
+  return new Set(names.map((name) => name.replace(/\\/g, "/")));
 }
 
 // Backtick spans in the body: manifest.json, chrome://extensions,
@@ -139,11 +196,22 @@ function main() {
     fail(error.message);
   }
 
+  const zipPaths = requiresNativeHost(product)
+    ? [...paths, ...RUNTIME_FILES, ...SETUP_ENTRYPOINTS]
+    : [...paths];
   let missing = 0;
-  for (const path of [...paths].sort()) {
+  for (const path of [...new Set(zipPaths)].sort()) {
     const ok = entries.has(path);
     console.log(`${ok ? "OK" : "MISSING"} ${path}`);
     if (!ok) missing += 1;
+  }
+  if (requiresNativeHost(product) && entries.has(RUNTIME_EXE_FILE)) {
+    try {
+      console.log(`OK ${RUNTIME_EXE_FILE} sha256 ${verifyRuntimeExeHash(zip)}`);
+    } catch (error) {
+      console.log(`BAD ${RUNTIME_EXE_FILE} sha256: ${error.message}`);
+      missing += 1;
+    }
   }
   process.exit(missing === 0 ? 0 : 1);
 }

@@ -60,6 +60,11 @@ jobs:
       group: release-${{ needs.resolve.outputs.product }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
+    env:
+      NODE_VERSION: 26.14.0
+      NODE_ZIP_SHA256: 3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c
+      NODE_EXE_SHA256: 14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623
+      NODE_RELEASE_KEY_FINGERPRINT: 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -139,6 +144,65 @@ jobs:
       - name: Version coherence
         run: node scripts/check-versions.mjs
 
+      - name: Stage verified portable Node runtime
+        if: ${{ needs.resolve.outputs.product == 'crunchy-presence' || needs.resolve.outputs.product == 'youtube-music-presence' || needs.resolve.outputs.product == 'presence-suite' }}
+        run: |
+          set -euo pipefail
+          repo="$PWD"
+          archive="node-v${NODE_VERSION}-win-x64.zip"
+          base="https://nodejs.org/dist/v${NODE_VERSION}"
+          key="https://raw.githubusercontent.com/nodejs/release-keys/main/keys/${NODE_RELEASE_KEY_FINGERPRINT}.asc"
+          work="$(mktemp -d)"
+          cd "$work"
+          curl -fsSLo "$archive" "$base/$archive"
+          curl -fsSLo SHASUMS256.txt.asc "$base/SHASUMS256.txt.asc"
+          curl -fsSLo release-key.asc "$key"
+          export GNUPGHOME="$work/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --quiet --import release-key.asc
+          actual_fp="$(gpg --batch --with-colons --fingerprint "$NODE_RELEASE_KEY_FINGERPRINT" | awk -F: '$1 == "fpr" { print $10; exit }')"
+          if [ "$actual_fp" != "$NODE_RELEASE_KEY_FINGERPRINT" ]; then
+            echo "Node release key fingerprint $actual_fp is not $NODE_RELEASE_KEY_FINGERPRINT; refusing to package a runtime." >&2
+            exit 1
+          fi
+          gpg --batch --status-fd 3 --decrypt SHASUMS256.txt.asc 3>signature-status.txt > SHASUMS256.txt
+          if ! grep -Fq "[GNUPG:] VALIDSIG $NODE_RELEASE_KEY_FINGERPRINT " signature-status.txt; then
+            echo "SHASUMS256.txt.asc has no valid signature by $NODE_RELEASE_KEY_FINGERPRINT; refusing to package a runtime." >&2
+            exit 1
+          fi
+          archive_sha="$(sha256sum "$archive" | awk '{ print $1 }')"
+          if [ "$archive_sha" != "$NODE_ZIP_SHA256" ]; then
+            echo "Downloaded $archive sha256 $archive_sha is not the pinned $NODE_ZIP_SHA256; refusing to extract." >&2
+            exit 1
+          fi
+          if ! grep -Fxq "$NODE_ZIP_SHA256  $archive" SHASUMS256.txt; then
+            echo "Signed SHASUMS256.txt does not pin $archive at $NODE_ZIP_SHA256." >&2
+            exit 1
+          fi
+          if ! grep -Fxq "$NODE_EXE_SHA256  win-x64/node.exe" SHASUMS256.txt; then
+            echo "Signed SHASUMS256.txt does not pin win-x64/node.exe at $NODE_EXE_SHA256." >&2
+            exit 1
+          fi
+          unzip -q "$archive" "node-v${NODE_VERSION}-win-x64/node.exe" "node-v${NODE_VERSION}-win-x64/LICENSE" -d "$work/extract"
+          exe="$work/extract/node-v${NODE_VERSION}-win-x64/node.exe"
+          license="$work/extract/node-v${NODE_VERSION}-win-x64/LICENSE"
+          if [ ! -f "$exe" ] || [ ! -f "$license" ]; then
+            echo "Verified $archive did not contain node.exe and LICENSE; refusing to package a runtime." >&2
+            exit 1
+          fi
+          extracted_sha="$(sha256sum "$exe" | awk '{ print $1 }')"
+          if [ "$extracted_sha" != "$NODE_EXE_SHA256" ]; then
+            echo "Extracted node.exe sha256 $extracted_sha is not the pinned $NODE_EXE_SHA256; refusing to package a runtime." >&2
+            exit 1
+          fi
+          cd "$repo"
+          mkdir -p runtime
+          cp "$exe" runtime/node.exe
+          cp "$license" runtime/LICENSE
+          node scripts/payload.mjs --verify-runtime
+          echo "Staged runtime/node.exe from verified node-v${NODE_VERSION}-win-x64.zip ($NODE_EXE_SHA256)."
+
       - name: Zip selected extension
         env:
           PRODUCT: ${{ needs.resolve.outputs.product }}
@@ -173,6 +237,11 @@ jobs:
               ;;
             *) echo "Unsupported product: $PRODUCT" >&2; exit 1 ;;
           esac
+          runtime=$(node scripts/payload.mjs --runtime "$PRODUCT")
+          if [ -n "$runtime" ]; then
+            read -r -a runtime_files <<< "$runtime"
+            (zip -r "dist/$PRODUCT.zip" "${runtime_files[@]}")
+          fi
           zip -r "dist/$PRODUCT.zip" scripts/install-extension.mjs
           unzip -l "dist/$PRODUCT.zip"
 
@@ -276,6 +345,16 @@ jobs:
             echo "Asset manifest version $asset_version does not match manifest version $version at $head" >&2
             exit 1
           fi
+          case "$PRODUCT" in
+            crunchy-presence|youtube-music-presence|presence-suite)
+              asset_node_sha="$(unzip -p "$tmp/$PRODUCT.zip" runtime/node.exe | sha256sum | awk '{ print $1 }')"
+              if [ "$asset_node_sha" != "$NODE_EXE_SHA256" ]; then
+                echo "Published asset runtime/node.exe sha256 $asset_node_sha is not the pinned $NODE_EXE_SHA256; refusing to claim a verified release." >&2
+                exit 1
+              fi
+              echo "Verified published asset runtime/node.exe sha256 $asset_node_sha."
+              ;;
+          esac
           if [ "${TAG_SKIPPED:-}" = "1" ]; then
             echo "::warning::Product tag $PRODUCT was left at the older version by the semver guard; release asset verified at $head."
             echo "Verified release $PRODUCT and $PRODUCT.zip manifest $asset_version at $head; tag left by the semver guard."
