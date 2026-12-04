@@ -139,6 +139,9 @@ ${result.stderr ?? ""}`;
 }
 
 function samePath(a, b) {
+  const left = statSync(a, { throwIfNoEntry: false });
+  const right = statSync(b, { throwIfNoEntry: false });
+  if (left?.ino && right?.ino) return left.dev === right.dev && left.ino === right.ino;
   return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
 }
 
@@ -249,7 +252,7 @@ test("offline bundle installs the host and payload, then -Check stays green", (t
   assert.ok(samePath(launcherNode, portable), `launcher Node ${launcherNode} is not ${portable}`);
   const hostManifest = JSON.parse(readFileSync(path.join(installDir, "host-manifest.json"), "utf8"));
   assert.equal(hostManifest.type, "stdio");
-  assert.equal(hostManifest.path, path.join(installDir, "host.cmd"));
+  assert.ok(samePath(hostManifest.path, path.join(installDir, "host.cmd")), `manifest host ${hostManifest.path} is not ${path.join(installDir, "host.cmd")}`);
 
   const beforeCheck = snapshotTree(localAppData);
   const check = runSetup(releaseRoot, localAppData, ["-Check"]);
