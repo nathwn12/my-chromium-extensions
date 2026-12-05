@@ -1,9 +1,0 @@
-
-.nstack\downstream\modules.yaml:6:    required: true
-.nstack\downstream\modules.yaml:10:    required: true
-.nstack\downstream\modules.yaml:14:    required: true
-.nstack\downstream\modules.yaml:18:    required: true
-.nstack\downstream\modules.yaml:22:    required: true
-.nstack\downstream\modules.yaml:26:    required: true
-.nstack\downstream\modules.yaml:30:    required: true
-

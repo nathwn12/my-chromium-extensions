@@ -1,9 +1,0 @@
-# downstream-checks verdict - 2026-11-27
-base: d1905e620bc5009fac78943a6068074e0cc8012c
-files: 52 changed or untracked paths unioned against base
-required: 7 modules marked required (ui-kit, 4 legacy extensions, presence-suite, root-docs)
-exits: 6/6 authorized checks exit=0 (all-package-tests, wiring-verify, docs-lint, installer-tests, suite-host-selftest, suite-standalone)
-gate: PASS
-attribution: Unverified
-debt: Unverified
-
