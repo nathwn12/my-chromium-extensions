@@ -1,11 +1,13 @@
 'use strict';
 
-/* global require, __dirname, setImmediate */
+/* global require, __dirname, setImmediate, module, process */
 
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
+const Module = require('node:module');
 
 const actions = require(path.join(__dirname, '..', 'player-actions.js'));
 
@@ -292,6 +294,44 @@ function createStorage(sections) {
   };
 }
 
+/** Load a source variant in memory; nothing is written outside this test file. */
+function loadActions(source) {
+  const filename = path.join(__dirname, '..', 'player-actions.js');
+  const loaded = new Module(filename, module);
+  loaded.filename = filename;
+  loaded.paths = module.paths;
+  loaded._compile(source, filename);
+  return loaded.exports;
+}
+
+/** The shipped module with only the push-confirmed arm of sameSong removed. */
+function withoutPushArm() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'player-actions.js'), 'utf8');
+  const arm = "identity.source === 'push' || sameSource";
+  assert.ok(source.includes(arm), 'the push arm must exist in the shipped source');
+  return loadActions(source.replace(arm, 'sameSource'));
+}
+
+/** The shipped module with sameSong forced true (over-broad preservation). */
+function alwaysSameSong() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'player-actions.js'), 'utf8');
+  const expr = "const sameSong = identity.key !== null\n          && identity.key === session.songKey\n          && (identity.source === 'push' || sameSource);";
+  assert.ok(source.includes(expr), 'the sameSong expression must exist in the shipped source');
+  return loadActions(source.replace(expr, 'const sameSong = true;'));
+}
+
+/** Records every currentTime write on a replacement element. */
+function recordSeekWrites(media) {
+  const writes = [];
+  let value = Number(media.currentTime) || 0;
+  Object.defineProperty(media, 'currentTime', {
+    configurable: true,
+    get() { return value; },
+    set(next) { value = next; writes.push(next); },
+  });
+  return writes;
+}
+
 const settle = async (rounds = 6) => {
   for (let i = 0; i < rounds; i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
@@ -306,7 +346,8 @@ function createHarness(options) {
   let media = settings.startWithoutMedia ? null : settings.media || dom.makeMedia('song-a');
   let clock = 1000;
 
-  const controller = actions.createPlayerActions({
+  const api = settings.actions || actions;
+  const controller = api.createPlayerActions({
     window: dom.win,
     document: dom.document,
     mediaProvider: () => media,
@@ -364,6 +405,7 @@ async function armed(options) {
     storage: createStorage(settings.sections || [SECTION]),
     media: settings.media,
     startWithoutMedia: settings.startWithoutMedia,
+    actions: settings.actions,
   });
   await harness.start();
   return harness;
@@ -1498,3 +1540,96 @@ test('panel: a commit after an unticked Repeat re-arms the loop', async () => {
   assert.equal(media.currentTime, SECTION.startSeconds, 'the new range enforces its boundary');
 });
 
+
+test('latch: a mid-stream collapse and expand keep the section armed without a new song push', async () => {
+  const harness = await armed();
+  assert.equal(tickPass(harness), SECTION.startSeconds);
+
+  // Collapse: YT Music replaces the player element but keeps the song's position.
+  const collapsed = harness.dom.makeMedia('song-a');
+  collapsed.currentTime = 45;
+  harness.setMedia(collapsed);
+  collapsed.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '0:30', 'the saved range is still visible');
+  assert.equal(harness.backstop(), true, 'the loop backstop is still armed');
+  assert.equal(collapsed.currentTime, 45, 'collapse does not restart the song or its audio graph');
+
+  collapsed.currentTime = SECTION.endSeconds;
+  collapsed.dispatchEvent('timeupdate');
+  assert.equal(collapsed.currentTime, SECTION.startSeconds, 'the loop returns to A after collapse');
+
+  // Expand: the full player replaces the compact element, still mid-stream.
+  const expanded = harness.dom.makeMedia('song-a');
+  expanded.currentTime = 52;
+  harness.setMedia(expanded);
+  expanded.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+
+  assert.equal(expanded.currentTime, 52, 'expand does not restart the song or its audio graph');
+  expanded.currentTime = SECTION.endSeconds;
+  expanded.dispatchEvent('timeupdate');
+  assert.equal(expanded.currentTime, SECTION.startSeconds, 'the loop returns to A after expand');
+});
+
+test('latch: a pushed same-song swap with a new source signature does not restart at A', async () => {
+  // SR_MUTATION_PROOF=1 runs this same assertion against the shipped source
+  // with only the push arm removed; it must then fail on the extra seek.
+  const harness = process.env.SR_MUTATION_PROOF === '1'
+    ? await armed({ actions: withoutPushArm() })
+    : await armed();
+  assert.equal(tickPass(harness), SECTION.startSeconds);
+  harness.pushSong('song-a', 'https://music.youtube.com/watch?v=song-a');
+
+  const replacement = harness.dom.makeMedia('song-a');
+  replacement.currentSrc = 'https://music.youtube.com/stream/song-a?sig=2';
+  const writes = recordSeekWrites(replacement);
+  replacement.currentTime = SECTION.endSeconds;
+  harness.setMedia(replacement);
+  replacement.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '0:30', 'the pushed song keeps its saved range');
+  assert.equal(harness.backstop(), true, 'the loop backstop stays armed');
+  assert.deepEqual(writes, [SECTION.endSeconds], 'the swap adds no restart write to A');
+
+  replacement.dispatchEvent('timeupdate');
+  assert.deepEqual(writes, [SECTION.endSeconds, SECTION.startSeconds], 'only the loop returns to A');
+  assert.equal(replacement.currentTime, SECTION.startSeconds);
+});
+
+test('mutation guard: deleting the push arm reintroduces the restart on a signature swap', async () => {
+  const harness = await armed({ actions: withoutPushArm() });
+  assert.equal(tickPass(harness), SECTION.startSeconds);
+  harness.pushSong('song-a', 'https://music.youtube.com/watch?v=song-a');
+
+  const replacement = harness.dom.makeMedia('song-a');
+  replacement.currentSrc = 'https://music.youtube.com/stream/song-a?sig=2';
+  const writes = recordSeekWrites(replacement);
+  replacement.currentTime = SECTION.endSeconds;
+  harness.setMedia(replacement);
+  replacement.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+
+  assert.deepEqual(writes, [SECTION.endSeconds, SECTION.startSeconds], 'the unguarded build re-seeks to A at the swap');
+});
+
+test('guard: a different source under the same URL never inherits A\'s range', async () => {
+  // SR_MUTATION_PROOF=2 forces sameSong true; this case must then fail.
+  const harness = process.env.SR_MUTATION_PROOF === '2'
+    ? await armed({ actions: alwaysSameSong() })
+    : await armed();
+  assert.equal(tickPass(harness), SECTION.startSeconds);
+
+  const other = harness.dom.makeMedia('song-b');
+  other.currentSrc = 'https://music.youtube.com/stream/song-b?sig=2';
+  other.currentTime = SECTION.endSeconds;
+  harness.setMedia(other);
+  other.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '', 'A\'s points are not carried onto the other source');
+  other.dispatchEvent('timeupdate');
+  assert.equal(other.currentTime, SECTION.endSeconds, 'the other source is never seeked to A');
+});

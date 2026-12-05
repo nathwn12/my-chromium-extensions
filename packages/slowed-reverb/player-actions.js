@@ -875,6 +875,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       const next = mediaProvider();
       if (next === media) return;
       const replaced = everBound;
+      const previousSrc = media ? media.currentSrc : '';
+      const nextSrc = next ? next.currentSrc : '';
       detachMedia();
       media = next || null;
       if (!media) return;
@@ -884,14 +886,29 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         clearBoundaryHold();
         cancelSeekRetry();
         clearSettleCheck();
-        session.songKey = null;
-        session.restoredSongKey = null;
-        session.confirmedKey = null;
-        session.identityKnown = false;
-        session.startSeconds = null;
-        session.endSeconds = null;
-        clearPendingRestore(session);
-        rememberSavedDisplay();
+        // YT Music swaps player elements on collapse/expand. When the visible
+        // player still names the same song, the committed range and its
+        // confirmation belong to the song, not to the old element: dropping
+        // them here leaves A unarmed until a fresh identity push arrives.
+        const identity = currentSongIdentity();
+        const sameSource = Boolean(previousSrc) && Boolean(nextSrc) && previousSrc === nextSrc;
+        const sameSong = identity.key !== null
+          && identity.key === session.songKey
+          && (identity.source === 'push' || sameSource);
+        if (!sameSong) {
+          session.songKey = null;
+          session.restoredSongKey = null;
+          session.confirmedKey = null;
+          session.identityKnown = false;
+          session.startSeconds = null;
+          session.endSeconds = null;
+          clearPendingRestore(session);
+          rememberSavedDisplay();
+        } else if (Number(media.currentTime) <= UNCONFIRMED_SEEK_GUARD_SECONDS) {
+          // A freshly mounted element at the top still needs the saved start;
+          // the committed points and their confirmation stay in place.
+          session.restoredSongKey = null;
+        }
         fromDirty = false;
         toDirty = false;
         syncPanel();
