@@ -505,7 +505,11 @@ test('registration: nothing enabled means nothing registered at all', async () =
 
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'example.com', set: { enabled: true } });
   await settle();
-  assert.equal(bg.scripting.registered.size, 1, 'enabled host registered');
+  assert.deepEqual(
+    [...bg.scripting.registered.keys()].sort(),
+    ['tab-normalizer-content-script', 'tab-normalizer-page-hook'],
+    'both descriptors registered for the enabled host',
+  );
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'example.com', set: { excluded: true } });
   await settle();
   assert.equal(bg.scripting.registered.size, 0, 'stale registration removed');
@@ -702,7 +706,11 @@ test('registration failure is logged, not fatal, the gate layer still works, and
 
   rejectRegisters = false;
   await settle(400);
-  assert.equal(bg.scripting.registered.size, 1, 'the retry registered the content script');
+  assert.deepEqual(
+    [...bg.scripting.registered.keys()].sort(),
+    ['tab-normalizer-content-script', 'tab-normalizer-page-hook'],
+    'the retry registered both descriptors',
+  );
   assert.deepEqual(
     Array.from(bg.scripting.registered.values())[0].matches,
     ['*://example.com/*', '*://www.example.com/*'],

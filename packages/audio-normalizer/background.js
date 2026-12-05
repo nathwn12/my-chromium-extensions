@@ -4,6 +4,7 @@ const backgroundShared = self.TabNormalizerShared;
 
 const INJECTABLE_FILES = ['shared.js', 'content-script.js'];
 const CONTENT_SCRIPT_ID = 'tab-normalizer-content-script';
+const PAGE_HOOK_SCRIPT_ID = 'tab-normalizer-page-hook';
 const SUPPORTED_PROTOCOL_PATTERN = /^https?:$/i;
 const RESTRICTED_URL_PATTERN = /^(chrome|chrome-extension|devtools|edge|about):/i;
 const WEBSTORE_URL_PATTERN = /^https?:\/\/(chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons)\b/i;
@@ -295,9 +296,19 @@ function installFrameGate(excludedHosts) {
   const excluded = Boolean(host) && hosts.some(
     (key) => key === host || host.endsWith('.' + key),
   );
-  const report = { host, excluded, present: Boolean(globalThis.__tabNormalizerContentScriptV5) };
+  const hookAlive = typeof globalThis.__tnHookV6 === 'function';
+  const report = {
+    host, excluded, hookAlive,
+    present: Boolean(globalThis.__tabNormalizerContentScriptV5),
+  };
   try {
-    try { delete globalThis.__tnHookV6; } catch {}
+    // A started hook owns this dispatcher. Deleting it here would make STOP,
+    // gain and teardown unreachable, and a re-injection would early-return on
+    // the __tnConnect latch without reinstalling it. Real teardown already
+    // disposes the dispatcher; only clear a stale non-callable value.
+    if (!hookAlive) {
+      try { delete globalThis.__tnHookV6; } catch {}
+    }
     globalThis.__tabNormalizerExclusionCache = { hosts };
     globalThis.__tabNormalizerFrameGate = report;
   } catch {}
@@ -525,9 +536,18 @@ function registrationMatchesDerivation(current, wanted) {
   if (sorted(current.excludeMatches).join('|') !== sorted(wanted.excludeMatches).join('|')) return false;
   if (current.runAt !== wanted.runAt) return false;
   if (current.allFrames !== wanted.allFrames) return false;
-  if (wanted.world && current.world && current.world !== wanted.world) return false;
+  // Chrome omits defaults in getRegisteredContentScripts: normalize both sides
+  // so an omitted world/persist compares equal, while a real mismatch rewrites.
+  const currentWorld = current.world || 'ISOLATED';
+  const wantedWorld = wanted.world || 'ISOLATED';
+  if (currentWorld !== wantedWorld) return false;
   if (typeof current.matchOriginAsFallback === 'boolean'
     && current.matchOriginAsFallback !== wanted.matchOriginAsFallback) return false;
+  const currentPersist = typeof current.persistAcrossSessions === 'boolean'
+    ? current.persistAcrossSessions : true;
+  const wantedPersist = typeof wanted.persistAcrossSessions === 'boolean'
+    ? wanted.persistAcrossSessions : true;
+  if (currentPersist !== wantedPersist) return false;
   return true;
 }
 
@@ -551,47 +571,74 @@ async function applyRegistrationOnce() {
   const derived = await deriveContentScriptRegistration();
   if (derived.seq < lastAppliedRegistrationSeq) return;
   const { matches, excludeMatches } = derived;
+  // Both descriptors consume the SAME derivation: identical exact+www matches
+  // and identical exclusions. The ISOLATED pair drives state; the MAIN hook
+  // patches prototypes at document_start before page audio code can run.
+  /** @type {chrome.scripting.RegisteredContentScript[]} */
+  const descriptors = [
+    {
+      id: CONTENT_SCRIPT_ID,
+      js: INJECTABLE_FILES,
+      matches,
+      excludeMatches,
+      runAt: 'document_start',
+      allFrames: true,
+      matchOriginAsFallback: true,
+      world: 'ISOLATED',
+      persistAcrossSessions: true,
+    },
+    {
+      id: PAGE_HOOK_SCRIPT_ID,
+      js: ['page-hook.js'],
+      matches,
+      excludeMatches,
+      runAt: 'document_start',
+      allFrames: true,
+      matchOriginAsFallback: true,
+      world: 'MAIN',
+      persistAcrossSessions: true,
+    },
+  ];
+  /** @type {string[]} */
+  const descriptorIds = descriptors.map((entry) => entry.id);
   const existing = typeof chrome.scripting.getRegisteredContentScripts === 'function'
-    ? await chrome.scripting.getRegisteredContentScripts({ ids: [CONTENT_SCRIPT_ID] })
+    ? await chrome.scripting.getRegisteredContentScripts({ ids: descriptorIds })
     : [];
-  const current = (existing || []).find((entry) => entry && entry.id === CONTENT_SCRIPT_ID) || null;
+  /** @type {Map<string, chrome.scripting.RegisteredContentScript>} */
+  const byId = new Map();
+  for (const entry of existing || []) {
+    if (entry && entry.id) byId.set(entry.id, entry);
+  }
   if (matches.length === 0) {
     const known = typeof chrome.scripting.getRegisteredContentScripts === 'function'
       ? existing.length > 0
       : true;
-    if (known) await chrome.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+    if (known) await chrome.scripting.unregisterContentScripts({ ids: descriptorIds });
     lastAppliedRegistrationSeq = derived.seq;
     registrationRetryCount = 0;
     return;
   }
-  /** @type {chrome.scripting.RegisteredContentScript} */
-  const descriptor = {
-    id: CONTENT_SCRIPT_ID,
-    js: INJECTABLE_FILES,
-    matches,
-    excludeMatches,
-    runAt: 'document_start',
-    allFrames: true,
-    matchOriginAsFallback: true,
-    world: 'ISOLATED',
-    persistAcrossSessions: true,
-  };
-  if (registrationMatchesDerivation(current, descriptor)) {
+  /** @type {chrome.scripting.RegisteredContentScript[]} */
+  const toRegister = [];
+  /** @type {chrome.scripting.RegisteredContentScript[]} */
+  const toUpdate = [];
+  for (const descriptor of descriptors) {
+    if (registrationMatchesDerivation(byId.get(descriptor.id) || null, descriptor)) continue;
+    (byId.has(descriptor.id) ? toUpdate : toRegister).push(descriptor);
+  }
+  if (toRegister.length === 0 && toUpdate.length === 0) {
     lastAppliedRegistrationSeq = derived.seq;
     registrationRetryCount = 0;
     return;
   }
   try {
-    if (current) {
-      await chrome.scripting.updateContentScripts([descriptor]);
-    } else {
-      await chrome.scripting.registerContentScripts([descriptor]);
-    }
+    if (toRegister.length > 0) await chrome.scripting.registerContentScripts(toRegister);
+    if (toUpdate.length > 0) await chrome.scripting.updateContentScripts(toUpdate);
   } catch (error) {
     let removalError = null;
     try {
       if (typeof chrome.scripting.unregisterContentScripts === 'function') {
-        await chrome.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+        await chrome.scripting.unregisterContentScripts({ ids: descriptorIds });
       }
     } catch (e) {
       removalError = e;
@@ -599,8 +646,8 @@ async function applyRegistrationOnce() {
     if (removalError && !registrationRemovalFailureReported) {
       registrationRemovalFailureReported = true;
       console.error(
-        '[bg] REGISTRATION STUCK: the content-script descriptor could not be updated and could not be removed,'
-        + ' so it may still match an excluded host until a later worker wake repairs it.',
+        '[bg] REGISTRATION STUCK: the content-script descriptors could not be updated and could not be removed,'
+        + ' so they may still match an excluded host until a later worker wake repairs them.',
         String(error),
         String(removalError),
       );
@@ -764,8 +811,55 @@ async function injectMissingFrames(tabId) {
   });
 }
 
+/**
+ * Arm the MAIN-world page hook in every non-excluded frame of a tab.
+ * Best effort: a frame can vanish between the gate and the injection, so a
+ * batch failure is retried one frame at a time; one bad frame never aborts the
+ * others and no failure is fatal to the caller.
+ * @param {number} tabId
+ * @returns {Promise<{ ok: boolean, frameIds: number[], error?: string }>}
+ */
+async function armAllFramesWithPageHook(tabId) {
+  const gate = await injectFrameGate({ tabId, allFrames: true }, 'MAIN');
+  if (!gate.ok) return { ok: false, frameIds: [], error: gate.error || 'Frame gate failed.' };
+  /** @type {number[]} */
+  const frameIds = [];
+  for (const frame of gate.frames) {
+    if (typeof frame.frameId === 'number' && frame.excluded !== true) frameIds.push(frame.frameId);
+  }
+  if (frameIds.length === 0) return { ok: false, frameIds, error: 'No eligible frames for the page hook.' };
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, frameIds },
+      files: ['page-hook.js'],
+      world: 'MAIN',
+    });
+    return { ok: true, frameIds };
+  } catch (error) {
+    /** @type {number[]} */
+    const armed = [];
+    for (const frameId of frameIds) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [frameId] },
+          files: ['page-hook.js'],
+          world: 'MAIN',
+        });
+        armed.push(frameId);
+      } catch (frameError) {
+        console.warn('[bg] page-hook arm skipped frame', tabId, frameId, String(frameError));
+      }
+    }
+    return armed.length > 0
+      ? { ok: true, frameIds: armed }
+      : { ok: false, frameIds: [], error: String((error && error.message) || error) };
+  }
+}
+
 async function injectTabScripts(tabId) {
   await injectMissingFrames(tabId);
+  const armed = await armAllFramesWithPageHook(tabId);
+  if (!armed.ok) console.warn('[bg] all-frame page-hook arm skipped:', armed.error);
 }
 
 /**
@@ -1229,19 +1323,7 @@ async function reinjectHooksForEnabledSites() {
     if (!enabledKeys.some((key) => tabKey === key || backgroundShared.hostMatchesSiteKey(tabKey, key))) continue;
     try {
       await teardownTabHook(tab.id, 'destroy');
-      const gate = await injectFrameGate({ tabId: tab.id, allFrames: true }, 'MAIN');
-      if (!gate.ok) continue;
-      /** @type {number[]} */
-      const frameIds = [];
-      for (const frame of gate.frames) {
-        if (typeof frame.frameId === 'number' && frame.excluded !== true) frameIds.push(frame.frameId);
-      }
-      if (frameIds.length === 0) continue;
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id, frameIds },
-        files: ['page-hook.js'],
-        world: 'MAIN',
-      });
+      await armAllFramesWithPageHook(tab.id);
     } catch (error) {
       console.warn('[bg] update re-injection failed for tab', tab.id, ':', String(error));
     }
