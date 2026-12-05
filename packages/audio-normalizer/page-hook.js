@@ -1365,8 +1365,14 @@
   function armHookGuard(mediaElement) {
     if (mediaElement.__tnGuarding) return;
     guardedMediaElements.add(mediaElement);
-    mediaElement.__tnGuardPrevMuted = mediaElement.muted;
-    mediaElement.muted = true;
+    // A cached source means this element is already captured into WebAudio: muting it
+    // would stop VideoTrack frame capture (W3C mediacapture-fromelement) while audio
+    // still flows through the graph, i.e. TikTok's frozen-video/flowing-audio state.
+    // Keep the guard/timer for reentrancy, but do not touch muted or its saved value.
+    if (!mediaElement.__tnSource) {
+      mediaElement.__tnGuardPrevMuted = mediaElement.muted;
+      mediaElement.muted = true;
+    }
     mediaElement.__tnGuarding = true;
     mediaElement.__tnGuardTimer = trackTimeout(() => restoreHookGuard(mediaElement), HOOK_GUARD_TIMEOUT_MS);
   }
@@ -1378,7 +1384,7 @@
       untrackTimeout(mediaElement.__tnGuardTimer);
       mediaElement.__tnGuardTimer = null;
     }
-    if (mediaElement.muted === true) {
+    if (mediaElement.muted === true && mediaElement.__tnGuardPrevMuted !== undefined) {
       mediaElement.muted = mediaElement.__tnGuardPrevMuted;
     }
     delete mediaElement.__tnGuarding;

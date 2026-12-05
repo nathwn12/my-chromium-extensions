@@ -1040,7 +1040,7 @@ test('first enable on a page-owned source stays limited: armed but not Active', 
   assert.notEqual(doc.indicator, 'green', 'the popup never shows Active');
 });
 
-test('a first-ever enable touches only the enabled tab and host, never a disabled frame or another tab', async () => {
+test('a first-ever enable touches only the enabling tab, never another tab; same-tab frames get an idle hook', async () => {
   const storage = createFakeStorage({
     'site:top.test': { enabled: false, gainDb: 0, seq: 1, mirror: false, excluded: false },
     'site:quiet.test': { enabled: false, gainDb: 0, seq: 1, mirror: false, excluded: false },
@@ -1076,9 +1076,10 @@ test('a first-ever enable touches only the enabled tab and host, never a disable
   assert.deepEqual(bg.tabsReloaded, [], 'no tab is reloaded');
   assert.equal(top.hookInstalled, true, 'the enabled host is armed');
   assert.equal(media.__tnAttached, true, 'and its media is adopted');
-  assert.equal(other.hookInstalled, false, 'a disabled host frame is not armed');
-  assert.equal(other.contexts.length, 0, 'and creates no audio session');
-  assert.equal(other.listeners.length, 0, 'and installs no listener');
+  assert.equal(other.hookInstalled, true, 'R1 arms every non-excluded frame of the enabling tab, including a host with no record');
+  assert.equal(other.contexts.length, 0, 'but that frame creates no audio session');
+  assert.equal(other.listeners.length, 0, 'and installs no content-script listener');
+  assert.equal(other.sandbox.__tnHookV6('status', {}).active, false, 'the hook stays idle there: no START was sent');
   assert.equal(secondTab.world[0].hookInstalled, false, 'the other tab is untouched');
   assert.equal(secondTab.world[0].sandbox, null, 'and gets no document script');
   assert.deepEqual(secondTab.scriptingCalls, [], 'no injection into the other tab');
