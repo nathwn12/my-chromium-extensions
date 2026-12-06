@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-06
+
+- Fix: a player element swap during a transient unreadable-player identity no longer drops the armed A-B section, so the loop keeps running through idle and background transitions.
+
 ## [1.4.3] - 2026-12-05
 
 ## [1.4.2] - 2026-12-04

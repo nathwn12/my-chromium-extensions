@@ -892,9 +892,15 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         // them here leaves A unarmed until a fresh identity push arrives.
         const identity = currentSongIdentity();
         const sameSource = Boolean(previousSrc) && Boolean(nextSrc) && previousSrc === nextSrc;
-        const sameSong = identity.key !== null
+        // An unreadable idle/background player pushes a transient null id. The
+        // section handler already keeps committed points through that blip; a
+        // player swap during it must not turn the blip into a song change.
+        const blip = identity.key === null
+          && identity.source === 'blip'
+          && session.songKey !== null;
+        const sameSong = blip || (identity.key !== null
           && identity.key === session.songKey
-          && (identity.source === 'push' || sameSource);
+          && (identity.source === 'push' || sameSource));
         if (!sameSong) {
           session.songKey = null;
           session.restoredSongKey = null;

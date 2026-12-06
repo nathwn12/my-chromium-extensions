@@ -485,6 +485,51 @@ test('latch: a transient loss of song identity keeps the points, the backstop an
   assert.equal(timeupdatePass(harness), SECTION.startSeconds);
 });
 
+test('latch: an idle blip during a player swap keeps the section armed', async () => {
+  const harness = await armed({ sections: [SECTION, SONG_B] });
+  assert.equal(tickPass(harness), SECTION.startSeconds);
+
+  // An idle or backgrounded player cannot always be read, so the hook pushes
+  // a null id. The committed range already treats that blip as transient.
+  harness.pushSong(null);
+  assert.equal(harness.fromValue(), '0:30', 'the blip alone keeps A');
+  harness.dom.document.visibilityState = 'hidden';
+  harness.dom.document.dispatch('visibilitychange');
+  assert.equal(harness.backstop(), true, 'hiding the tab alone keeps the loop');
+
+  // The same idle transition swaps in YT Music's replacement element. The
+  // backstop rebinds at most 100 ms later, with the blip still unresolved.
+  const replacement = harness.dom.makeMedia('song-a');
+  replacement.currentSrc = 'https://music.youtube.com/stream/song-a?sig=idle';
+  replacement.currentTime = SECTION.startSeconds + 5;
+  harness.setMedia(replacement);
+  replacement.dispatchEvent('loadedmetadata');
+  harness.controller.sync();
+  harness.timers.tickIntervals();
+
+  assert.equal(harness.fromValue(), '0:30', 'the rebind must not drop A');
+  assert.equal(harness.backstop(), true, 'the rebind must not tear down the loop');
+  assert.equal(replacement.currentTime, SECTION.startSeconds + 5, 'the swap does not restart A');
+
+  // The player becomes readable again and re-advertises the same id.
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  replacement.currentTime = SECTION.endSeconds;
+  replacement.dispatchEvent('timeupdate');
+  assert.equal(replacement.currentTime, SECTION.startSeconds, 'A still loops after the idle swap');
+
+  // A real song change still releases A and only arms B's own section.
+  harness.setHref(songUrl('song-b'));
+  harness.pushSong('song-b', songUrl('song-b'));
+  await settle();
+  replacement.currentTime = SECTION.endSeconds;
+  replacement.dispatchEvent('timeupdate');
+  assert.equal(replacement.currentTime, SONG_B.startSeconds, 'A never seeks B');
+
+  harness.controller.stop();
+  assert.equal(harness.backstop(), false, 'an explicit stop still releases the latch');
+});
+
 test('latch: a replaced media element re-binds the saved section on the same song', async () => {
   const harness = await armed();
   assert.equal(tickPass(harness), SECTION.startSeconds);
