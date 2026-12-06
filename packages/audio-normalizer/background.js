@@ -541,8 +541,13 @@ function registrationMatchesDerivation(current, wanted) {
   const currentWorld = current.world || 'ISOLATED';
   const wantedWorld = wanted.world || 'ISOLATED';
   if (currentWorld !== wantedWorld) return false;
-  if (typeof current.matchOriginAsFallback === 'boolean'
-    && current.matchOriginAsFallback !== wanted.matchOriginAsFallback) return false;
+  // Chrome omits the false default here too. Normalize both sides so an
+  // omitted value cannot be accepted as the wanted true value.
+  const currentFallback = typeof current.matchOriginAsFallback === 'boolean'
+    ? current.matchOriginAsFallback : false;
+  const wantedFallback = typeof wanted.matchOriginAsFallback === 'boolean'
+    ? wanted.matchOriginAsFallback : false;
+  if (currentFallback !== wantedFallback) return false;
   const currentPersist = typeof current.persistAcrossSessions === 'boolean'
     ? current.persistAcrossSessions : true;
   const wantedPersist = typeof wanted.persistAcrossSessions === 'boolean'

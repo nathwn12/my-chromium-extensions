@@ -143,6 +143,7 @@ function loadBackground({ records = {}, frames = [], tabUrl = 'https://top.test/
   const hookCalls = () => calls.filter((c) => c.files && c.files.includes('page-hook.js'));
   return {
     calls, regCalls, registered, storage, hookCalls, sendMessage, tabId,
+    matchesDerivation: (current, wanted) => sandbox.registrationMatchesDerivation(current, wanted),
     runStartup: async () => { if (startup) await startup(); },
     runInstalled: async (reason = 'install') => { if (installed) await installed({ reason }); },
     runUpdated: async () => { if (updated) await updated(tabId, { status: 'complete' }, tab); },
@@ -394,4 +395,51 @@ test('R2: omitted Chrome defaults are accepted without a redundant rewrite', asy
   assert.equal(bg.regCalls.filter((c) => c.kind === 'register').length, 0, 'no re-registration');
   assert.equal(bg.registered.size, 2, 'both descriptors stay registered');
   assert.equal(bg.registered.get('tab-normalizer-page-hook').world, 'MAIN', 'the MAIN descriptor is untouched');
+});
+
+test('R2: an omitted matchOriginAsFallback normalizes to the Chrome false default', async () => {
+  const bg = loadBackground({ records: { 'site:top.test': enabledRecord } });
+  // Chrome omits the false default in getRegisteredContentScripts. An omitted
+  // value must not be mistaken for the wanted true value.
+  seedDescriptors(bg, {
+    isolated: { matchOriginAsFallback: undefined },
+    main: { matchOriginAsFallback: undefined },
+  });
+  await bg.runInstalled();
+  await settle();
+  const update = bg.regCalls.find((c) => c.kind === 'update');
+  assert.ok(update, 'both descriptors are rewritten on the omitted fallback alone');
+  assert.deepEqual(
+    update.scripts.map((s) => s.id).sort(),
+    ['tab-normalizer-content-script', 'tab-normalizer-page-hook'],
+    'both descriptors are rewritten',
+  );
+  assert.ok(
+    [...bg.registered.values()].every((d) => d.matchOriginAsFallback === true),
+    'the wanted true value is restored on both',
+  );
+  assert.equal(bg.regCalls.filter((c) => c.kind === 'register').length, 0, 'no re-registration needed');
+
+  // The same normalization on the wanted side must not churn when both sides
+  // agree on the default: omission compares equal to an explicit false.
+  const base = {
+    js: [], matches: [], excludeMatches: [], runAt: 'document_start',
+    allFrames: true, world: 'ISOLATED', persistAcrossSessions: true,
+  };
+  const omitted = { ...base };
+  assert.equal(
+    bg.matchesDerivation(omitted, { ...base, matchOriginAsFallback: false }),
+    true,
+    'an omitted current value equals the false default',
+  );
+  assert.equal(
+    bg.matchesDerivation({ ...base, matchOriginAsFallback: false }, { ...base }),
+    true,
+    'an omitted wanted value equals the false default',
+  );
+  assert.equal(
+    bg.matchesDerivation(omitted, { ...base }),
+    true,
+    'omission on both sides does not churn',
+  );
 });
