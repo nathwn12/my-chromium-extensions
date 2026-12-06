@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
-import { buildPlan, validatePackageName } from "./release-lib.mjs";
+import { buildPlan, validateActiveProduct, validatePackageName } from "./release-lib.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FLAGS = new Set(["--dry-run", "--commit", "--release"]);
@@ -43,7 +43,7 @@ function parseArgs(args) {
     fail("an explicit version applies to exactly one package and must come last: release.mjs <package> <x.y.z> [flags]");
   }
   for (const pkg of pkgs) {
-    try { validatePackageName(pkg); } catch (error) { fail(error.message); }
+    try { validatePackageName(pkg); validateActiveProduct(pkg); } catch (error) { fail(error.message); }
   }
   if (flags.has("--release")) {
     if (pkgs.length !== 1 || !EXPLICIT_VERSION.test(bump)) {

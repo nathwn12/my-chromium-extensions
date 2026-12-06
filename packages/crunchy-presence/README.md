@@ -1,3 +1,10 @@
+> **SUPERSEDED by [Presence Suite](../presence-suite/README.md).** This package is no longer listed or released. Its code and tests stay in-tree for reference and existing installs; published releases and tags are retained. Settings do not migrate: the suite has a new extension ID and new storage keys.
+>
+> **Migrating:** install the presence-suite native host, load `packages/presence-suite` unpacked, remove this legacy extension, uninstall the legacy host, then configure the suite from scratch.
+>
+> The suite is not a strict superset. Source-verified gaps:
+>
+> - **Crunchyroll:** no synopsis card line or opt-in synopsis setting (the suite builder takes no options); the episode button reads "Watch on Crunchyroll", not "Watch Episode"; the artwork tooltip is series/season-only, not the episode title; no media-ID mismatch guard or bounded frame hold; the worker always sends `transport: "ipc"`, so there is no extension-side arRPC/Discord Web fallback.
 <p align="center">
   <img src="icons/icon128.png" width="128" height="128" alt="Crunchy Presence icon" />
 </p>

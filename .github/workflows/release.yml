@@ -16,8 +16,6 @@ on:
         options:
           - audio-normalizer
           - slowed-reverb
-          - crunchy-presence
-          - youtube-music-presence
           - presence-suite
       sha:
         description: Required commit SHA for the release (main HEAD)
@@ -46,7 +44,7 @@ jobs:
           set -euo pipefail
           product="$INPUT_PRODUCT"
           case "$product" in
-            audio-normalizer|slowed-reverb|crunchy-presence|youtube-music-presence|presence-suite) ;;
+            audio-normalizer|slowed-reverb|presence-suite) ;;
             *) echo "Unsupported product: $product" >&2; exit 1 ;;
           esac
           echo "product=$product" >> "$GITHUB_OUTPUT"
@@ -145,7 +143,7 @@ jobs:
         run: node scripts/check-versions.mjs
 
       - name: Stage verified portable Node runtime
-        if: ${{ needs.resolve.outputs.product == 'crunchy-presence' || needs.resolve.outputs.product == 'youtube-music-presence' || needs.resolve.outputs.product == 'presence-suite' }}
+        if: ${{ needs.resolve.outputs.product == 'presence-suite' }}
         run: |
           set -euo pipefail
           repo="$PWD"
@@ -220,16 +218,6 @@ jobs:
               read -r -a files <<< "$payload"
               (cd packages/slowed-reverb && zip -r ../../dist/slowed-reverb.zip "${files[@]}")
               ;;
-            crunchy-presence)
-              payload=$(node scripts/payload.mjs crunchy-presence)
-              read -r -a files <<< "$payload"
-              (cd packages/crunchy-presence && zip -r ../../dist/crunchy-presence.zip "${files[@]}")
-              ;;
-            youtube-music-presence)
-              payload=$(node scripts/payload.mjs youtube-music-presence)
-              read -r -a files <<< "$payload"
-              (cd packages/youtube-music-presence && zip -r ../../dist/youtube-music-presence.zip "${files[@]}")
-              ;;
             presence-suite)
               payload=$(node scripts/payload.mjs presence-suite)
               read -r -a files <<< "$payload"
@@ -258,7 +246,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$PRODUCT" in
-            audio-normalizer|slowed-reverb|crunchy-presence|youtube-music-presence|presence-suite) ;;
+            audio-normalizer|slowed-reverb|presence-suite) ;;
             *) echo "Unsupported product: $PRODUCT" >&2; exit 1 ;;
           esac
 
@@ -346,7 +334,7 @@ jobs:
             exit 1
           fi
           case "$PRODUCT" in
-            crunchy-presence|youtube-music-presence|presence-suite)
+            presence-suite)
               asset_node_sha="$(unzip -p "$tmp/$PRODUCT.zip" runtime/node.exe | sha256sum | awk '{ print $1 }')"
               if [ "$asset_node_sha" != "$NODE_EXE_SHA256" ]; then
                 echo "Published asset runtime/node.exe sha256 $asset_node_sha is not the pinned $NODE_EXE_SHA256; refusing to claim a verified release." >&2

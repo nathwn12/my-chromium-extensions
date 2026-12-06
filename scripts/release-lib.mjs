@@ -3,6 +3,10 @@
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 const BUMP_PARTS = { major: 0, minor: 1, patch: 2 };
 
+// The active release products. This is the one list the CLI and the release
+// body builder share; retired packages keep their code but cannot be released.
+export const PRODUCTS = ["audio-normalizer", "slowed-reverb", "presence-suite"];
+
 export class ReleaseError extends Error {
   constructor(message) {
     super(message);
@@ -29,6 +33,13 @@ export function compare(a, b) {
     if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
   }
   return 0;
+}
+
+export function validateActiveProduct(pkg) {
+  if (!PRODUCTS.includes(pkg)) {
+    problem(`${pkg} is not an active release product (active: ${PRODUCTS.join(", ")})`);
+  }
+  return pkg;
 }
 
 export function validatePackageName(pkg) {
