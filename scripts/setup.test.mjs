@@ -20,11 +20,13 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { NODE_EXE_SHA256 } from "./payload.mjs";
+import { NODE_EXE_SHA256, shippedFiles } from "./payload.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SETUP = path.join(ROOT, "scripts", "setup.ps1");
 const PACKAGE = "presence-suite";
+// setup.ps1 installs the suite under an underscore host dir, not the package slug.
+const HOST_DIR = "presence_suite";
 const FIXTURE_ENV = "MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE";
 const tempRoots = [];
 
@@ -84,21 +86,26 @@ function assertNoAncestorRuntime(releaseRoot) {
   }
 }
 
-function copyPackageFiles(source, destination) {
+function copyReleaseFiles(source, destination, files) {
   mkdirSync(destination, { recursive: true });
-  for (const entry of readdirSync(source, { withFileTypes: true })) {
-    if (entry.name === "node_modules") continue;
-    const from = path.join(source, entry.name);
-    const to = path.join(destination, entry.name);
-    if (entry.isDirectory()) copyPackageFiles(from, to);
-    else copyFileSync(from, to);
+  for (const rel of files) {
+    const from = path.join(source, ...rel.split("/"));
+    const to = path.join(destination, ...rel.split("/"));
+    mkdirSync(path.dirname(to), { recursive: true });
+    copyFileSync(from, to);
   }
 }
 
 function makeRelease(runtimeExe) {
   const releaseRoot = freshTemp("wdr-setup-release-");
   const pkgDir = path.join(ROOT, "packages", PACKAGE);
-  copyPackageFiles(pkgDir, releaseRoot);
+  const files = shippedFiles(PACKAGE);
+  assert.ok(files.includes("manifest.json"), `${PACKAGE} release has no manifest.json`);
+  assert.ok(
+    !files.includes("package.json"),
+    `${PACKAGE} release must not ship package.json; the fixture must match the zip payload`,
+  );
+  copyReleaseFiles(pkgDir, releaseRoot, files);
   const scriptsDir = path.join(releaseRoot, "scripts");
   mkdirSync(scriptsDir, { recursive: true });
   for (const name of ["setup.ps1", "setup.cmd", "install-extension.mjs"]) {
@@ -225,6 +232,12 @@ test("offline bundle installs the host and payload, then -Check stays green", (t
   const localAppData = freshTemp("wdr-setup-local-");
   const install = runSetup(releaseRoot, localAppData);
   assert.equal(install.status, 0, output(install));
+  const installDir = path.join(localAppData, HOST_DIR);
+  const hostCmdPath = path.join(installDir, "host.cmd");
+  assert.ok(
+    existsSync(hostCmdPath),
+    `installer did not create ${hostCmdPath}; check the ${PACKAGE} install-dir wiring: ${output(install)}`,
+  );
   for (const label of [
     "node portable",
     "extension payload",
@@ -237,8 +250,7 @@ test("offline bundle installs the host and payload, then -Check stays green", (t
     assert.ok(install.stdout.includes(`PASS  ${label}`), `${label}: ${output(install)}`);
   }
 
-  const installDir = path.join(localAppData, PACKAGE);
-  const extensionDir = path.join(localAppData, `${PACKAGE}-extension`);
+  const extensionDir = path.join(localAppData, `${HOST_DIR}-extension`);
   const portable = path.join(localAppData, "presence-hosts", "node.exe");
   assert.equal(sha256File(portable), hash);
   assert.ok(existsSync(path.join(extensionDir, "manifest.json")));
@@ -247,7 +259,7 @@ test("offline bundle installs the host and payload, then -Check stays green", (t
   const unpackedLine = install.stdout.match(/^Load unpacked:\s*(.+)$/m);
   assert.ok(unpackedLine, `install did not print the load-unpacked folder: ${output(install)}`);
   assert.ok(samePath(unpackedLine[1].trim(), extensionDir), `load-unpacked ${unpackedLine[1]} is not ${extensionDir}`);
-  const hostCmd = readFileSync(path.join(installDir, "host.cmd"), "utf8");
+  const hostCmd = readFileSync(hostCmdPath, "utf8");
   const launcherNode = hostCmd.match(/^"([^"]+)"/m)?.[1] ?? "";
   assert.ok(samePath(launcherNode, portable), `launcher Node ${launcherNode} is not ${portable}`);
   const hostManifest = JSON.parse(readFileSync(path.join(installDir, "host-manifest.json"), "utf8"));
@@ -274,8 +286,8 @@ test("setup fails closed on a missing local host import", (t) => {
   assert.match(result.stdout, /FAIL\s+setup/);
   assert.match(result.stdout, /missing local module import '\.\/ipc\.mjs'/);
   assert.equal(existsSync(path.join(localAppData, "presence-hosts", "node.exe")), false);
-  assert.equal(existsSync(path.join(localAppData, PACKAGE)), false);
-  assert.equal(existsSync(path.join(localAppData, `${PACKAGE}-extension`)), false);
+  assert.equal(existsSync(path.join(localAppData, HOST_DIR)), false);
+  assert.equal(existsSync(path.join(localAppData, `${HOST_DIR}-extension`)), false);
 });
 
 test("tampered installed runtime fails -Check without running that binary", (t) => {
@@ -310,7 +322,11 @@ test("-Check rejects a launcher that names a different Node path", (t) => {
   const portable = path.join(localAppData, "presence-hosts", "node.exe");
   const alternate = path.join(freshTemp("wdr-setup-alt-runtime-"), "node.exe");
   copyFileSync(exe, alternate);
-  const cmdPath = path.join(localAppData, PACKAGE, "host.cmd");
+  const cmdPath = path.join(localAppData, HOST_DIR, "host.cmd");
+  assert.ok(
+    existsSync(cmdPath),
+    `installer did not create ${cmdPath}; check the ${PACKAGE} install-dir wiring: ${output(install)}`,
+  );
   writeFileSync(cmdPath, readFileSync(cmdPath, "utf8").replace(/^"[^"]+"/m, `"${alternate}"`));
   const result = runSetup(releaseRoot, localAppData, ["-Check"]);
   assert.equal(result.status, 1, output(result));
