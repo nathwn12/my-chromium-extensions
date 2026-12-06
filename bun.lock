@@ -22,7 +22,7 @@
     },
     "packages/presence-suite": {
       "name": "presence-suite",
-      "version": "1.4.5",
+      "version": "1.4.6",
     },
     "packages/slowed-reverb": {
       "name": "slowed-reverb",

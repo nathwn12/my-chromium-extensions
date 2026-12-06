@@ -643,8 +643,24 @@ export function createWorker({
     return Number.isFinite(stamp) && at - stamp < RESTORED_TTL_MS;
   }
 
-  function pruneStale(map, at) {
+  /**
+   * A confirmed-audible playing sample is liveness evidence on its own. The
+   * YouTube Music content script stays silent on a steady playhead, so a
+   * message-age TTL would prune a track that is still playing. Refresh the
+   * stamp on each watchdog pass while audio is live; a paused or silent tab
+   * still ages out, and the idle window clears its card.
+   */
+  function isLivePlayingYoutubeEntry(tabId, entry) {
+    return entry && audibleTabs.get(tabId) === true && validPlayingSample(entry.state);
+  }
+
+  function pruneStale(map, at, source) {
     for (const [tabId, entry] of map) {
+      if (source === SOURCE_YOUTUBE_MUSIC && isLivePlayingYoutubeEntry(tabId, entry)) {
+        entry.at = at;
+        if (entry.restored === true) entry.restoredAt = at;
+        continue;
+      }
       if (entry && entry.restored === true) {
         if (!isRestoredFresh(entry, at)) map.delete(tabId);
         continue;
@@ -1091,8 +1107,8 @@ export function createWorker({
 
   function recompute() {
     const at = now();
-    pruneStale(tabs.get(SOURCE_YOUTUBE_MUSIC), at);
-    pruneStale(tabs.get(SOURCE_CRUNCHY), at);
+    pruneStale(tabs.get(SOURCE_YOUTUBE_MUSIC), at, SOURCE_YOUTUBE_MUSIC);
+    pruneStale(tabs.get(SOURCE_CRUNCHY), at, SOURCE_CRUNCHY);
     persistTabs();
 
     // Minimal mode keeps the last known YouTube Music track as a paused look
@@ -1134,9 +1150,12 @@ export function createWorker({
     const crunchyUsable = Boolean(crunchyPresence) && !crunchyPresence.adBreak &&
       crunchyPresence.paused === false;
 
-    const playing = bestYoutube && !bestYoutube.restored && validPlayingSample(bestYoutube.state)
+    const youtubePlaying = bestYoutube && validPlayingSample(bestYoutube.state) &&
+      (!bestYoutube.restored || audibleTabs.get(bestYoutube.tabId) === true)
       ? bestYoutube.state
-      : crunchyUsable && validPlayingSample(crunchyPresence) ? crunchyPresence : null;
+      : null;
+    const playing = youtubePlaying ||
+      (crunchyUsable && validPlayingSample(crunchyPresence) ? crunchyPresence : null);
     const stage = evaluateListenSession(playing, at);
     const firstClear = stage === "clear" && lastIdleStage !== "clear";
     lastIdleStage = stage;
@@ -1454,6 +1473,23 @@ export function createWorker({
     if (SOURCES.some((source) => enabled[source])) ensurePort();
     await loadTotals();
     await restore();
+    // A worker restart loses the in-memory audible map while a tab may have
+    // been playing before it suspended. Re-read audio state so a restored
+    // playing tab keeps its liveness proof instead of expiring in five minutes.
+    if (api.tabs?.query) {
+      try {
+        const allTabs = await api.tabs.query({});
+        if (Array.isArray(allTabs)) {
+          for (const tab of allTabs) {
+            const id = tab && tab.id;
+            if (!Number.isInteger(id)) continue;
+            if (SOURCES.some((source) => tabs.get(source).has(id))) {
+              audibleTabs.set(id, tab.audible === true);
+            }
+          }
+        }
+      } catch (_) {}
+    }
     await loadListenSession();
     hydrated = true;
     recompute();
