@@ -9,7 +9,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,12 +17,31 @@ import {
   HOST_NAME,
   INSTALL_DIR_NAME,
   REGISTRY_ROOTS,
+  assertContainedPath,
   defaultExec,
   installPaths,
   registryDeleteArgs,
   registryQueryArgs,
 } from './install-host.mjs';
 import { REPO_ROOT } from './extension-key.mjs';
+
+/** The extension folder and its marker are written by setup.ps1's resolver. */
+export const EXTENSION_DIR_NAME = `${INSTALL_DIR_NAME}-extension`;
+export const STATE_FILE = '.install-state.json';
+
+function ownedExtensionState(state) {
+  return Boolean(
+    state &&
+      state.format === 1 &&
+      state.package === 'presence-suite' &&
+      state.installDir === EXTENSION_DIR_NAME,
+  );
+}
+
+async function readOwnState(dir) {
+  try { return JSON.parse(await readFile(path.join(dir, STATE_FILE), 'utf8')); }
+  catch { return null; }
+}
 
 export async function inspectHost(options = {}) {
   const root = options.root ?? REPO_ROOT;
@@ -34,9 +53,13 @@ export async function inspectHost(options = {}) {
   for (const [label, file] of [
     ['host.cmd', paths.cmd],
     ['host-manifest.json', paths.manifest],
+    ['extension dir', path.join(localAppData, EXTENSION_DIR_NAME)],
   ]) {
     checks.push({ name: label, present: existsSync(file), detail: file });
   }
+  // The runtime is shared by all presence products. Report it, but never treat
+  // its presence as a trace this uninstaller is allowed to clean up.
+  checks.push({ name: 'shared Node (kept)', present: existsSync(paths.node), detail: paths.node, shared: true });
   for (const slot of REGISTRY_ROOTS) {
     const key = `${slot.key}\\${HOST_NAME}`;
     try {
@@ -47,14 +70,40 @@ export async function inspectHost(options = {}) {
     }
   }
 
-  return { checks, paths, present: checks.some((check) => check.present) };
+  return { checks, paths, present: checks.some((check) => check.present && check.shared !== true) };
 }
 
 export async function removeHost(options = {}) {
-  const root = options.root ?? REPO_ROOT;
-  const localAppData = options.localAppData ?? process.env.LOCALAPPDATA;
-  const exec = options.exec ?? defaultExec;
-  const paths = installPaths({ root, localAppData });
+  let root;
+  let localAppData;
+  let exec;
+  let paths;
+  let extensionDir;
+
+  // Resolve and validate every target before the first delete. A reparse
+  // point, an escape, or a foreign marker yields the same structured refusal.
+  try {
+    root = options.root ?? REPO_ROOT;
+    localAppData = options.localAppData ?? process.env.LOCALAPPDATA;
+    exec = options.exec ?? defaultExec;
+    paths = installPaths({ root, localAppData });
+    extensionDir = path.join(localAppData, EXTENSION_DIR_NAME);
+    assertContainedPath(localAppData, paths.dir, 'install dir');
+    assertContainedPath(localAppData, extensionDir, 'extension dir');
+    assertContainedPath(localAppData, paths.node, 'shared node');
+    if (existsSync(extensionDir)) {
+      const state = await readOwnState(extensionDir);
+      if (!ownedExtensionState(state)) {
+        throw new Error(`refusing to remove ${extensionDir}: missing or foreign install-state marker`);
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      checks: [{ name: 'uninstall preflight', ok: false, detail: error.message }],
+      paths,
+    };
+  }
 
   const removed = [];
   for (const slot of REGISTRY_ROOTS) {
@@ -74,6 +123,23 @@ export async function removeHost(options = {}) {
     removed.push({ name: 'remove install dir', ok: false, detail: error.message });
   }
 
+  if (existsSync(extensionDir)) {
+    try {
+      await rm(extensionDir, { recursive: true, force: true });
+      removed.push({ name: 'remove extension dir', ok: true, detail: extensionDir });
+    } catch (error) {
+      removed.push({ name: 'remove extension dir', ok: false, detail: error.message });
+    }
+  }
+
+  if (existsSync(paths.node)) {
+    removed.push({
+      name: 'shared Node kept',
+      ok: true,
+      detail: `${paths.node} (shared runtime; another product may use it)`,
+    });
+  }
+
   const after = await inspectHost({ root, localAppData, exec });
   const checks = [...removed, ...after.checks];
   return { ok: !after.present && removed.every((check) => check.ok), checks, paths };
@@ -82,8 +148,10 @@ export async function removeHost(options = {}) {
 
 const USAGE = `usage: node scripts/uninstall-host.mjs [--check] [--json]
 
-Removes the three native messaging registry keys and
-%LOCALAPPDATA%\\${INSTALL_DIR_NAME}. --check only reports presence.`;
+Removes the three native messaging registry keys,
+%LOCALAPPDATA%\\${INSTALL_DIR_NAME} and %LOCALAPPDATA%\\${EXTENSION_DIR_NAME}.
+The shared %LOCALAPPDATA%\\presence-hosts\\node.exe is kept and reported.
+--check only reports presence.`;
 
 function parseArgs(argv) {
   const options = { check: false, json: false, help: false };

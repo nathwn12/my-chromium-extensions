@@ -207,6 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist && mkdir -p dist
+          node scripts/payload.mjs --normalize "$PRODUCT"
           case "$PRODUCT" in
             audio-normalizer)
               payload=$(node scripts/payload.mjs audio-normalizer)

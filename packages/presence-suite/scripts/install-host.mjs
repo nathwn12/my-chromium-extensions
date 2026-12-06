@@ -9,8 +9,9 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -37,6 +38,137 @@ export const HOST_PACKAGE_JSON = '{"type":"module"}\n';
 /** Launcher target, resolved from the launcher's own directory by cmd.exe. */
 export const HOST_SCRIPT_REL = 'native\\host.mjs';
 
+/** Stable runtime location shared with setup.ps1. No unzip-folder path survives. */
+export const HOSTS_DIR_NAME = 'presence-hosts';
+export const NODE_EXE_NAME = 'node.exe';
+export const STABLE_NODE_REL = `${HOSTS_DIR_NAME}/${NODE_EXE_NAME}`;
+export const NODE_EXE_SHA256 = '14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623';
+
+export function stableNodePath({ localAppData = process.env.LOCALAPPDATA } = {}) {
+  if (typeof localAppData !== 'string' || localAppData.length === 0) {
+    throw new Error('LOCALAPPDATA is not set');
+  }
+  return path.join(localAppData, HOSTS_DIR_NAME, NODE_EXE_NAME);
+}
+
+export function isInside(root, target) {
+  const base = path.resolve(root);
+  const full = path.resolve(target);
+  const rel = path.relative(base, full);
+  return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Lexical containment is not enough on Windows: a junction can redirect a
+ * path outside LocalAppData while its spelling stays inside. Walk every
+ * existing segment, reject reparse points, and confirm the resolved ancestor
+ * still lives under the resolved LocalAppData root.
+ */
+export function assertContainedPath(root, target, label) {
+  if (!isInside(root, target)) throw new Error(`${label} escapes LocalAppData: ${target}`);
+  const realRoot = realpathSync(path.resolve(root));
+  let cursor = path.resolve(root);
+  const segments = path.relative(cursor, path.resolve(target)).split(path.sep).filter(Boolean);
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    if (!existsSync(cursor)) break;
+    if (lstatSync(cursor).isSymbolicLink()) {
+      throw new Error(`${label} uses a reparse point: ${cursor}`);
+    }
+    const real = realpathSync(cursor);
+    if (!isInside(realRoot, real)) {
+      throw new Error(`${label} escapes LocalAppData via realpath: ${cursor} -> ${real}`);
+    }
+  }
+  return path.resolve(target);
+}
+
+/**
+ * Create a directory tree one segment at a time and compare each real path
+ * with its spelled path. A junction can appear after an earlier validation;
+ * this check catches it before any file is written into that directory.
+ */
+export async function ensureSafeDirectory(root, dir, label, created = []) {
+  const lexicalRoot = path.resolve(root);
+  const realRoot = realpathSync(lexicalRoot);
+  const target = path.resolve(dir);
+  const relative = path.relative(lexicalRoot, target);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`${label} escapes LocalAppData: ${dir}`);
+  }
+  // Anchor at the resolved root: a junction above LocalAppData is resolved and
+  // accepted. Only reparse points at or below the suite's paths are refused.
+  let expected = realRoot;
+  let lexical = lexicalRoot;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    expected = path.join(expected, segment);
+    lexical = path.join(lexical, segment);
+    try {
+      await mkdir(lexical);
+      created.push(lexical);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    const stat = lstatSync(lexical);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`${label} directory is not a real directory: ${lexical}`);
+    }
+    const real = realpathSync(lexical);
+    if (real.toLowerCase() !== expected.toLowerCase()) {
+      throw new Error(`${label} directory realpath mismatch: ${lexical} -> ${real}`);
+    }
+  }
+  return created;
+}
+
+let tempCounter = 0;
+function tempPathFor(target) {
+  tempCounter += 1;
+  return path.join(path.dirname(target), `.presence-tmp-${process.pid}-${tempCounter}`);
+}
+
+async function discard(file) {
+  try { await rm(file, { force: true }); } catch { /* already gone */ }
+}
+
+/**
+ * Write to a unique temp name in the destination folder, verify that temp
+ * file's real path, rename, then verify the final file's real path. A parent
+ * swapped between the checks cannot produce ok:true with a file outside the
+ * resolved LocalAppData root, and every failure removes what this call wrote.
+ * This is not immunity to a concurrent process with the same user rights:
+ * such a process can already replace the installed host.
+ */
+async function safeWrite(root, target, label, write, onPhase = () => {}, created = []) {
+  assertContainedPath(root, target, label);
+  await ensureSafeDirectory(root, path.dirname(target), `${label} parent`, created);
+  assertContainedPath(root, target, label);
+  const realRoot = realpathSync(path.resolve(root));
+  const temp = tempPathFor(target);
+  let renamed = false;
+  try {
+    await onPhase('beforeTempWrite', temp);
+    await write(temp);
+    await onPhase('afterTempWrite', temp);
+    const realTemp = realpathSync(temp);
+    if (!isInside(realRoot, realTemp)) {
+      throw new Error(`${label} temp file escapes LocalAppData: ${temp} -> ${realTemp}`);
+    }
+    await onPhase('beforeRename', temp);
+    await rename(temp, target);
+    renamed = true;
+    await onPhase('afterRename', target);
+    const realFinal = realpathSync(target);
+    if (!isInside(realRoot, realFinal)) {
+      throw new Error(`${label} final file escapes LocalAppData: ${target} -> ${realFinal}`);
+    }
+    return created;
+  } catch (error) {
+    await discard(temp);
+    if (renamed) await discard(target);
+    throw error;
+  }
+}
 export const REGISTRY_ROOTS = Object.freeze([
   { label: 'Chrome', key: 'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts' },
   { label: 'Edge', key: 'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts' },
@@ -76,11 +208,15 @@ export function installPaths({ root = REPO_ROOT, localAppData = process.env.LOCA
     throw new Error('LOCALAPPDATA is not set');
   }
   const dir = path.join(localAppData, INSTALL_DIR_NAME);
+  const node = stableNodePath({ localAppData });
+  assertContainedPath(localAppData, dir, 'install dir');
+  assertContainedPath(localAppData, node, 'portable node');
   return {
     dir,
     cmd: path.join(dir, 'host.cmd'),
     manifest: path.join(dir, 'host-manifest.json'),
-    node: process.execPath,
+    node,
+    nodeSource: process.execPath,
   };
 }
 
@@ -91,8 +227,45 @@ export function payloadFiles({ root, dir }) {
   });
 }
 
-export function buildHostCmd({ nodePath }) {
-  return `@echo off\r\nrem Chrome native messaging host for presence-suite\r\nset "NODE_OPTIONS="\r\n"${nodePath}" "%~dp0${HOST_SCRIPT_REL}" %*\r\n`;
+export function buildHostCmd() {
+  // cmd.exe decodes batch bytes in the OEM code page. Keep the file ASCII-only
+  // and resolve both targets from %~dp0 at launch time.
+  const node = `"%~dp0..\\${HOSTS_DIR_NAME}\\${NODE_EXE_NAME}"`;
+  return `@echo off\r\nrem Chrome native messaging host for presence-suite\r\nset "NODE_OPTIONS="\r\n${node} "%~dp0${HOST_SCRIPT_REL}" %*\r\n`;
+}
+
+async function sha256File(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/** The shared runtime may only be installed from the pinned release bytes. */
+export async function assertPinnedNode(source) {
+  if (!existsSync(source)) throw new Error(`Node source is missing: ${source}`);
+  const hash = await sha256File(source);
+  if (hash !== NODE_EXE_SHA256) {
+    throw new Error(`manual Node source sha256 ${hash} is not the pinned runtime ${NODE_EXE_SHA256}`);
+  }
+  return hash;
+}
+
+/** Copy the pinned Node to the stable path and verify the bytes after the copy. */
+export async function copyStableNode({ source, target, localAppData, onPhase = () => {}, created = [] }) {
+  assertContainedPath(localAppData, target, 'portable node');
+  const sourceHash = await assertPinnedNode(source);
+  if (path.resolve(source) === path.resolve(target)) {
+    assertContainedPath(localAppData, target, 'portable node');
+    return { hash: sourceHash, created: [] };
+  }
+  await safeWrite(localAppData, target, 'portable node', async (validated) => {
+    await copyFile(source, validated);
+  }, onPhase, created);
+  const targetHash = await sha256File(target);
+  if (targetHash !== sourceHash) {
+    throw new Error(`copied node.exe failed hash readback (expected ${sourceHash}, got ${targetHash}): ${target}`);
+  }
+  return { hash: targetHash, created };
 }
 
 export function buildHostManifest({ hostPath, extensionId }) {
@@ -122,18 +295,16 @@ async function checkFile(label, filePath) {
   return { name: label, ok: true, detail: filePath };
 }
 
-async function copyPayload({ root, dir }) {
+async function copyPayload({ root, dir, localAppData, onPhase = () => {}, created = [] }) {
   const copied = [];
   for (const { rel, source, dest } of payloadFiles({ root, dir })) {
-    await mkdir(path.dirname(dest), { recursive: true });
-    if (rel === 'package.json') {
-      await writeFile(dest, HOST_PACKAGE_JSON, 'utf8');
-    } else {
-      await copyFile(source, dest);
-    }
+    await safeWrite(localAppData, dest, `payload ${rel}`, async (validated) => {
+      if (rel === 'package.json') await writeFile(validated, HOST_PACKAGE_JSON, 'utf8');
+      else await copyFile(source, validated);
+    }, onPhase, created);
     copied.push({ name: `copy ${rel}`, ok: true, detail: dest });
   }
-  return copied;
+  return { copied, created };
 }
 
 async function checkPayload({ dir }) {
@@ -151,15 +322,23 @@ async function checkLauncher({ cmd }) {
   } catch (error) {
     return { name: 'host.cmd self-contained', ok: false, detail: error.message };
   }
+  const launcher = `"%~dp0..\\${HOSTS_DIR_NAME}\\${NODE_EXE_NAME}"`;
+  const scriptTarget = `%~dp0${HOST_SCRIPT_REL}`;
   const problems = [];
-  if (!content.includes(`%~dp0${HOST_SCRIPT_REL}`)) {
+  if (!content.includes(scriptTarget)) {
     problems.push('script target does not resolve from host.cmd');
   }
-  if (/[A-Za-z]:[\\/][^\r\n"]*host\.mjs/i.test(content)) {
-    problems.push('launcher names an absolute host script path');
+  if (!content.includes(launcher)) {
+    problems.push('launcher does not use the stable portable Node');
+  }
+  if (/[A-Za-z]:[\\/]/i.test(content)) {
+    problems.push('launcher names an absolute path');
+  }
+  if (/[^\x00-\x7F]/.test(content)) {
+    problems.push('launcher is not ASCII-only');
   }
   return problems.length === 0
-    ? { name: 'host.cmd self-contained', ok: true, detail: `%~dp0${HOST_SCRIPT_REL}` }
+    ? { name: 'host.cmd self-contained', ok: true, detail: `${launcher} ${scriptTarget}` }
     : { name: 'host.cmd self-contained', ok: false, detail: problems.join(', ') };
 }
 
@@ -186,6 +365,7 @@ async function checkManifest(paths, extensionId) {
 export async function verifyHost({ paths, extensionId, exec = defaultExec }) {
   const checks = [];
   checks.push(await checkFile('host.cmd', paths.cmd));
+  checks.push(await checkFile('stable Node', paths.node));
   checks.push(await checkManifest(paths, extensionId));
   checks.push(await checkLauncher({ cmd: paths.cmd }));
   checks.push(...await checkPayload({ dir: paths.dir }));
@@ -212,28 +392,48 @@ export async function installHost(options = {}) {
   if (!derived.ok) throw new Error(derived.error);
   const extensionId = derived.id;
   const paths = installPaths({ root, localAppData });
+  const nodeSource = options.nodeSource ?? paths.nodeSource;
 
   const checks = [];
+  // Test-only seams: default hooks write nothing and change no behavior.
+  const onBeforeWrite = options.onBeforeWrite ?? (() => {});
+  const onPhase = options.onPhase ?? (() => {});
+  const createdDirs = [];
   if (!checkOnly) {
-    await mkdir(paths.dir, { recursive: true });
-    checks.push(...await copyPayload({ root, dir: paths.dir }));
-    await writeFile(paths.cmd, buildHostCmd({ nodePath: paths.node }), 'utf8');
-    await writeFile(
-      paths.manifest,
-      `${JSON.stringify(buildHostManifest({ hostPath: paths.cmd, extensionId }), null, 2)}\n`,
-      'utf8',
-    );
-    checks.push({ name: 'write host.cmd', ok: true, detail: paths.cmd });
-    checks.push({ name: 'write host-manifest.json', ok: true, detail: paths.manifest });
+    try {
+      // Refuse an unpinned runtime before any host file or registry write.
+      await assertPinnedNode(nodeSource);
+      await onBeforeWrite({ paths, localAppData });
+      await ensureSafeDirectory(localAppData, paths.dir, 'install dir', createdDirs);
+      const payload = await copyPayload({ root, dir: paths.dir, localAppData, onPhase, created: createdDirs });
+      checks.push(...payload.copied);
+      const node = await copyStableNode({ source: nodeSource, target: paths.node, localAppData, onPhase, created: createdDirs });
+      checks.push({ name: 'copy portable Node', ok: true, detail: `${paths.node} (${node.hash.slice(0, 12)})` });
+      await safeWrite(localAppData, paths.cmd, 'host.cmd', async (validated) => {
+        await writeFile(validated, buildHostCmd(), 'utf8');
+      }, onPhase, createdDirs);
+      await safeWrite(localAppData, paths.manifest, 'host-manifest.json', async (validated) => {
+        const body = `${JSON.stringify(buildHostManifest({ hostPath: paths.cmd, extensionId }), null, 2)}\n`;
+        await writeFile(validated, body, 'utf8');
+      }, onPhase, createdDirs);
+      checks.push({ name: 'write host.cmd', ok: true, detail: paths.cmd });
+      checks.push({ name: 'write host-manifest.json', ok: true, detail: paths.manifest });
 
-    for (const slot of REGISTRY_ROOTS) {
-      const key = `${slot.key}\\${HOST_NAME}`;
-      try {
-        await exec(registryAddArgs(key, paths.manifest));
-        checks.push({ name: `register ${slot.label}`, ok: true, detail: key });
-      } catch (error) {
-        checks.push({ name: `register ${slot.label}`, ok: false, detail: error.message });
+      for (const slot of REGISTRY_ROOTS) {
+        const key = `${slot.key}\\${HOST_NAME}`;
+        try {
+          await exec(registryAddArgs(key, paths.manifest));
+          checks.push({ name: `register ${slot.label}`, ok: true, detail: key });
+        } catch (error) {
+          checks.push({ name: `register ${slot.label}`, ok: false, detail: error.message });
+        }
       }
+    } catch (error) {
+      // A failed write strategy aborts before any success check. Directories
+      // recorded at creation time are named here; directories that already
+      // existed before this run are never named or deleted.
+      const created = createdDirs.length ? ` (created this run: ${createdDirs.join(', ')})` : '';
+      checks.push({ name: 'safe write', ok: false, detail: `${error.message}${created}` });
     }
   }
 
@@ -245,8 +445,9 @@ export async function installHost(options = {}) {
 
 const USAGE = `usage: node scripts/install-host.mjs [--check] [--json]
 
-Writes %LOCALAPPDATA%\\${INSTALL_DIR_NAME}\\host.cmd + host-manifest.json and
-registers the host for Chrome, Edge and Brave. --check verifies without writing.`;
+Copies the running Node to %LOCALAPPDATA%\\${STABLE_NODE_REL}, writes
+%LOCALAPPDATA%\\${INSTALL_DIR_NAME}\\host.cmd + host-manifest.json and registers the
+host for Chrome, Edge and Brave. --check verifies without writing.`;
 
 function parseArgs(argv) {
   const options = { check: false, json: false, help: false };

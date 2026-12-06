@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
   INSTALLERS, NODE_EXE_SHA256, NODE_VERSION, NOT_SHIPPED,
-  RUNTIME_FILES, runtimeFiles, shippedFiles, verifyRuntime,
+  PACKAGE_SETUP_OVERRIDES, RUNTIME_FILES, normalizeCmdPayload, runtimeFiles,
+  shippedFiles, toCrLf, verifyRuntime,
 } from "./payload.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,6 +105,55 @@ test("a host selftest entrypoint cannot be excluded from the zip", () => {
   assert.ok(shippedFiles("presence-suite").includes("native/host.mjs"));
 });
 
+test("only presence-suite may ship a diverged setup.ps1", () => {
+  const canonical = readFileSync(join(ROOT, "scripts", "setup.ps1"), "utf8");
+  const suite = readFileSync(join(ROOT, "packages", "presence-suite", "scripts", "setup.ps1"), "utf8");
+  assert.notEqual(suite, canonical);
+  assert.ok(suite.includes('"%~dp0..\\presence-hosts\\node.exe"'));
+  assert.doesNotMatch(suite, /\$NodeVersion\b/);
+  assert.ok(PACKAGE_SETUP_OVERRIDES.has("presence-suite"));
+  assert.equal(PACKAGE_SETUP_OVERRIDES.size, 1);
+  for (const product of ["crunchy-presence", "youtube-music-presence"]) {
+    const shipped = readFileSync(join(ROOT, "packages", product, "scripts", "setup.ps1"), "utf8");
+    assert.equal(shipped, canonical, product + " keeps the canonical installer");
+  }
+});
+test("the root setup.cmd is shipped by presence-suite only", () => {
+  const suite = shippedFiles("presence-suite");
+  assert.ok(suite.includes("setup.cmd"), "presence-suite must ship a ZIP-root launcher");
+  assert.ok(suite.includes("scripts/setup.cmd"), "the script-path launcher stays available");
+  for (const product of ["slowed-reverb", "audio-normalizer"]) {
+    assert.equal(shippedFiles(product).includes("setup.cmd"), false, `${product} must not ship the root launcher`);
+  }
+});
+
+test("the root setup.cmd is ASCII-only, CRLF, and relative", () => {
+  const full = join(ROOT, "packages", "presence-suite", "setup.cmd");
+  const bytes = readFileSync(full);
+  assert.ok([...bytes].every((byte) => byte < 0x80), "the root launcher must be ASCII-only");
+  assert.equal(bytes.includes(Buffer.from("\r\n")), true);
+  assert.equal([...bytes].filter((byte) => byte === 10).length, [...bytes].filter((byte, index, all) => byte === 10 && all[index - 1] === 13).length, "every LF must be CRLF");
+  const text = bytes.toString("utf8");
+  assert.ok(text.includes('powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\\setup.ps1" %*'), text);
+  assert.doesNotMatch(text, /[A-Za-z]:[\\/]/, "no absolute path in the launcher");
+  assert.doesNotMatch(text, /nathan/i, "no user name in the launcher");
+  assert.match(text, /if defined SETUP_PAUSE \(/);
+  assert.match(text, /exit \/b %SETUP_EXIT%/);
+});
+
+test("packaging normalizes .cmd payload entries to CRLF", () => {
+  assert.equal(toCrLf("a\nb\r\nc\rd"), "a\r\nb\r\nc\r\nd");
+  const normalized = normalizeCmdPayload("presence-suite");
+  assert.deepEqual(normalized, ["scripts/setup.cmd", "setup.cmd"]);
+  for (const product of ["presence-suite", "slowed-reverb", "audio-normalizer"]) {
+    for (const rel of shippedFiles(product).filter((entry) => /\.cmd$/i.test(entry))) {
+      const bytes = readFileSync(join(ROOT, "packages", product, ...rel.split("/")));
+      const lf = [...bytes].filter((byte) => byte === 10).length;
+      const crlf = [...bytes].filter((byte, index, all) => byte === 10 && all[index - 1] === 13).length;
+      assert.ok(lf > 0 && lf === crlf, `${product}/${rel} must carry CRLF line endings`);
+    }
+  }
+});
 test("the release workflow zips the derived payload, not a retyped list", () => {
   const rows = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8").split("\n");
   for (const product of PRODUCTS) {
