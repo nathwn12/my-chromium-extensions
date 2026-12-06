@@ -11,7 +11,7 @@
 //
 //   node scripts/payload.mjs <package>
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT, resolvePayload, slug } from "./install-extension.mjs";
 
@@ -28,11 +28,34 @@ const INSTALLERS = [
   "scripts/uninstall-host.mjs",
   "scripts/setup.ps1",
   "scripts/setup.cmd",
+  // presence-suite root double-click entry point; absent from other packages.
+  "setup.cmd",
 ];
 
 const SETUP_FILES = new Set(["scripts/setup.ps1", "scripts/setup.cmd"]);
+// presence-suite owns a diverged setup.ps1: its launcher resolves the pinned
+// runtime from %~dp0 so cmd.exe never decodes a non-ASCII absolute path.
+// Other products keep the canonical copy byte-identical.
+export const PACKAGE_SETUP_OVERRIDES = new Set(["presence-suite"]);
 
 const NOT_SHIPPED = {};
+
+/** Batch files must carry CRLF in the zip, whatever the checkout's line endings. */
+export function toCrLf(text) {
+  return text.replace(/\r\n?/g, "\n").replace(/\n/g, "\r\n");
+}
+
+/** Normalize every .cmd payload entry of one package in place before zipping. */
+export function normalizeCmdPayload(pkg) {
+  const cmdFiles = shippedFiles(pkg).filter((rel) => /\.cmd$/i.test(rel));
+  for (const rel of cmdFiles) {
+    const full = join(REPO_ROOT, "packages", pkg, ...rel.split("/"));
+    const original = readFileSync(full, "utf8");
+    const normalized = toCrLf(original);
+    if (original !== normalized) writeFileSync(full, normalized, "utf8");
+  }
+  return cmdFiles;
+}
 
 function filesUnder(dir, base = dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -74,7 +97,7 @@ export function shippedFiles(pkg) {
     for (const rel of INSTALLERS) {
       const packaged = join(pkgDir, ...rel.split("/"));
       if (!existsSync(packaged)) continue;
-      if (SETUP_FILES.has(rel)) {
+      if (SETUP_FILES.has(rel) && !PACKAGE_SETUP_OVERRIDES.has(pkg)) {
         const canonical = join(REPO_ROOT, "scripts", rel.split("/")[1]);
         if (readFileSync(packaged, "utf8") !== readFileSync(canonical, "utf8")) {
           throw new Error(`payload: ${pkg}/${rel} differs from scripts/${rel.split("/")[1]}`);
@@ -95,6 +118,15 @@ function main(argv) {
       console.error(error.message);
       process.exit(1);
     }
+    return;
+  }
+  if (pkg === "--normalize") {
+    const target = argv[1];
+    if (!target || target.startsWith("-")) {
+      console.error("usage: node scripts/payload.mjs --normalize <package>");
+      process.exit(2);
+    }
+    process.stdout.write(`normalized ${normalizeCmdPayload(target).length} .cmd file(s)\n`);
     return;
   }
   if (pkg === "--runtime") {

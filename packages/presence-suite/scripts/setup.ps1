@@ -4,8 +4,7 @@ param(
   [string]$LocalAppData = $env:LOCALAPPDATA,
   [switch]$Check,
   [switch]$DryRun,
-  [switch]$SkipRegistry,
-  [string]$NodeVersion = '22.14.0'
+  [switch]$SkipRegistry
 )
 
 Set-StrictMode -Version 2.0
@@ -219,8 +218,6 @@ function Invoke-ExtensionResolver {
 
 try {
   if ([string]::IsNullOrWhiteSpace($LocalAppData)) { throw 'LOCALAPPDATA is not set; pass -LocalAppData <path>' }
-  if ($NodeVersion -notmatch '^\d+\.\d+\.\d+$') { throw "-NodeVersion must be x.y.z, got '$NodeVersion'" }
-  if ([int]($NodeVersion.Split('.')[0]) -lt 22) { throw "-NodeVersion must be 22 or newer, got '$NodeVersion'" }
 
   $scriptRoot = $PSScriptRoot
   $parent = [IO.Path]::GetDirectoryName($scriptRoot)
@@ -555,35 +552,41 @@ process.stdout.write(`${JSON.stringify({ ok: true, files: files.length })}\n`);
     Write-Step 'PASS' 'host package.json' $hostPackagePath
   }
 
-  $cmdLine = '"' + $nodePath + '" "%~dp0native\host.mjs" %*'
+  # cmd.exe reads batch bytes in the OEM code page. Keep every byte ASCII and
+  # resolve the pinned runtime from this batch file's own folder at launch time.
+  $nodeLauncher = '"%~dp0..\presence-hosts\node.exe"'
+  $cmdLine = $nodeLauncher + ' "%~dp0native\host.mjs" %*'
   $cmdContent = ((@('@echo off', "rem Chrome native messaging host for $installDirName", 'set "NODE_OPTIONS="', $cmdLine) -join "`r`n") + "`r`n")
   if ($Check) {
     $ok = $false
     $detail = "missing $cmdPath"
     if (Test-Path -LiteralPath $cmdPath -PathType Leaf) {
       $content = [IO.File]::ReadAllText($cmdPath)
-      $match = [regex]::Match($content, '(?m)^"([^"]+)"')
-      if (-not $match.Success) {
-        $detail = 'launcher does not name a Node executable'
+      if ([regex]::IsMatch($content, '[^\x00-\x7F]')) {
+        $detail = 'launcher is not ASCII-only'
+      } elseif (-not $content.Contains($nodeLauncher)) {
+        $detail = "launcher Node is not the pinned portable runtime: $nodeLauncher"
+      } elseif ([regex]::IsMatch($content, '[A-Za-z]:[\\/]')) {
+        $detail = 'launcher names an absolute path'
+      } elseif (-not $content.Contains('%~dp0native\host.mjs')) {
+        $detail = 'launcher does not resolve native\host.mjs from its own folder'
       } else {
-        $embedded = $match.Groups[1].Value
-        $expectedNode = [IO.Path]::GetFullPath($portableNode)
-        $pathMatches = [IO.Path]::IsPathRooted($embedded) -and $embedded -eq $expectedNode
-        $embeddedHash = $null
-        if ($pathMatches) { $embeddedHash = Get-Sha256Lower $embedded }
-        $embeddedNode = $null
-        if ($embeddedHash -eq $script:ExpectedNodeSha256) { $embeddedNode = Get-NodeVersion $embedded }
-        if (-not $content.Contains('%~dp0native\host.mjs')) {
-          $detail = 'launcher does not resolve native\host.mjs from its own folder'
-        } elseif (-not $pathMatches) {
-          $detail = "launcher Node is not the pinned portable runtime: $embedded"
-        } elseif ($embeddedHash -ne $script:ExpectedNodeSha256) {
-          $detail = "launcher Node sha256 mismatch: $embedded"
-        } elseif (-not $embeddedNode -or $embeddedNode.Major -lt 22) {
-          $detail = "launcher Node is missing or older than 22: $embedded"
+        $installedItem = Get-Item -LiteralPath $portableNode -Force -ErrorAction SilentlyContinue
+        if (-not (Test-ChildPath $portableNode $localAppData) -or -not $installedItem -or $installedItem.PSIsContainer -or (($installedItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+          $detail = "missing or unsafe installed runtime: $portableNode"
         } else {
-          $ok = $true
-          $detail = "$($embeddedNode.Version) ($embedded)"
+          $installedHash = Get-Sha256Lower $portableNode
+          if ($installedHash -ne $script:ExpectedNodeSha256) {
+            $detail = "launcher Node sha256 mismatch: $portableNode"
+          } else {
+            $installedNode = Get-NodeVersion $portableNode
+            if (-not $installedNode -or $installedNode.Major -lt 22) {
+              $detail = "launcher Node is missing or older than 22: $portableNode"
+            } else {
+              $ok = $true
+              $detail = "$($installedNode.Version) ($portableNode)"
+            }
+          }
         }
       }
     }
@@ -593,7 +596,7 @@ process.stdout.write(`${JSON.stringify({ ok: true, files: files.length })}\n`);
       Write-Step 'FAIL' 'host.cmd' $detail
     }
   } elseif ($DryRun) {
-    Write-Step 'PLAN' 'host.cmd' "$cmdPath (would launch $nodePath)"
+    Write-Step 'PLAN' 'host.cmd' "$cmdPath (would launch $nodeLauncher)"
   } else {
     Write-TextFile $cmdPath $cmdContent
     if ([IO.File]::ReadAllText($cmdPath) -ne $cmdContent) {

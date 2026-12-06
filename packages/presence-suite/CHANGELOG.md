@@ -4,6 +4,16 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.7] - 2026-12-06
+
+- The release ZIP now has a root double-click Windows setup launcher that forwards arguments to the bundled setup script; packaged batch files are normalized to CRLF.
+- Install writes each host file through a verified temporary name and removes any file that escapes the resolved local app-data folder.
+- Uninstall validates every target before its first delete and returns one structured refusal for each junction target.
+- The Windows launcher is now ASCII-only and resolves Node and the host script from its own folder, so a non-ASCII local app-data path or a moved unzip folder cannot break the host.
+- The manual host installer accepts only the pinned release runtime and copies it to the stable presence-hosts location with a hash readback.
+- Install and uninstall resolve real paths and refuse reparse points, so a junction cannot redirect a write or delete outside the local app-data folder.
+- Uninstall now removes the unpacked extension folder as well as the host folder, refuses to remove folders without this suite's install-state marker, and keeps the shared presence-hosts runtime for the other products.
+
 ## [1.4.6] - 2026-12-06
 
 - A steady YouTube Music play no longer clears after 30 minutes, or five minutes in a restored tab. Confirmed tab audio now proves liveness while the content script stays silent on a steady playhead; a paused or silent tab still clears after the idle window.
