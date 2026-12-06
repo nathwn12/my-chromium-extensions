@@ -4,6 +4,11 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-06
+
+- A steady YouTube Music play no longer clears after 30 minutes, or five minutes in a restored tab. Confirmed tab audio now proves liveness while the content script stays silent on a steady playhead; a paused or silent tab still clears after the idle window.
+- The privacy policy lists the fields the WATCHING card actually sends and no longer claims a synopsis.
+
 ## [1.4.5] - 2026-12-04
 
 - A YouTube Music layout swap no longer credits a changed total to the old song when the player-bar link goes stale. A mid-song read withholds its timer until a coherent near-zero playhead proves which clock owns the new total.
