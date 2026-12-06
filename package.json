@@ -9,7 +9,7 @@
     "node": "26"
   },
   "scripts": {
-    "check": "bun run check:worktrees && bun run check:litter && bun run check:version-bump && bun run check:ui-kit && bun run check:native && bun run test && bun run test:versions && bun run test:installer && bun run test:scripts && bun run lint && bun run typecheck && bun run docs:lint",
+    "check": "node scripts/verify-integration.mjs && bun run check:worktrees && bun run check:litter && bun run check:version-bump && bun run check:ui-kit && bun run check:native && bun run test && bun run test:versions && bun run test:installer && bun run test:scripts && bun run lint && bun run typecheck && bun run docs:lint",
     "test": "bun run --filter audio-normalizer --filter crunchy-presence --filter presence-suite --filter slowed-reverb --filter youtube-music-presence test",
     "test:versions": "node scripts/check-versions.mjs",
     "check:worktrees": "node scripts/check-worktrees.mjs",

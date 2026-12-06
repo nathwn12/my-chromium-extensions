@@ -13,11 +13,13 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shippedFiles } from "./payload.mjs";
+import { PRODUCTS } from "./release-lib.mjs";
 
 let ROOT = process.env.WDR_VERIFY_ROOT
   ? resolve(process.env.WDR_VERIFY_ROOT)
   : resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WDR = "youtube-music-presence";
+const ACTIVE = PRODUCTS; // the three listed and released products
 
 function read(rel) {
   try {
@@ -130,9 +132,9 @@ function collectPlaywrightSurface() {
   return { manifests, sources, scan };
 }
 
-function zipFiles(release) {
+function zipFiles(release, product) {
   if (typeof release !== "string") return null;
-  const line = release.split("\n").find((l) => l.includes(`(cd packages/${WDR}`));
+  const line = release.split("\n").find((l) => l.includes(`(cd packages/${product} `));
   if (!line) return null;
   const args = line
     .split("&&")[1]
@@ -140,7 +142,7 @@ function zipFiles(release) {
     .replace(/\)\s*$/, "")
     .trim();
   if (!args) return null;
-  if (args.includes('"${files[@]}"')) return shippedFiles(WDR);
+  if (args.includes('"${files[@]}"')) return shippedFiles(product);
   const files = args.split(/\s+/).filter(Boolean);
   return files.length > 0 ? files : null;
 }
@@ -176,6 +178,18 @@ function readmeRows(readme) {
   return rows;
 }
 
+const LISTED_COUNT = /^(\w+)(?:\s+listed)? Chromium extensions/m;
+
+function filteredPackages(script) {
+  if (typeof script !== "string") return [];
+  const tokens = script.trim().split(/\s+/);
+  const filters = [];
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    if (tokens[i] === "--filter") filters.push(tokens[i + 1]);
+  }
+  return filters;
+}
+
 const predicates = {
   "workspaces cover packages/*": ({ rootPkg }) => {
     if (!rootPkg?.workspaces || !Array.isArray(rootPkg.workspaces)) return false;
@@ -183,45 +197,62 @@ const predicates = {
       (w) => w === "packages/*" || w === `packages/${WDR}`
     );
   },
-  "root test script runs the youtube-music-presence workspace": ({ rootPkg }) =>
-    typeof rootPkg?.scripts?.test === "string" &&
-    rootPkg.scripts.test.includes(WDR),
-  "package test script runs every test under test/": ({ wdrPkg }) => {
-    const script = wdrPkg?.scripts?.test;
-    if (typeof script !== "string") return false;
-    if (!/(run-tests\.mjs\s+test|node\s+--test\s+test\/?(\s|$|"))/.test(script))
-      return false;
-    return true;
+  "root test script runs every retained package": ({ rootPkg, retained }) => {
+    if (!Array.isArray(retained) || retained.length === 0) return false;
+    const filters = filteredPackages(rootPkg?.scripts?.test);
+    const missing = retained.filter((name) => !filters.includes(name));
+    return missing.length === 0 ? true : `root test filter misses ${missing.join(", ")}`;
   },
-  "package test/ holds at least one test file": () =>
-    collectTests(join(ROOT, "packages", WDR, "test")).length > 0,
-  "README names the package with its version": ({ readme, wdrPkg }) =>
-    typeof readme === "string" &&
-    readme.includes(`[manifest](packages/${WDR}/manifest.json)`) &&
-    typeof wdrPkg?.version === "string" &&
-    existsSync(join(ROOT, "packages", WDR, "manifest.json")),
-  "README lists every package once": ({ readme, packages }) => {
-    if (typeof readme !== "string" || !Array.isArray(packages) || packages.length === 0)
+  "retained package test scripts run every test under test/": ({ packages, retained }) => {
+    if (!Array.isArray(retained) || retained.length === 0) return false;
+    const byName = new Map((packages ?? []).map((pkg) => [pkg.name, pkg]));
+    const bad = retained.filter((name) => {
+      const script = byName.get(name)?.pkg?.scripts?.test;
+      return typeof script !== "string" ||
+        !/(run-tests\.mjs\s+test|node\s+--test\s+test\/?(\s|$|"))/.test(script);
+    });
+    return bad.length === 0 ? true : `test script does not run test/: ${bad.join(", ")}`;
+  },
+  "retained package test/ holds at least one test file": ({ retained }) => {
+    if (!Array.isArray(retained) || retained.length === 0) return false;
+    const empty = retained.filter(
+      (name) => collectTests(join(ROOT, "packages", name, "test")).length === 0
+    );
+    return empty.length === 0 ? true : `no test file in ${empty.join(", ")}`;
+  },
+  "README names each active product with its manifest": ({ readme, active, packages }) => {
+    if (typeof readme !== "string" || !Array.isArray(active) || active.length === 0)
+      return false;
+    const byName = new Map((packages ?? []).map((pkg) => [pkg.name, pkg]));
+    const missing = active.filter((name) =>
+      !readme.includes(`[manifest](packages/${name}/manifest.json)`) ||
+      typeof byName.get(name)?.version !== "string" ||
+      !existsSync(join(ROOT, "packages", name, "manifest.json"))
+    );
+    return missing.length === 0 ? true : `README lacks manifest link for ${missing.join(", ")}`;
+  },
+  "README lists every active product once": ({ readme, active }) => {
+    if (typeof readme !== "string" || !Array.isArray(active) || active.length === 0)
       return false;
     const rows = [...readmeRows(readme).keys()].sort();
-    const dirs = packages.map((pkg) => pkg.name).sort();
-    if (rows.join(",") !== dirs.join(",")) {
-      return `README rows are [${rows.join(", ")}]; packages are [${dirs.join(", ")}]`;
+    const expected = [...active].sort();
+    if (rows.join(",") !== expected.join(",")) {
+      return `README rows are [${rows.join(", ")}]; active products are [${expected.join(", ")}]`;
     }
-    const stated = /^(\w+) Chromium extensions/m.exec(readme)?.[1]?.toLowerCase();
-    const expected = NUMBER_WORDS[packages.length];
-    if (stated !== expected) {
-      return `README says ${stated ?? "no count"}; there are ${packages.length} packages`;
+    const stated = LISTED_COUNT.exec(readme)?.[1]?.toLowerCase();
+    const expectedWord = NUMBER_WORDS[active.length];
+    if (stated !== expectedWord) {
+      return `README says ${stated ?? "no count"}; there are ${active.length} active products`;
     }
     return true;
   },
-  "README lists each package at its manifest version": ({ readme, packages }) => {
-    if (typeof readme !== "string" || !Array.isArray(packages) || packages.length === 0)
+  "README lists each active product at its manifest version": ({ readme, active }) => {
+    if (typeof readme !== "string" || !Array.isArray(active) || active.length === 0)
       return false;
     const rows = readmeRows(readme);
-    const bad = packages
-      .filter((pkg) => rows.get(pkg.name) !== `[manifest](packages/${pkg.name}/manifest.json)`)
-      .map((pkg) => `${pkg.name}: README cell ${rows.get(pkg.name) ?? "missing"} does not cite its manifest`);
+    const bad = active
+      .filter((name) => rows.get(name) !== `[manifest](packages/${name}/manifest.json)`)
+      .map((name) => `${name}: README cell ${rows.get(name) ?? "missing"} does not cite its manifest`);
     return bad.length === 0 ? true : bad.join("; ");
   },
   "CI defines a youtube-music-presence job that runs tests": ({ ci }) => {
@@ -242,26 +273,49 @@ const predicates = {
       job.includes("node scripts/e2e-ipc.mjs")
     );
   },
-  "release zips the package and attaches the zip": ({ release }) =>
-    typeof release === "string" &&
-    release.includes(`dist/${WDR}.zip`) &&
-    release.includes(`(cd packages/${WDR} `),
-  "every file in the release zip step exists": ({ release }) => {
-    const files = zipFiles(release);
-    if (!files) return false;
-    return files.every((f) => {
-      try {
-        return statSync(join(ROOT, "packages", WDR, f)).isFile();
-      } catch {
-        return false;
-      }
-    });
+  "release zips every active product and attaches each zip": ({ release, active }) => {
+    if (typeof release !== "string" || !Array.isArray(active) || active.length === 0)
+      return false;
+    const missing = active.filter((name) =>
+      !release.includes(`dist/${name}.zip`) || !release.includes(`(cd packages/${name} `)
+    );
+    return missing.length === 0 ? true : `no zip step for ${missing.join(", ")}`;
   },
-  "release zip contains every local file the manifest names": ({ release, manifest }) => {
-    const files = zipFiles(release);
-    const named = manifestLocalFiles(manifest);
-    if (!files || !named || named.length === 0) return false;
-    return named.every((f) => files.includes(f));
+  "every file in each active product's release zip step exists": ({ release, active }) => {
+    if (!Array.isArray(active) || active.length === 0) return false;
+    const bad = [];
+    for (const name of active) {
+      const files = zipFiles(release, name);
+      if (!files) {
+        bad.push(`${name}: no zip file list`);
+        continue;
+      }
+      const missing = files.filter((file) => {
+        try {
+          return !statSync(join(ROOT, "packages", name, file)).isFile();
+        } catch {
+          return true;
+        }
+      });
+      if (missing.length) bad.push(`${name}: ${missing.join(", ")}`);
+    }
+    return bad.length === 0 ? true : bad.join("; ");
+  },
+  "each active product's release zip contains every local file the manifest names": ({ release, active, packages }) => {
+    if (!Array.isArray(active) || active.length === 0) return false;
+    const byName = new Map((packages ?? []).map((pkg) => [pkg.name, pkg]));
+    const bad = [];
+    for (const name of active) {
+      const files = zipFiles(release, name);
+      const named = manifestLocalFiles(byName.get(name)?.manifest);
+      if (!files || !named || named.length === 0) {
+        bad.push(`${name}: no zip file list or manifest files`);
+        continue;
+      }
+      const missing = named.filter((file) => !files.includes(file));
+      if (missing.length) bad.push(`${name}: ${missing.join(", ")}`);
+    }
+    return bad.length === 0 ? true : bad.join("; ");
   },
   "no package.json declares Playwright": ({ manifests }) => {
     if (!manifests || manifests.length === 0) return "no package.json was read";
@@ -310,8 +364,6 @@ function loadContext() {
     }
   };
   const rootRaw = read("package.json");
-  const wdrRaw = read(`packages/${WDR}/package.json`);
-  const manifestRaw = read(`packages/${WDR}/manifest.json`);
   const packages = (() => {
     let entries;
     try {
@@ -323,20 +375,25 @@ function loadContext() {
     for (const entry of entries.sort()) {
       const raw = read(`packages/${entry}/manifest.json`);
       if (raw === null) continue;
-      try {
-        const version = JSON.parse(raw)?.version;
-        if (typeof version === "string") out.push({ name: entry, version });
-      } catch {
-        continue;
-      }
+      const manifest = parse(raw);
+      if (typeof manifest?.version !== "string") continue;
+      const pkgRaw = read(`packages/${entry}/package.json`);
+      out.push({
+        name: entry,
+        version: manifest.version,
+        manifest,
+        pkg: pkgRaw ? parse(pkgRaw) : null,
+      });
     }
     return out;
   })();
+  const active = packages.filter((pkg) => ACTIVE.includes(pkg.name)).map((pkg) => pkg.name);
+  const retained = packages.filter((pkg) => !ACTIVE.includes(pkg.name)).map((pkg) => pkg.name);
   return {
     rootPkg: rootRaw ? parse(rootRaw) : null,
-    wdrPkg: wdrRaw ? parse(wdrRaw) : null,
-    manifest: manifestRaw ? parse(manifestRaw) : null,
     packages,
+    active,
+    retained,
     readme: read("README.md"),
     ci: read(".github/workflows/ci.yml"),
     release: read(".github/workflows/release.yml"),
@@ -352,14 +409,15 @@ function loadContext() {
 }
 
 function brokenContext() {
+  const retained = ["crunchy-presence", WDR];
   return {
     rootPkg: { workspaces: ["packages/audio-normalizer"], scripts: { test: "exit 0" } },
-    wdrPkg: {
-      version: "0.0.0",
-      scripts: { test: "node --test test/extension/config.test.mjs" },
-    },
+    packages: retained.map((name) => ({
+      name, version: "0.0.0", manifest: {}, pkg: null,
+    })),
+    active: [...ACTIVE],
+    retained,
     readme: "# nothing here\n",
-    manifest: null,
     ci: "jobs:\n  other:\n    steps: []\n",
     release: "steps: []\n",
   };
@@ -403,10 +461,11 @@ if (process.argv.includes("--prove-red")) {
   }
   for (const name of names) {
     let checkCtx = ctx;
-    if (name === "every file in the release zip step exists") {
+    if (name === "every file in each active product's release zip step exists") {
+      const product = ACTIVE[0];
       checkCtx = {
         ...ctx,
-        release: `(cd packages/${WDR} && zip -r ../../dist/${WDR}.zip manifest.json no-such-file.js)\ngh release create x dist/${WDR}.zip`,
+        release: `(cd packages/${product} && zip -r ../../dist/${product}.zip manifest.json no-such-file.js)\ngh release create x dist/${product}.zip`,
       };
     }
     if (name === "no source or CI step imports Playwright") {
@@ -430,37 +489,43 @@ if (process.argv.includes("--prove-red")) {
         },
       };
     }
-    if (name === "README lists every package once") {
+    if (name === "README lists every active product once") {
       checkCtx = {
         ...ctx,
         readme: [
-          "Two Chromium extensions.",
+          "Two listed Chromium extensions.",
           "",
           "| Extension | What it does | Version |",
           "| --- | --- | --- |",
           "| [Audio Normalizer](packages/audio-normalizer) | loudness | 5.4.3 |",
           "",
         ].join("\n"),
-        packages: [
-          { name: "audio-normalizer", version: "5.4.3" },
-          { name: "crunchy-presence", version: "1.2.0" },
-        ],
+        active: ["audio-normalizer", "presence-suite"],
       };
     }
-    if (name === "README names the package with its version") {
+    if (name === "README names each active product with its manifest") {
       checkCtx = {
         ...ctx,
         readme: `| [YouTube Music Presence](packages/${WDR}) | presence | [manifest](packages/${WDR}/package.json) |\n`,
       };
     }
-    if (name === "README lists each package at its manifest version") {
+    if (name === "README lists each active product at its manifest version") {
       checkCtx = {
         ...ctx,
         readme: "| [Slowed Reverb](packages/slowed-reverb) | slow | 1.0.3 |\n",
-        packages: [{ name: "slowed-reverb", version: "1.1.0" }],
+        packages: [{ name: "slowed-reverb", version: "1.1.0", manifest: {}, pkg: null }],
+        active: ["slowed-reverb"],
       };
     }
-    if (name === "package test/ holds at least one test file") ROOT = emptyRoot;
+    if (name === "retained package test scripts run every test under test/") {
+      checkCtx = {
+        ...ctx,
+        packages: ctx.packages.map((pkg) =>
+          pkg.name === WDR ? { ...pkg, pkg: { scripts: { test: "exit 0" } } } : pkg
+        ),
+      };
+    }
+    if (name === "retained package test/ holds at least one test file") ROOT = emptyRoot;
     else ROOT = realRoot;
     let ok = false;
     try {
