@@ -11,8 +11,8 @@ import {
 } from "./payload.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const PRODUCTS = ["audio-normalizer", "slowed-reverb", "crunchy-presence", "youtube-music-presence", "presence-suite"];
-const NATIVE = ["crunchy-presence", "youtube-music-presence", "presence-suite"];
+const PRODUCTS = ["audio-normalizer", "slowed-reverb", "presence-suite"];
+const NATIVE = ["presence-suite"];
 
 function manifestOf(product) {
   return JSON.parse(readFileSync(join(ROOT, "packages", product, "manifest.json"), "utf8"));
@@ -38,7 +38,7 @@ test("every shipped file exists and none is development litter", () => {
   }
 });
 
-test("only the three RPC products carry a bundled runtime", () => {
+test("only the active RPC product carries a bundled runtime", () => {
   for (const product of PRODUCTS) {
     assert.deepEqual(runtimeFiles(product), NATIVE.includes(product) ? [...RUNTIME_FILES] : [], product);
   }
@@ -101,7 +101,7 @@ test("the release zip includes the installer module the setup script imports", (
 
 test("a host selftest entrypoint cannot be excluded from the zip", () => {
   assert.ok(shippedFiles("presence-suite").includes("native/selftest.mjs"));
-  assert.ok(shippedFiles("crunchy-presence").includes("native/protocol.mjs"));
+  assert.ok(shippedFiles("presence-suite").includes("native/host.mjs"));
 });
 
 test("the release workflow zips the derived payload, not a retyped list", () => {

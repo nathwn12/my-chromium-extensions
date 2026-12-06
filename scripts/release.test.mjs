@@ -34,7 +34,7 @@ function git(args, cwd) {
 
 // Each case runs the real CLI from a copied script tree inside a throwaway git
 // repo, so dirty-tree and commit/tag/push checks are real git state, not mocks.
-function fixture({ versions = { alpha: "1.2.3", beta: "2.4.5" }, overrides = {}, eol = "\n", remote = false } = {}) {
+function fixture({ versions = { "audio-normalizer": "1.2.3", "slowed-reverb": "2.4.5" }, overrides = {}, eol = "\n", remote = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "release-test-"));
   tempRoots.push(base);
   const dir = join(base, "repo");
@@ -113,7 +113,7 @@ function read(dir, rel) {
 
 function snapshot(dir) {
   const files = ["bun.lock"];
-  for (const pkg of ["alpha", "beta"]) {
+  for (const pkg of ["audio-normalizer", "slowed-reverb"]) {
     for (const name of ["manifest.json", "package.json", "CHANGELOG.md"]) files.push("packages/" + pkg + "/" + name);
   }
   return Object.fromEntries(files.map((rel) => [rel, read(dir, rel)]));
@@ -121,9 +121,9 @@ function snapshot(dir) {
 
 test("CLI: one multi-package patch bump writes both packages and the lock", () => {
   const { dir } = fixture();
-  const result = runCli(dir, ["alpha", "beta", "patch"]);
+  const result = runCli(dir, ["audio-normalizer", "slowed-reverb", "patch"]);
   assert.equal(result.status, 0, result.stderr);
-  for (const [pkg, next, prev] of [["alpha", "1.2.4", "1.2.3"], ["beta", "2.4.6", "2.4.5"]]) {
+  for (const [pkg, next, prev] of [["audio-normalizer", "1.2.4", "1.2.3"], ["slowed-reverb", "2.4.6", "2.4.5"]]) {
     assert.equal(JSON.parse(read(dir, "packages/" + pkg + "/manifest.json")).version, next, pkg);
     assert.equal(JSON.parse(read(dir, "packages/" + pkg + "/package.json")).version, next, pkg);
     const log = read(dir, "packages/" + pkg + "/CHANGELOG.md");
@@ -132,8 +132,8 @@ test("CLI: one multi-package patch bump writes both packages and the lock", () =
     assert.match(log, new RegExp("^## \\[" + next + "\\] - " + today + "\\r?\n\\r?\n## \\[" + prev.replaceAll(".", "\\.") + "\\]", "m"), pkg + " new release sits above the previous one");
   }
   const lock = read(dir, "bun.lock");
-  assert.match(lock, /"packages\/alpha": \{\r?\n\s+"name": "alpha",\r?\n\s+"version": "1\.2\.4"/);
-  assert.match(lock, /"packages\/beta": \{\r?\n\s+"name": "beta",\r?\n\s+"version": "2\.4\.6"/);
+  assert.match(lock, /"packages\/audio-normalizer": \{\r?\n\s+"name": "audio-normalizer",\r?\n\s+"version": "1\.2\.4"/);
+  assert.match(lock, /"packages\/slowed-reverb": \{\r?\n\s+"name": "slowed-reverb",\r?\n\s+"version": "2\.4\.6"/);
   assert.match(lock, /"other": "keep"/, "unrelated workspace is untouched");
   assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no local tag or push commands");
 });
@@ -146,10 +146,10 @@ test("CLI: a package that dates its version in RESEARCH.md gets that row from th
     "| 2026-01-01 | The package version is 1.2.3. | manifest, package, lock and changelog |",
     "",
   ].join("\n");
-  const { dir } = fixture({ overrides: { "packages/alpha/docs/RESEARCH.md": research } });
-  const result = runCli(dir, ["alpha", "minor"]);
+  const { dir } = fixture({ overrides: { "packages/audio-normalizer/docs/RESEARCH.md": research } });
+  const result = runCli(dir, ["audio-normalizer", "minor"]);
   assert.equal(result.status, 0, result.stderr);
-  const rows = read(dir, "packages/alpha/docs/RESEARCH.md")
+  const rows = read(dir, "packages/audio-normalizer/docs/RESEARCH.md")
     .split(/\r?\n/)
     .filter((line) => line.includes("The package version is"));
   assert.equal(rows.length, 2, "the earlier row survives and the new one is appended");
@@ -160,23 +160,23 @@ test("CLI: a package that dates its version in RESEARCH.md gets that row from th
 
 test("CLI: RESEARCH.md without version rows is not rewritten", () => {
   const research = "# Research notes\n\n| Date | Claim | Evidence |\n| --- | --- | --- |\n| 2026-01-01 | Selectors are layered. | peer |\n";
-  const { dir } = fixture({ overrides: { "packages/alpha/docs/RESEARCH.md": research } });
-  const result = runCli(dir, ["alpha", "patch"]);
+  const { dir } = fixture({ overrides: { "packages/audio-normalizer/docs/RESEARCH.md": research } });
+  const result = runCli(dir, ["audio-normalizer", "patch"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(dir, "packages/alpha/docs/RESEARCH.md"), research);
+  assert.equal(read(dir, "packages/audio-normalizer/docs/RESEARCH.md"), research);
   assert.doesNotMatch(result.stdout, /RESEARCH\.md/, "a file with no version rows is not a write");
 });
 
 test("CLI: one disagreeing package blocks every package before any write", () => {
   const { dir } = fixture({
     overrides: {
-      "packages/beta/package.json": JSON.stringify({ name: "beta", version: "9.9.9" }, null, 2) + "\n",
+      "packages/slowed-reverb/package.json": JSON.stringify({ name: "slowed-reverb", version: "9.9.9" }, null, 2) + "\n",
     },
   });
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "beta", "patch"]);
+  const result = runCli(dir, ["audio-normalizer", "slowed-reverb", "patch"]);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /beta/, "the disagreeing package is named");
+  assert.match(result.stderr, /slowed-reverb/, "the disagreeing package is named");
   assert.match(result.stderr, /package\.json/, "the disagreement is named");
   assert.deepEqual(snapshot(dir), before, "nothing was written");
 });
@@ -184,7 +184,7 @@ test("CLI: one disagreeing package blocks every package before any write", () =>
 test("CLI: an explicit version is rejected for two packages", () => {
   const { dir } = fixture();
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "beta", "1.2.4"]);
+  const result = runCli(dir, ["audio-normalizer", "slowed-reverb", "1.2.4"]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /exactly one package/);
   assert.deepEqual(snapshot(dir), before);
@@ -205,33 +205,33 @@ test("CLI: a version in the package position explains that it must come last", (
 test("CLI: dirty-path refusal fires only for a path about to be written", () => {
   const unrelated = fixture();
   writeFileSync(join(unrelated.dir, "README.md"), "unrelated work\n");
-  const okUnrelated = runCli(unrelated.dir, ["alpha", "patch"]);
+  const okUnrelated = runCli(unrelated.dir, ["audio-normalizer", "patch"]);
   assert.equal(okUnrelated.status, 0, okUnrelated.stderr);
-  assert.equal(JSON.parse(read(unrelated.dir, "packages/alpha/manifest.json")).version, "1.2.4");
+  assert.equal(JSON.parse(read(unrelated.dir, "packages/audio-normalizer/manifest.json")).version, "1.2.4");
 
   const otherPackage = fixture();
-  writeFileSync(join(otherPackage.dir, "packages/beta/CHANGELOG.md"), "uncommitted beta notes\n");
-  const okOther = runCli(otherPackage.dir, ["alpha", "patch"]);
+  writeFileSync(join(otherPackage.dir, "packages/slowed-reverb/CHANGELOG.md"), "uncommitted slowed-reverb notes\n");
+  const okOther = runCli(otherPackage.dir, ["audio-normalizer", "patch"]);
   assert.equal(okOther.status, 0, okOther.stderr);
 
   const written = fixture();
-  const logPath = join(written.dir, "packages/alpha/CHANGELOG.md");
-  writeFileSync(logPath, read(written.dir, "packages/alpha/CHANGELOG.md") + "dirty\n");
+  const logPath = join(written.dir, "packages/audio-normalizer/CHANGELOG.md");
+  writeFileSync(logPath, read(written.dir, "packages/audio-normalizer/CHANGELOG.md") + "dirty\n");
   const before = snapshot(written.dir);
-  const refused = runCli(written.dir, ["alpha", "patch"]);
+  const refused = runCli(written.dir, ["audio-normalizer", "patch"]);
   assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /packages\/alpha\/CHANGELOG\.md/);
+  assert.match(refused.stderr, /packages\/audio-normalizer\/CHANGELOG\.md/);
   assert.deepEqual(snapshot(written.dir), before, "a refusal writes nothing");
 });
 
 test("CLI: --dry-run writes nothing and makes commit a no-op", () => {
   const { dir } = fixture();
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "beta", "patch", "--dry-run", "--commit"]);
+  const result = runCli(dir, ["audio-normalizer", "slowed-reverb", "patch", "--dry-run", "--commit"]);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(snapshot(dir), before, "no file changed");
-  assert.match(result.stdout, /git add packages\/alpha\/manifest\.json/);
-  assert.match(result.stdout, /git commit -m "release: bump 2 packages" -m "alpha 1\.2\.4, beta 2\.4\.6"/);
+  assert.match(result.stdout, /git add packages\/audio-normalizer\/manifest\.json/);
+  assert.match(result.stdout, /git commit -m "release: bump 2 packages" -m "audio-normalizer 1\.2\.4, slowed-reverb 2\.4\.6"/);
   assert.doesNotMatch(result.stdout, /git (tag|push)\b/, "no tag or push commands in the plan");
   assert.match(git(["log", "-1", "--pretty=%s"], dir).stdout, /^init$/m, "no commit was made");
   assert.equal(git(["tag", "-l"], dir).stdout.trim(), "", "no tag was made");
@@ -240,15 +240,15 @@ test("CLI: --dry-run writes nothing and makes commit a no-op", () => {
 test("CLI: --commit stages only the written files", () => {
   const { dir } = fixture();
   writeFileSync(join(dir, "README.md"), "unrelated work\n");
-  const result = runCli(dir, ["alpha", "patch", "--commit"]);
+  const result = runCli(dir, ["audio-normalizer", "patch", "--commit"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(git(["log", "-1", "--pretty=%s"], dir).stdout.trim(), "release(alpha): 1.2.4");
+  assert.equal(git(["log", "-1", "--pretty=%s"], dir).stdout.trim(), "release(audio-normalizer): 1.2.4");
   const staged = git(["show", "--pretty=format:", "--name-only", "HEAD"], dir).stdout.split("\n").filter(Boolean).sort();
   assert.deepEqual(staged, [
     "bun.lock",
-    "packages/alpha/CHANGELOG.md",
-    "packages/alpha/manifest.json",
-    "packages/alpha/package.json",
+    "packages/audio-normalizer/CHANGELOG.md",
+    "packages/audio-normalizer/manifest.json",
+    "packages/audio-normalizer/package.json",
   ]);
   assert.match(git(["status", "--porcelain"], dir).stdout, /README\.md/, "unrelated file stays unstaged");
 });
@@ -256,22 +256,22 @@ test("CLI: --commit stages only the written files", () => {
 test("CLI: --tag and --push are gone; --commit leaves tags alone", () => {
   const { dir } = fixture();
   for (const flag of ["--tag", "--push"]) {
-    const result = runCli(dir, ["alpha", "patch", flag]);
+    const result = runCli(dir, ["audio-normalizer", "patch", flag]);
     assert.notEqual(result.status, 0, flag);
     assert.match(result.stderr, /unknown flag/);
   }
   const committed = fixture();
-  const result = runCli(committed.dir, ["alpha", "patch", "--commit"]);
+  const result = runCli(committed.dir, ["audio-normalizer", "patch", "--commit"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(["tag", "-l"], committed.dir).stdout.trim(), "", "no tag created locally");
 });
 
 test("CLI: CRLF files keep their line endings", () => {
   const { dir } = fixture({ eol: "\r\n" });
-  const result = runCli(dir, ["alpha", "patch"]);
+  const result = runCli(dir, ["audio-normalizer", "patch"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(read(dir, "packages/alpha/CHANGELOG.md"), /## \[1\.2\.4\] - /);
-  for (const rel of ["packages/alpha/manifest.json", "packages/alpha/package.json", "packages/alpha/CHANGELOG.md", "bun.lock"]) {
+  assert.match(read(dir, "packages/audio-normalizer/CHANGELOG.md"), /## \[1\.2\.4\] - /);
+  for (const rel of ["packages/audio-normalizer/manifest.json", "packages/audio-normalizer/package.json", "packages/audio-normalizer/CHANGELOG.md", "bun.lock"]) {
     const raw = read(dir, rel);
     assert.ok(raw.includes("\r\n"), rel + " stays CRLF");
     assert.equal(raw.replace(/\r\n/g, "").includes("\n"), false, rel + " has no bare LF");
@@ -312,13 +312,13 @@ test("lib: bun.lock workspace rewrite touches only the named entry", async () =>
   const raw = [
     "{",
     "  \"workspaces\": {",
-    "    \"alpha\": { \"version\": \"1.0.0\" },",
-    "    \"packages/alpha\": {",
-    "      \"name\": \"alpha\",",
+    "    \"audio-normalizer\": { \"version\": \"1.0.0\" },",
+    "    \"packages/audio-normalizer\": {",
+    "      \"name\": \"audio-normalizer\",",
     "      \"version\": \"1.0.0\",",
     "    },",
-    "    \"packages/beta\": {",
-    "      \"name\": \"beta\",",
+    "    \"packages/slowed-reverb\": {",
+    "      \"name\": \"slowed-reverb\",",
     "      \"version\": \"2.0.0\",",
     "    },",
     "  },",
@@ -326,11 +326,11 @@ test("lib: bun.lock workspace rewrite touches only the named entry", async () =>
     "",
   ].join("\n");
   const expected = raw.replace(
-    "    \"packages/alpha\": {\n      \"name\": \"alpha\",\n      \"version\": \"1.0.0\",",
-    "    \"packages/alpha\": {\n      \"name\": \"alpha\",\n      \"version\": \"1.0.1\",",
+    "    \"packages/audio-normalizer\": {\n      \"name\": \"audio-normalizer\",\n      \"version\": \"1.0.0\",",
+    "    \"packages/audio-normalizer\": {\n      \"name\": \"audio-normalizer\",\n      \"version\": \"1.0.1\",",
   );
-  assert.equal(lib.rewriteLockVersion(raw, "alpha", "1.0.1"), expected);
-  assert.equal(lib.readLockVersion(raw, "beta"), "2.0.0");
+  assert.equal(lib.rewriteLockVersion(raw, "audio-normalizer", "1.0.1"), expected);
+  assert.equal(lib.readLockVersion(raw, "slowed-reverb"), "2.0.0");
   assert.throws(() => lib.rewriteLockVersion(raw, "missing", "1.0.0"), /packages\/missing/);
 });
 
@@ -339,47 +339,47 @@ test("lib: buildPlan and validatePlan agree on writes, tags and commit message",
   const files = {
     "bun.lock": [
       "{", "  \"workspaces\": {",
-      "    \"packages/alpha\": { \"name\": \"alpha\", \"version\": \"1.2.3\" },",
-      "    \"packages/beta\": { \"name\": \"beta\", \"version\": \"2.4.5\" },",
+      "    \"packages/audio-normalizer\": { \"name\": \"audio-normalizer\", \"version\": \"1.2.3\" },",
+      "    \"packages/slowed-reverb\": { \"name\": \"slowed-reverb\", \"version\": \"2.4.5\" },",
       "  },", "}", "",
     ].join("\n"),
   };
-  for (const [pkg, version] of [["alpha", "1.2.3"], ["beta", "2.4.5"]]) {
+  for (const [pkg, version] of [["audio-normalizer", "1.2.3"], ["slowed-reverb", "2.4.5"]]) {
     files["packages/" + pkg + "/manifest.json"] = JSON.stringify({ name: pkg, version });
     files["packages/" + pkg + "/package.json"] = JSON.stringify({ name: pkg, version });
     files["packages/" + pkg + "/CHANGELOG.md"] = "## [Unreleased]\n\n## [" + version + "] - 2026-01-01\n";
   }
-  const plan = lib.buildPlan({ pkgs: ["alpha", "beta"], bump: "patch", date: "2026-11-28", files });
+  const plan = lib.buildPlan({ pkgs: ["audio-normalizer", "slowed-reverb"], bump: "patch", date: "2026-11-28", files });
   assert.deepEqual(lib.validatePlan(plan), []);
   assert.equal("tags" in plan, false, "the plan carries no tags");
   assert.equal(plan.commitMessage, "release: bump 2 packages");
-  assert.equal(plan.commitBody, "alpha 1.2.4, beta 2.4.6");
+  assert.equal(plan.commitBody, "audio-normalizer 1.2.4, slowed-reverb 2.4.6");
   assert.deepEqual(plan.writes.map((write) => write.path), [
-    "packages/alpha/manifest.json",
-    "packages/alpha/package.json",
-    "packages/alpha/CHANGELOG.md",
-    "packages/beta/manifest.json",
-    "packages/beta/package.json",
-    "packages/beta/CHANGELOG.md",
+    "packages/audio-normalizer/manifest.json",
+    "packages/audio-normalizer/package.json",
+    "packages/audio-normalizer/CHANGELOG.md",
+    "packages/slowed-reverb/manifest.json",
+    "packages/slowed-reverb/package.json",
+    "packages/slowed-reverb/CHANGELOG.md",
     "bun.lock",
   ]);
   assert.match(lib.validatePlan({ ...plan, writes: [] }).join(" "), /writes/);
-  files["packages/beta/manifest.json"] = JSON.stringify({ name: "beta", version: "2.4.5" }).replace("2.4.5", "7.7.7");
+  files["packages/slowed-reverb/manifest.json"] = JSON.stringify({ name: "slowed-reverb", version: "2.4.5" }).replace("2.4.5", "7.7.7");
   assert.throws(
-    () => lib.buildPlan({ pkgs: ["alpha", "beta"], bump: "patch", date: "2026-11-28", files }),
-    /beta/,
+    () => lib.buildPlan({ pkgs: ["audio-normalizer", "slowed-reverb"], bump: "patch", date: "2026-11-28", files }),
+    /slowed-reverb/,
   );
 });
 
 test("CLI: --dry-run names the one in-place release and its product tag", () => {
   const { dir } = fixture();
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "patch", "--dry-run"]);
+  const result = runCli(dir, ["audio-normalizer", "patch", "--dry-run"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /alpha is the only release for this product/);
-  assert.match(result.stdout, /overwrites it in place and force-moves refs\/tags\/alpha/);
+  assert.match(result.stdout, /audio-normalizer is the only release for this product/);
+  assert.match(result.stdout, /overwrites it in place and force-moves refs\/tags\/audio-normalizer/);
   assert.match(result.stdout, /no versioned release is created/);
-  assert.doesNotMatch(result.stdout, /alpha@<version>/);
+  assert.doesNotMatch(result.stdout, /audio-normalizer@<version>/);
   assert.deepEqual(snapshot(dir), before);
 });
 
@@ -431,7 +431,7 @@ test("CLI: --release refuses a dirty tree with a named reason", () => {
   const { dir } = fixture();
   writeFileSync(join(dir, "scratch-dirty.txt"), "scratch\n");
   const before = snapshot(dir);
-  const result = runCli(dir, ["alpha", "1.2.3", "--release"]);
+  const result = runCli(dir, ["audio-normalizer", "1.2.3", "--release"]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /refusing to dispatch: working tree is dirty/);
   assert.match(result.stderr, /scratch-dirty\.txt/);
@@ -440,14 +440,14 @@ test("CLI: --release refuses a dirty tree with a named reason", () => {
 
 test("CLI: --release refuses a version that is not in the manifest", () => {
   const { dir } = fixture();
-  const result = runCli(dir, ["alpha", "9.9.9", "--release"]);
+  const result = runCli(dir, ["audio-normalizer", "9.9.9", "--release"]);
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /does not match packages\/alpha\/manifest\.json version 1\.2\.3/);
+  assert.match(result.stderr, /does not match packages\/audio-normalizer\/manifest\.json version 1\.2\.3/);
 });
 
 test("CLI: --release needs one package with its current explicit version", () => {
   const { dir } = fixture();
-  for (const args of [["alpha", "patch", "--release"], ["alpha", "beta", "1.2.3", "--release"]]) {
+  for (const args of [["audio-normalizer", "patch", "--release"], ["audio-normalizer", "slowed-reverb", "1.2.3", "--release"]]) {
     const result = runCli(dir, args);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /--release needs exactly one package/);
@@ -493,4 +493,24 @@ test("semver-gt compares numeric triples in both directions", () => {
   assert.equal(compare("1.9.0", "1.10.0").status, 1, "1.9.0 over 1.10.0 is refused");
   assert.equal(compare("1.3.1", "1.3.0").status, 0);
   assert.equal(compare("1.3.0", "1.3.0").status, 1);
+});
+
+test("CLI: a retired product is refused before any plan or dispatch", () => {
+  const { dir } = fixture({ versions: { "crunchy-presence": "1.3.4" } });
+  const before = read(dir, "packages/crunchy-presence/manifest.json");
+  const result = runCli(dir, ["crunchy-presence", "patch", "--dry-run"]);
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /crunchy-presence is not an active release product/);
+  assert.match(result.stderr, /active: audio-normalizer, slowed-reverb, presence-suite/);
+  assert.doesNotMatch(result.stdout, /dry run: no files written|would write/);
+  assert.equal(read(dir, "packages/crunchy-presence/manifest.json"), before, "no file was written");
+});
+
+test("CLI: an active product still plans a dry bump", () => {
+  const { dir } = fixture({ versions: { "presence-suite": "1.2.3" } });
+  const result = runCli(dir, ["presence-suite", "patch", "--dry-run"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /presence-suite: 1\.2\.3 -> 1\.2\.4/);
+  assert.match(result.stdout, /would write packages\/presence-suite\/manifest\.json/);
+  assert.equal(JSON.parse(read(dir, "packages/presence-suite/manifest.json")).version, "1.2.3", "dry run wrote nothing");
 });

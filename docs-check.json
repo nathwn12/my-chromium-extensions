@@ -8,24 +8,10 @@
       ]
     },
     {
-      "name": "crunchy-presence",
-      "sources": [
-        "packages/crunchy-presence/manifest.json#version",
-        "packages/crunchy-presence/package.json#version"
-      ]
-    },
-    {
       "name": "slowed-reverb",
       "sources": [
         "packages/slowed-reverb/manifest.json#version",
         "packages/slowed-reverb/package.json#version"
-      ]
-    },
-    {
-      "name": "youtube-music-presence",
-      "sources": [
-        "packages/youtube-music-presence/manifest.json#version",
-        "packages/youtube-music-presence/package.json#version"
       ]
     },
     {

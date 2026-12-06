@@ -24,7 +24,7 @@ import { NODE_EXE_SHA256 } from "./payload.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SETUP = path.join(ROOT, "scripts", "setup.ps1");
-const PACKAGE = "crunchy-presence";
+const PACKAGE = "presence-suite";
 const FIXTURE_ENV = "MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE";
 const tempRoots = [];
 

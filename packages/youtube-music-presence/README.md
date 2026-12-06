@@ -1,3 +1,10 @@
+> **SUPERSEDED by [Presence Suite](../presence-suite/README.md).** This package is no longer listed or released. Its code and tests stay in-tree for reference and existing installs; published releases and tags are retained. Settings do not migrate: the suite has a new extension ID and new storage keys.
+>
+> **Migrating:** install the presence-suite native host, load `packages/presence-suite` unpacked, remove this legacy extension, uninstall the legacy host, then configure the suite from scratch.
+>
+> The suite is not a strict superset. Source-verified gaps:
+>
+> - **YouTube Music:** this package suppresses the end timestamp for tracks longer than 1800 s, while the suite's detailed clock sends both `start` and `end`; the suite defaults to a minimal uptime clock, so keeping a per-track card requires enabling **Detailed clock** in its options.
 <p align="center">
   <img src="icons/icon128.png" width="128" height="128" alt="YouTube Music Presence icon" />
 </p>

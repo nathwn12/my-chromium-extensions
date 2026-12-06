@@ -10,7 +10,6 @@ import { bodyPaths, verifyRuntimeExeHash, zipEntryBuffer } from "./check-release
 import { PRODUCTS, releaseBody, requiresNativeHost } from "./release-body.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const PRESENCE = ["crunchy-presence", "youtube-music-presence"];
 const INSTALL =
   "**Install:** download the zip, unzip it anywhere, then Load unpacked the folder containing `manifest.json` in `chrome://extensions` with Developer mode on.";
 const HOST =
@@ -79,10 +78,10 @@ function expectedFor(product) {
   return lines.join("\n");
 }
 
-test("all five products get the exact documented byte shape", () => {
+test("all active products get the exact documented byte shape", () => {
   assert.deepEqual(
     [...PRODUCTS].sort(),
-    [...PRESENCE, "audio-normalizer", "slowed-reverb", "presence-suite"].sort()
+    ["audio-normalizer", "slowed-reverb", "presence-suite"].sort()
   );
   for (const product of PRODUCTS) {
     assert.equal(releaseBody(product), expectedFor(product), product);
@@ -142,9 +141,9 @@ test("every release body states replacement in place, exactly once and last", ()
   assert.match(extra.stderr, /usage: node scripts\/release-body\.mjs <product>/);
 });
 
-test("exactly the three nativeMessaging products carry the native host line", () => {
+test("only presence-suite carries the native host line", () => {
   const withHost = PRODUCTS.filter((product) => releaseBody(product).includes(HOST));
-  assert.deepEqual(withHost.sort(), [...PRESENCE, "presence-suite"].sort());
+  assert.deepEqual(withHost, ["presence-suite"]);
   for (const product of PRODUCTS) {
     assert.equal(
       requiresNativeHost(product),
@@ -155,9 +154,9 @@ test("exactly the three nativeMessaging products carry the native host line", ()
   }
 });
 
-test("exactly the three RPC products name the package-local setup.cmd", () => {
+test("only presence-suite names the package-local setup.cmd", () => {
   const withSetup = PRODUCTS.filter((product) => releaseBody(product).includes("`scripts/setup.cmd`"));
-  assert.deepEqual(withSetup.sort(), [...PRESENCE, "presence-suite"].sort());
+  assert.deepEqual(withSetup, ["presence-suite"]);
   for (const product of PRODUCTS) {
     const native = manifestFor(product).permissions.includes("nativeMessaging");
     assert.equal(releaseBody(product).includes("`scripts/setup.cmd`"), native, product);
@@ -290,9 +289,9 @@ test("the asset check keeps prose out of paths and fails a missing native path",
     assert.equal(passed.stdout.includes("co.uk"), false, passed.stdout);
     assert.match(passed.stdout, /^OK manifest\.json$/m, passed.stdout);
 
-    const incomplete = join(dir, "crunchy-presence.zip");
+    const incomplete = join(dir, "presence-suite.zip");
     writeFileSync(incomplete, storedZip({ "manifest.json": JSON.stringify({ version: "1.3.1" }) }));
-    const failed = checkAsset(incomplete, "crunchy-presence");
+    const failed = checkAsset(incomplete, "presence-suite");
     assert.equal(failed.status, 1, `${failed.stdout}${failed.stderr}`);
     assert.match(failed.stdout, /^MISSING scripts\/install-host\.mjs$/m, failed.stdout);
   } finally {
@@ -303,12 +302,12 @@ test("the asset check keeps prose out of paths and fails a missing native path",
 test("a native zip without runtime files fails the asset check", () => {
   const dir = mkdtempSync(join(tmpdir(), "asset-runtime-"));
   try {
-    const hostOnly = join(dir, "crunchy-presence-host.zip");
+    const hostOnly = join(dir, "presence-suite-host.zip");
     writeFileSync(hostOnly, storedZip({
       "manifest.json": JSON.stringify({ version: "1.3.1" }),
       "scripts/install-host.mjs": "// host installer\n",
     }));
-    const result = checkAsset(hostOnly, "crunchy-presence");
+    const result = checkAsset(hostOnly, "presence-suite");
     assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
     assert.match(result.stdout, /^OK scripts\/install-host\.mjs$/m, result.stdout);
     assert.match(result.stdout, /^MISSING runtime\/LICENSE$/m, result.stdout);
@@ -323,7 +322,7 @@ test("the runtime hash seam reads the exact bytes and rejects a corrupted exe", 
   try {
     const fixture = Buffer.from("fixture node exe bytes\n", "utf8");
     const fixtureSha = createHash("sha256").update(fixture).digest("hex");
-    const zip = join(dir, "crunchy-presence.zip");
+    const zip = join(dir, "presence-suite.zip");
     writeFileSync(zip, storedZip({
       "manifest.json": JSON.stringify({ version: "1.3.1" }),
       "scripts/install-host.mjs": "// host installer\n",
@@ -360,12 +359,12 @@ test("non-native products never require runtime files in the asset check", () =>
 test("the asset check requires setup.cmd only for native products", () => {
   const dir = mkdtempSync(join(tmpdir(), "asset-setup-"));
   try {
-    const missing = join(dir, "crunchy-presence.zip");
+    const missing = join(dir, "presence-suite.zip");
     writeFileSync(missing, storedZip({
       "manifest.json": JSON.stringify({ version: "1.3.1" }),
       "scripts/install-host.mjs": "// host installer\n",
     }));
-    const failed = checkAsset(missing, "crunchy-presence");
+    const failed = checkAsset(missing, "presence-suite");
     assert.equal(failed.status, 1, `${failed.stdout}${failed.stderr}`);
     assert.match(failed.stdout, /^MISSING scripts\/setup\.cmd$/m, failed.stdout);
 
@@ -393,7 +392,7 @@ test("the asset check requires setup.cmd only for native products", () => {
   }
 });
 
-const RPC = ["crunchy-presence", "youtube-music-presence", "presence-suite"];
+const RPC = ["presence-suite"];
 const SETUP_ENTRYPOINTS = ["scripts/setup.cmd", "scripts/setup.ps1", "scripts/install-extension.mjs"];
 
 function rpcFiles() {
@@ -439,9 +438,9 @@ test("each RPC zip requires all three setup entrypoints independent of prose", (
 test("a wrong runtime hash fails the asset check with every setup file present", () => {
   const dir = mkdtempSync(join(tmpdir(), "asset-bad-hash-"));
   try {
-    const zip = join(dir, "crunchy-presence.zip");
+    const zip = join(dir, "presence-suite.zip");
     writeFileSync(zip, storedZip(rpcFiles()));
-    const result = checkAsset(zip, "crunchy-presence");
+    const result = checkAsset(zip, "presence-suite");
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.equal(result.stdout.includes("MISSING"), false, result.stdout);
     assert.match(result.stdout, /^BAD runtime\/node\.exe sha256: /m, result.stdout);
@@ -459,9 +458,9 @@ test("a dotted relative entry name fails closed instead of satisfying a canonica
     const files = rpcFiles();
     files["./runtime/node.exe"] = files["runtime/node.exe"];
     delete files["runtime/node.exe"];
-    const zip = join(dir, "crunchy-presence.zip");
+    const zip = join(dir, "presence-suite.zip");
     writeFileSync(zip, storedZip(files));
-    const result = checkAsset(zip, "crunchy-presence");
+    const result = checkAsset(zip, "presence-suite");
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, /suspicious zip entry name/);
     assert.equal(result.stdout.includes("OK runtime/node.exe sha256"), false, result.stdout);

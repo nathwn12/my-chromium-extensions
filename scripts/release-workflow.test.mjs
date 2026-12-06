@@ -34,8 +34,7 @@ test("release workflow builds and publishes only the selected product", () => {
   assert.ok(workflow.includes('gh release view "\$PRODUCT"'));
   assert.doesNotMatch(workflow, /publish audio-normalizer audio-normalizer/);
   assert.doesNotMatch(workflow, /publish slowed-reverb slowed-reverb/);
-  assert.doesNotMatch(workflow, /publish crunchy-presence crunchy-presence/);
-  assert.doesNotMatch(workflow, /publish youtube-music-presence youtube-music-presence/);
+  assert.doesNotMatch(workflow, /crunchy-presence|youtube-music-presence/, "retired packages are not dispatchable products");
 });
 
 test("release workflow generates the body from the manifest without a tag argument", () => {
@@ -118,7 +117,7 @@ test("readback proves the published release, the zip's own manifest and the peel
 test("zip step captures payload output without process substitution under set -e", () => {
   assert.doesNotMatch(workflow, /read -r -a files < </);
   assert.match(workflow, /payload=\$\(node scripts\/payload\.mjs /);
-  assert.equal((workflow.match(/read -r -a files <<< "\$payload"/g) ?? []).length, 5);
+  assert.equal((workflow.match(/read -r -a files <<< "\$payload"/g) ?? []).length, 3);
 });
 
 test("failure reports an incomplete overwrite without deleting a live release or tag", () => {
@@ -144,7 +143,7 @@ test("the zip step appends the payload-derived runtime files for RPC products on
 
 test("the published asset readback verifies the real node.exe SHA for RPC products", () => {
   assert.match(workflow, /NODE_EXE_SHA256: 14c768f33959dd5678c37be4d8c31784f6821dedd3b7fe49831858d6d1345623/);
-  assert.match(workflow, /crunchy-presence\|youtube-music-presence\|presence-suite\)\n\s+asset_node_sha=/);
+  assert.match(workflow, /\bpresence-suite\)\n\s+asset_node_sha=/);
   assert.ok(
     workflow.includes('asset_node_sha="$(unzip -p "$tmp/$PRODUCT.zip" runtime/node.exe | sha256sum | awk \'{ print $1 }\')"'),
     "the published node.exe is hashed from the downloaded asset"

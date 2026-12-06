@@ -4,17 +4,12 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PRODUCTS } from "./release-lib.mjs";
+
+export { PRODUCTS };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SELF = fileURLToPath(import.meta.url);
-
-export const PRODUCTS = [
-  "audio-normalizer",
-  "slowed-reverb",
-  "crunchy-presence",
-  "youtube-music-presence",
-  "presence-suite",
-];
 
 const FOOTER = "This release is replaced in place on every update - the link never changes.";
 const BULLET = /^- (.*)$/;
