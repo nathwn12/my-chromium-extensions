@@ -165,8 +165,116 @@ test('B2 (vm-stub): a visible media element wins when several elements are track
   assert.strictEqual(mediaProvider(), hidden, 'the remaining connected element stays available');
 });
 
+test('B3 (vm-stub): a known connected media element costs no DOM query and no layout read', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(8);
+  assert.strictEqual(mediaProvider(), media, 'precondition: the tracked element resolves');
+
+  let queries = 0;
+  let layouts = 0;
+  const querySelectorAll = env.sandbox.document.querySelectorAll;
+  env.sandbox.document.querySelectorAll = (...args) => {
+    queries += 1;
+    return querySelectorAll(...args);
+  };
+  media.getClientRects = () => {
+    layouts += 1;
+    return [{}];
+  };
+  media.getBoundingClientRect = () => {
+    layouts += 1;
+    return { width: 1 };
+  };
+
+  assert.strictEqual(mediaProvider(), media, 'the known element is returned');
+  assert.strictEqual(queries, 0, 'the hot path must not query the DOM');
+  assert.strictEqual(layouts, 0, 'the hot path must not force layout');
+});
+
+test('B4 (vm-stub): the fallback lookup runs at most once per 500 ms', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  await env.settle(8);
+  assert.strictEqual(typeof mediaProvider, 'function', 'precondition: the content script wired the provider');
+
+  let queries = 0;
+  const querySelectorAll = env.sandbox.document.querySelectorAll;
+  env.sandbox.document.querySelectorAll = (...args) => {
+    queries += 1;
+    return querySelectorAll(...args);
+  };
+
+  assert.strictEqual(mediaProvider(), null, 'no media element exists');
+  assert.strictEqual(mediaProvider(), null, 'the second immediate call is throttled');
+  assert.strictEqual(queries, 1, 'two immediate calls with no known element run one query');
+
+  env.advance(500);
+  mediaProvider();
+  assert.strictEqual(queries, 2, 'the next window allows one more query');
+});
+
+test('B5 (vm-stub): neutral settings never capture or mute the element', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 1, reverbIntensity: 0 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.strictEqual(env.stats.tracks.length, 0, 'a neutral element must not be captured');
+  assert.strictEqual(media.muted, false, 'a neutral element must keep the page mute state');
+  assert.strictEqual(media.playbackRate, 1, 'a neutral element must keep the native rate');
+});
+
+test('B6 (vm-stub): the graph holds the element volume as its total gain', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  media.volume = 0.15;
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.strictEqual(env.stats.tracks.length, 1, 'precondition: a non-neutral element is captured');
+  const [dry, comp, master] = env.stats.gains;
+  const params = env.stats.workletParams.at(-1);
+  assert.ok(dry && comp && master && params, 'precondition: the graph has dry, wet and master stages');
+  const total = master.value * (dry.value + comp.value * params.wetGain);
+  assert.ok(Math.abs(total - 0.15) < 1e-9,
+    '0.15 at the element must be 0.15 at the output, got ' + total.toFixed(6));
+});
+
 function createContentEnv(opts = {}) {
-  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [] };
+  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [], gains: [], workletParams: [] };
 
   const realSetTimeout = globalThis.setTimeout;
   const intervals = new Map();
@@ -295,6 +403,7 @@ function createContentEnv(opts = {}) {
           gain.value = v;
         },
       };
+      stats.gains.push(gain);
       return { gain, connect() {}, disconnect() {} };
     }
     async resume() {
@@ -309,7 +418,11 @@ function createContentEnv(opts = {}) {
   }
   class StubWorkletNode {
     constructor() {
-      this.port = { postMessage() {} };
+      this.port = {
+        postMessage(msg) {
+          if (msg && msg.type === 'setParams') stats.workletParams.push(msg.params);
+        },
+      };
     }
     connect() {}
     disconnect() {}
