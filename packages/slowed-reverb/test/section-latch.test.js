@@ -1668,3 +1668,90 @@ test('guard: a different URL never inherits A\'s range', async () => {
   other.dispatchEvent('timeupdate');
   assert.equal(other.currentTime, SECTION.endSeconds, 'the other source is never seeked to A');
 });
+
+test('latch: a continuous lost-identity swap keeps the armed range', async () => {
+  const section = { videoId: 'song-a', startSeconds: 50, endSeconds: 90 };
+  const harness = await armed({ sections: [section] });
+  const original = harness.media();
+  assert.equal(original.currentTime, 50, 'precondition: A restored to its start');
+
+  harness.pushSong('song-a', songUrl('song-a'));
+  original.currentTime = 75;
+  harness.setHref('https://music.youtube.com/');
+
+  const replacement = harness.dom.makeMedia('song-a');
+  replacement.currentTime = 75;
+  const writes = recordSeekWrites(replacement);
+  harness.setMedia(replacement);
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '0:50', 'the swap keeps From');
+  assert.deepEqual(writes, [], 'the swap adds no From seek');
+
+  harness.setHref(songUrl('song-a'));
+  harness.controller.sync();
+
+  assert.deepEqual(writes, [], 'a returning identity adds no From seek');
+  assert.equal(harness.fromValue(), '0:50', 'the identity return keeps From');
+  assert.equal(harness.backstop(), true, 'the loop stays armed through the lost identity');
+  assert.equal(replacement.currentTime, 75, 'the identity return does not restart the song');
+
+  replacement.currentTime = 90;
+  replacement.dispatchEvent('timeupdate');
+  assert.equal(replacement.currentTime, 50, 'the range still loops at its own ends');
+});
+
+test('latch: a continuous swap onto another source clears the armed range', async () => {
+  const section = { videoId: 'song-a', startSeconds: 50, endSeconds: 90 };
+  const harness = await armed({ sections: [section] });
+  const original = harness.media();
+  assert.equal(original.currentTime, 50, 'precondition: A restored to its start');
+
+  harness.pushSong('song-a', songUrl('song-a'));
+  original.currentTime = 75;
+  harness.setHref('https://music.youtube.com/');
+
+  const replacement = harness.dom.makeMedia('song-b');
+  replacement.currentTime = 75;
+  const writes = recordSeekWrites(replacement);
+  harness.setMedia(replacement);
+  harness.controller.sync();
+
+  assert.equal(harness.backstop(), false, 'a real source change clears A even on a continuous swap');
+  assert.notEqual(harness.status(), '0:50 → 1:30', 'A no longer reports its range');
+  assert.deepEqual(writes, [], 'the swap adds no From seek');
+
+  replacement.currentTime = 90;
+  replacement.dispatchEvent('timeupdate');
+  assert.equal(replacement.currentTime, 90, 'A section must not seek B');
+});
+
+test('guard: a lost identity that resolves to a different song clears the range', async () => {
+  const section = { videoId: 'song-a', startSeconds: 50, endSeconds: 90 };
+  const harness = await armed({ sections: [section] });
+  const original = harness.media();
+  assert.equal(original.currentTime, 50, 'precondition: A restored to its start');
+
+  harness.pushSong('song-a', songUrl('song-a'));
+  original.currentTime = 75;
+  harness.setHref('https://music.youtube.com/');
+
+  const replacement = harness.dom.makeMedia('song-b');
+  replacement.currentTime = 75;
+  const writes = recordSeekWrites(replacement);
+  harness.setMedia(replacement);
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '0:50', 'the continuous null-key swap keeps A');
+  assert.deepEqual(writes, [], 'the continuous null-key swap adds no From seek');
+
+  harness.setHref(songUrl('song-b'));
+  const next = harness.dom.makeMedia('song-b');
+  next.currentTime = 75;
+  harness.setMedia(next);
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '', 'a different song clears A');
+  assert.equal(next.currentTime, 75, 'the different song is not seeked to A');
+  assert.equal(harness.backstop(), false, 'A is not armed on the other song');
+});
