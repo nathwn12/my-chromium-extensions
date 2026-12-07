@@ -304,20 +304,12 @@ function loadActions(source) {
   return loaded.exports;
 }
 
-/** The shipped module with only the push-confirmed arm of sameSong removed. */
-function withoutPushArm() {
+/** The shipped module with only the equal-key arm of sameSong removed. */
+function withoutEqualKeyArm() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'player-actions.js'), 'utf8');
-  const arm = "identity.source === 'push' || sameSource";
-  assert.ok(source.includes(arm), 'the push arm must exist in the shipped source');
-  return loadActions(source.replace(arm, 'sameSource'));
-}
-
-/** The shipped module with sameSong forced true (over-broad preservation). */
-function alwaysSameSong() {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'player-actions.js'), 'utf8');
-  const expr = "const sameSong = identity.key !== null\n          && identity.key === session.songKey\n          && (identity.source === 'push' || sameSource);";
-  assert.ok(source.includes(expr), 'the sameSong expression must exist in the shipped source');
-  return loadActions(source.replace(expr, 'const sameSong = true;'));
+  const arm = "const sameSong = blip || (identity.key !== null && identity.key === session.songKey);";
+  assert.ok(source.includes(arm), 'the equal-key arm must exist in the shipped source');
+  return loadActions(source.replace(arm, 'const sameSong = blip;'));
 }
 
 /** Records every currentTime write on a replacement element. */
@@ -1622,7 +1614,7 @@ test('latch: a pushed same-song swap with a new source signature does not restar
   // SR_MUTATION_PROOF=1 runs this same assertion against the shipped source
   // with only the push arm removed; it must then fail on the extra seek.
   const harness = process.env.SR_MUTATION_PROOF === '1'
-    ? await armed({ actions: withoutPushArm() })
+    ? await armed({ actions: withoutEqualKeyArm() })
     : await armed();
   assert.equal(tickPass(harness), SECTION.startSeconds);
   harness.pushSong('song-a', 'https://music.youtube.com/watch?v=song-a');
@@ -1644,8 +1636,8 @@ test('latch: a pushed same-song swap with a new source signature does not restar
   assert.equal(replacement.currentTime, SECTION.startSeconds);
 });
 
-test('mutation guard: deleting the push arm reintroduces the restart on a signature swap', async () => {
-  const harness = await armed({ actions: withoutPushArm() });
+test('mutation guard: deleting the equal-key arm reintroduces the restart on a signature swap', async () => {
+  const harness = await armed({ actions: withoutEqualKeyArm() });
   assert.equal(tickPass(harness), SECTION.startSeconds);
   harness.pushSong('song-a', 'https://music.youtube.com/watch?v=song-a');
 
@@ -1660,12 +1652,10 @@ test('mutation guard: deleting the push arm reintroduces the restart on a signat
   assert.deepEqual(writes, [SECTION.endSeconds, SECTION.startSeconds], 'the unguarded build re-seeks to A at the swap');
 });
 
-test('guard: a different source under the same URL never inherits A\'s range', async () => {
-  // SR_MUTATION_PROOF=2 forces sameSong true; this case must then fail.
-  const harness = process.env.SR_MUTATION_PROOF === '2'
-    ? await armed({ actions: alwaysSameSong() })
-    : await armed();
+test('guard: a different URL never inherits A\'s range', async () => {
+  const harness = await armed();
   assert.equal(tickPass(harness), SECTION.startSeconds);
+  harness.setHref(songUrl('song-b'));
 
   const other = harness.dom.makeMedia('song-b');
   other.currentSrc = 'https://music.youtube.com/stream/song-b?sig=2';

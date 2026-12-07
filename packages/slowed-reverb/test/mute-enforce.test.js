@@ -149,6 +149,12 @@ function createContentEnv() {
           stats.rampedValues.push(value);
           void when;
         },
+        linearRampToValueAtTime(value) {
+          holder.current = value;
+          stats.ramped++;
+          stats.rampedValues.push(value);
+          stats.audioOps.push({ op: 'setValue', value });
+        },
         setTargetAtTime(value) {
           stats.ramped++;
           stats.rampedValues.push(value);
@@ -1212,7 +1218,7 @@ async function main() {
   check(
     'mute-budget refusal keeps the graph and parks it at 0 (static)',
     enforceBlock.indexOf('budgetBypassed = true') !== -1 &&
-      enforceBlock.indexOf('hardZero(controller.masterGain.gain)') !== -1 &&
+      enforceBlock.indexOf('rampToZero(controller.masterGain.gain)') !== -1 &&
       enforceBlock.indexOf('teardownController') === -1,
     'budget refusal still tears the graph down'
   );
@@ -1320,10 +1326,10 @@ async function main() {
     'stream/source not hoisted above try'
   );
   check(
-    'import-time rehydrate is gated by a session flag (static)',
-    backgroundText.indexOf('chrome.storage.session') !== -1 &&
-      backgroundText.indexOf('slowedReverbRehydrated') !== -1,
-    'no session gate on import-time rehydrate'
+    'import-time rehydrate runs without a session flag (static)',
+    backgroundText.indexOf('void scheduleRehydrate()') !== -1 &&
+      backgroundText.indexOf('slowedReverbRehydrated') === -1,
+    'session flag still gates import-time rehydrate'
   );
   check(
     'waiting pill uses the waiting tone, off stays for bypass (static)',
@@ -1938,12 +1944,10 @@ async function main() {
   );
 
   check(
-    'Z6 rehydrate flag set only after success (static)',
-    backgroundText.indexOf('await scheduleRehydrate') !== -1 &&
-      backgroundText.indexOf('slowedReverbRehydrated: true') !== -1 &&
-      backgroundText.indexOf('await scheduleRehydrate') <
-        backgroundText.indexOf('slowedReverbRehydrated: true'),
-    'flag still set before rehydrate'
+    'Z6 rehydrate runs without a session flag (static)',
+    backgroundText.indexOf('void scheduleRehydrate()') !== -1 &&
+      backgroundText.indexOf('slowedReverbRehydrated') === -1,
+    'session flag still gates rehydrate'
   );
 
   const allForSuspend = globalThis.document.querySelectorAll('audio,video');

@@ -25,7 +25,7 @@
   const SEEK_GUARD_MAX_SECONDS = 0.35;
   const SEEK_GUARD_ALPHA = 0.25;
 const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
-  const BOUNDARY_HOLD_MARGIN_SECONDS = 0.5;
+  const BOUNDARY_HOLD_MARGIN_SECONDS = 0.6;
   const STORAGE_KEY = 'playerActions';
   const HOST_ATTR = 'data-slra-player-actions';
 
@@ -875,8 +875,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       const next = mediaProvider();
       if (next === media) return;
       const replaced = everBound;
-      const previousSrc = media ? media.currentSrc : '';
-      const nextSrc = next ? next.currentSrc : '';
       detachMedia();
       media = next || null;
       if (!media) return;
@@ -891,16 +889,14 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         // confirmation belong to the song, not to the old element: dropping
         // them here leaves A unarmed until a fresh identity push arrives.
         const identity = currentSongIdentity();
-        const sameSource = Boolean(previousSrc) && Boolean(nextSrc) && previousSrc === nextSrc;
         // An unreadable idle/background player pushes a transient null id. The
         // section handler already keeps committed points through that blip; a
         // player swap during it must not turn the blip into a song change.
         const blip = identity.key === null
-          && identity.source === 'blip'
-          && session.songKey !== null;
-        const sameSong = blip || (identity.key !== null
-          && identity.key === session.songKey
-          && (identity.source === 'push' || sameSource));
+          && session.songKey !== null
+          && songIdPushed
+          && !(songKeyFrom(currentHref()) === null && songKeyFrom(pageSongHref) !== null);
+        const sameSong = blip || (identity.key !== null && identity.key === session.songKey);
         if (!sameSong) {
           session.songKey = null;
           session.restoredSongKey = null;
@@ -1233,8 +1229,9 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       const step = stepVolumeFromWheel(accumulator, event, volume);
       if (!step.applied) return;
       volume = step.volume;
+      hasVolumeTruth = true;
       cancelPendingVolumeRestore();
-      applyVolume(step.volume);
+      applyVolume(step.volume, { localAuthority: true });
       showVolumeHud(step.volume);
     }
 
@@ -1242,6 +1239,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       const mine = generation;
       const seq = ++volumeSeq;
       const persist = !options || options.persist !== false;
+      const localAuthority = Boolean(options && options.localAuthority);
       if (!pageHook || typeof pageHook.setVolume !== 'function') {
         writeMediaVolume(percent);
         if (persist) scheduleVolumeSave(percent);
@@ -1266,11 +1264,11 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
           return;
         }
         const applied = Number(reply.volume);
-        if (Number.isFinite(applied)) {
+        if (!localAuthority && Number.isFinite(applied)) {
           volume = Math.round(applied);
           hasVolumeTruth = true;
         }
-        if (persist) scheduleVolumeSave(volume);
+        if (persist) scheduleVolumeSave(localAuthority ? percent : volume);
       }).catch(() => {
         if (!started || mine !== generation || seq !== volumeSeq) return;
         writeMediaVolume(percent);

@@ -56,12 +56,13 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.port.onmessage = (e) => this.handleMessage(e.data);
+    this.allocate();
     this.init();
   }
 
   handleMessage(data) {
     if (data.type === 'reset') {
-      this.init();
+      this.softReset();
       return;
     }
     if (data.type === 'setParams') {
@@ -111,43 +112,21 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     return dl;
   }
 
-  init() {
-    this.t = 0;
+  allocate() {
     this.sr = sampleRate;
-    this.predelay = 0.1;
-    this.preFilterAmt = 0.85;
-    this.inputDiff1Amt = 0.75;
-    this.inputDiff2Amt = 0.625;
-    this.decayDiff1Amt = 0.70;
-    this.decayAmt = 0.75;
-    this.decayDiff2Amt = 0.50;
-    this.dampingAmt = 0.95;
-    this.wetGain = 0;
-    this.wetTarget = 0;
-    this.wasDry = true;
-    this.preFilter = 0;
-    this.damping = [0, 0];
-    this.hpf = 0;
-    this.wetLpf = [0, 0];
-    this.preBuf = new Float32Array(Math.ceil(sampleRate * 0.1));
-    this.preIdx = 0;
-    this.histBuf = new Float32Array(Math.ceil(sampleRate));
-    this.histIdx = 0;
-    this.histFilled = false;
-    this.flushCount = 0;
-
-    this.inDiff = INPUT_DIFF_MS.map((ms) => this.allpassLine(ms));
-
     this.modDepth = 8;
     this.lfoInc = 44100 / (2048 * this.sr);
     const hpfFc = (-Math.log(1 - 0.025) * 44100) / (2 * Math.PI);
     const lpfFc = (-Math.log(1 - 0.5) * 44100) / (2 * Math.PI);
     this.hpfCoeff = 1 - Math.exp((-2 * Math.PI * hpfFc) / this.sr);
     this.lpfCoeff = 1 - Math.exp((-2 * Math.PI * lpfFc) / this.sr);
+    this.damping = [0, 0];
+    this.wetLpf = [0, 0];
+    this.preBuf = new Float32Array(Math.ceil(sampleRate * 0.1));
+    this.histBuf = new Float32Array(Math.ceil(sampleRate));
+    this.inDiff = INPUT_DIFF_MS.map((ms) => this.allpassLine(ms));
     this.modDelay1 = this.modDelay(MOD_DELAY_MS[0]);
     this.modDelay2 = this.modDelay(MOD_DELAY_MS[1]);
-    this.modPhase = 0;
-    this.modDir = 1;
 
     this.preDampDL = [new DelayLine(this.msToSamples(PRE_DAMP_MS[0])), new DelayLine(this.msToSamples(PRE_DAMP_MS[1]))];
     this.preDampDL[0].setTap('out1', this.msToSamples(PRE_DAMP_TAPS_MS[0][0]));
@@ -168,6 +147,52 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     this.postDampDL[0].setTap('out2', this.msToSamples(POST_DAMP_TAPS_MS[0][1]));
     this.postDampDL[1].setTap('out1', this.msToSamples(POST_DAMP_TAPS_MS[1][0]));
     this.postDampDL[1].setTap('out2', this.msToSamples(POST_DAMP_TAPS_MS[1][1]));
+  }
+
+  clearTank() {
+    this.preBuf.fill(0);
+    this.histBuf.fill(0);
+    for (const d of this.inDiff) d.buf.fill(0);
+    this.modDelay1.buf.fill(0);
+    this.modDelay2.buf.fill(0);
+    for (const dl of this.preDampDL) dl.buf.fill(0);
+    for (const dl of this.decayDiff2) dl.buf.fill(0);
+    for (const dl of this.postDampDL) dl.buf.fill(0);
+    this.preIdx = 0;
+    this.histIdx = 0;
+    this.histFilled = false;
+    this.modPhase = 0;
+    this.modDir = 1;
+    this.preFilter = 0;
+    this.damping[0] = 0;
+    this.damping[1] = 0;
+    this.hpf = 0;
+    this.wetLpf[0] = 0;
+    this.wetLpf[1] = 0;
+  }
+
+  softReset() {
+    this.resetTotal = Math.max(1, Math.ceil(0.008 * this.sr));
+    this.resetCountdown = this.resetTotal;
+  }
+
+  init() {
+    this.t = 0;
+    this.predelay = 0.1;
+    this.preFilterAmt = 0.85;
+    this.inputDiff1Amt = 0.75;
+    this.inputDiff2Amt = 0.625;
+    this.decayDiff1Amt = 0.70;
+    this.decayAmt = 0.75;
+    this.decayDiff2Amt = 0.50;
+    this.dampingAmt = 0.95;
+    this.wetGain = 0;
+    this.wetTarget = 0;
+    this.wasDry = true;
+    this.flushCount = 0;
+    this.resetTotal = 0;
+    this.resetCountdown = 0;
+    this.clearTank();
   }
 
   allpassAp(buf, mask, off, gain, x) {
@@ -323,6 +348,10 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
         this.inputSample(L, R, i, pdFloat);
         outL[i] = 0;
         outR[i] = 0;
+        if (this.resetCountdown > 0) {
+          this.resetCountdown -= 1;
+          if (this.resetCountdown === 0) this.clearTank();
+        }
       }
       return true;
     }
@@ -379,8 +408,17 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
       this.wetLpf[0] += lpfCoeff * (wL - this.wetLpf[0]);
       this.wetLpf[1] += lpfCoeff * (wR - this.wetLpf[1]);
 
-      outL[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[0]));
-      outR[i] = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[1]));
+      let l = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[0]));
+      let r = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[1]));
+      if (this.resetCountdown > 0) {
+        const scale = this.resetCountdown / this.resetTotal;
+        l *= scale;
+        r *= scale;
+        this.resetCountdown -= 1;
+        if (this.resetCountdown === 0) this.clearTank();
+      }
+      outL[i] = l;
+      outR[i] = r;
       this.t++;
     }
 

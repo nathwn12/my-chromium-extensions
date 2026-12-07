@@ -202,7 +202,9 @@ function main() {
 
   check('1. soft-clip expression is gone', wsrc.indexOf('1 + Math.abs') === -1);
   check('1. hard clamp to [-1,1] present', wsrc.indexOf('Math.max(-1, Math.min(1,') !== -1);
-  const outExpr = (wsrc.match(/outL\[i\]\s*=\s*([^;]*wetGain[^;]*);/) || [])[1] || '';
+  const outExpr = /outL\[i\]\s*=\s*l\s*;/.test(wsrc)
+    ? (wsrc.match(/let l\s*=\s*([^;]*wetGain[^;]*);/) || [])[1] || ''
+    : '';
   const outFn = new Function(
     'W',
     'V',

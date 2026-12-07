@@ -143,6 +143,7 @@
    * read below is the same getter the SET reply already uses.
    */
   function postVolume(reason) {
+    if (reason === 'poll' && state.pendingVolumeReplies > 0) return;
     const reading = readPlayerVolume();
     if (reading.source !== 'player') return;
     if (!Number.isFinite(reading.volume)) return;
@@ -169,6 +170,7 @@
   ];
   const VOLUME_SLIDER_HIDE_MS = 2500;
   const VOLUME_POLL_MS = 2000;
+  const VOLUME_VERIFY_MS = 100;
 
   function setSliderValue(selector, percent) {
     try {
@@ -251,9 +253,11 @@
       replyVolume(data, null, false, 'none');
       return;
     }
+    state.pendingVolumeReplies += 1;
     try {
       player.setVolume(target);
     } catch {
+      state.pendingVolumeReplies -= 1;
       replyVolume(data, null, false, 'none');
       return;
     }
@@ -264,11 +268,17 @@
       } catch {
       }
     }
-    const reading = readPlayerVolume();
-    const applied = reading.volume === null ? target : Math.round(reading.volume);
-    state.lastPostedVolume = applied;
-    syncVolumeUi(applied);
-    replyVolume(data, applied, true, 'player');
+    setTimeout(() => {
+      try {
+        const reading = readPlayerVolume();
+        const applied = reading.volume === null ? target : Math.round(reading.volume);
+        state.lastPostedVolume = applied;
+        syncVolumeUi(applied);
+        replyVolume(data, applied, true, 'player');
+      } finally {
+        state.pendingVolumeReplies -= 1;
+      }
+    }, VOLUME_VERIFY_MS);
   }
 
   if (existing?.revive) {
@@ -284,6 +294,7 @@
     sliderHideTimer: null,
     lastPostedVolume: null,
     volumePollTimer: null,
+    pendingVolumeReplies: 0,
   };
 
   function ensureListeners() {

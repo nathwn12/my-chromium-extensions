@@ -152,6 +152,9 @@ function createEnv() {
       setValueAtTime(value) {
         holder.current = value;
       },
+      linearRampToValueAtTime(value) {
+        holder.current = value;
+      },
       setTargetAtTime(value) {
         holder.current = value;
       },
