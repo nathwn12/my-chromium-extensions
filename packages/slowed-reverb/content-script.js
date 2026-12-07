@@ -313,7 +313,10 @@
 
     const { document, window, realWindow } = listenerScope();
 
-    const revive = (reason) => queueRecovery(reason);
+    const revive = (reason) => {
+      invalidateMediaLookup();
+      queueRecovery(reason);
+    };
 
     window.addEventListener('pageshow', () => revive('pageshow'), { passive: true });
     window.addEventListener('focus', () => revive('focus'), { passive: true });
@@ -610,6 +613,10 @@
     return Boolean(controller && controller.attached);
   }
 
+  function settingsAreNeutral() {
+    return state.settings.slow === 1 && state.settings.reverbIntensity === 0;
+  }
+
   function bumpGeneration(controller) {
     if (!controller) return;
     controller.generation = (controller.generation || 0) + 1;
@@ -822,7 +829,26 @@
     return false;
   }
 
-  function currentMediaForPlayerActions() {
+  const MEDIA_LOOKUP_THROTTLE_MS = 500;
+
+  const mediaLookup = { media: null, lastFallbackAt: 0 };
+
+  function invalidateMediaLookup() {
+    mediaLookup.media = null;
+  }
+
+  function trackedMediaWithoutLayout() {
+    let attached = null;
+    let connected = null;
+    for (const [media, controller] of state.media.entries()) {
+      if (!media.isConnected) continue;
+      if (!connected) connected = media;
+      if (controller.attached && !attached) attached = media;
+    }
+    return attached || connected;
+  }
+
+  function resolveMediaForPlayerActions() {
     let attached = null;
     let connected = null;
     let visible = null;
@@ -853,6 +879,20 @@
     } catch {
       return null;
     }
+  }
+
+  function currentMediaForPlayerActions() {
+    const known = mediaLookup.media;
+    if (known && known.isConnected) return known;
+    if (known) mediaLookup.media = null;
+    const now = Date.now();
+    if (now - mediaLookup.lastFallbackAt < MEDIA_LOOKUP_THROTTLE_MS) {
+      return trackedMediaWithoutLayout();
+    }
+    mediaLookup.lastFallbackAt = now;
+    const media = resolveMediaForPlayerActions();
+    if (media) mediaLookup.media = media;
+    return media;
   }
 
   function ensurePlayerActions() {
@@ -1051,6 +1091,7 @@
   function scanMediaElements() {
     for (const [media, controller] of state.media.entries()) {
       if (media.isConnected) continue;
+      if (mediaLookup.media === media) mediaLookup.media = null;
       teardownController(controller, true, state.context);
       state.media.delete(media);
     }
@@ -1201,7 +1242,7 @@
   }
 
   function shouldBeActiveForController(controller) {
-    return state.eligible && !state.bypass && controller && controller.attached && !controller.failed;
+    return state.eligible && !state.bypass && !settingsAreNeutral() && controller && controller.attached && !controller.failed;
   }
 
   function syncAllMedia(retryCount = 0) {
@@ -1209,14 +1250,15 @@
     for (const controller of state.media.values()) {
       syncMediaController(controller, retryCount);
     }
-    if (state.eligible && !state.bypass && rateWatchdogTimer === null) {
+    const needsGraph = state.eligible && !state.bypass && !settingsAreNeutral();
+    if (needsGraph && rateWatchdogTimer === null) {
       startRateWatchdog();
-    } else if ((!state.eligible || state.bypass) && rateWatchdogTimer !== null) {
+    } else if (!needsGraph && rateWatchdogTimer !== null) {
       stopRateWatchdog();
     }
-    if ((!state.eligible || state.bypass) && state.safetyPollTimer !== null) {
+    if (!needsGraph && state.safetyPollTimer !== null) {
       clearSafetyPoll();
-    } else if (state.eligible && !state.bypass && state.safetyPollTimer === null) {
+    } else if (needsGraph && state.safetyPollTimer === null) {
       ensureSafetyPoll();
     }
     syncPlayerActions();
@@ -1226,7 +1268,7 @@
   function syncMediaController(controller, retryCount = 0) {
     if (state.retired || !controller || !controller.media.isConnected) return;
 
-    if (!state.eligible || state.bypass) {
+    if (!state.eligible || state.bypass || settingsAreNeutral()) {
       applyBypassState(controller);
       return;
     }
@@ -1391,7 +1433,7 @@
       dattorroNode.port.postMessage({ type: 'setParams', params: initialParams });
 
       dryGain.gain.value = 0;
-      reverbCompGain.gain.value = initial.comp;
+      reverbCompGain.gain.value = unityLevels(initial).comp;
       masterGain.gain.value = 0;
 
       source.connect(dryGain);
@@ -1712,7 +1754,19 @@
     applyMixLevels(controller, levels);
   }
 
-  function applyMixLevels(controller, levels) {
+  function unityLevels(measured) {
+    const wet = measured.params.wetGain;
+    const total = measured.dry + measured.comp * wet;
+    const trim = total > 0 ? 1 / total : 1;
+    return {
+      params: measured.params,
+      dry: measured.dry * trim,
+      comp: measured.comp * trim,
+    };
+  }
+
+  function applyMixLevels(controller, measured) {
+    const levels = unityLevels(measured);
     if (controller.dryGain) rampGain(controller.dryGain.gain, levels.dry);
     if (controller.reverbCompGain) rampGain(controller.reverbCompGain.gain, levels.comp);
   }
