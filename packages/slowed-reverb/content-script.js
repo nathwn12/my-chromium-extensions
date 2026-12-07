@@ -812,14 +812,42 @@
     }
   }
 
-  function currentMediaForPlayerActions() {
-    for (const controller of state.media.values()) {
-      if (controller.attached && controller.media && controller.media.isConnected) return controller.media;
-    }
-    for (const media of state.media.keys()) {
-      if (media.isConnected) return media;
-    }
+  function mediaVisible(media) {
     try {
+      if (typeof media.getClientRects === 'function' && media.getClientRects().length > 0) return true;
+      if (typeof media.getBoundingClientRect === 'function' && media.getBoundingClientRect().width > 0) return true;
+      if (media.offsetParent !== undefined && media.offsetParent !== null) return true;
+    } catch {
+    }
+    return false;
+  }
+
+  function currentMediaForPlayerActions() {
+    let attached = null;
+    let connected = null;
+    let visible = null;
+    for (const [media, controller] of state.media.entries()) {
+      if (!media.isConnected) continue;
+      if (!connected) connected = media;
+      if (controller.attached && !attached) attached = media;
+      if (!mediaVisible(media)) continue;
+      if (controller.attached) return media;
+      if (!visible) visible = media;
+    }
+    if (visible) return visible;
+    if (attached) return attached;
+    if (connected) return connected;
+    try {
+      const candidates = typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('audio,video')
+        : [];
+      let fallback = null;
+      for (const candidate of candidates) {
+        if (!(candidate instanceof HTMLMediaElement)) continue;
+        if (!fallback) fallback = candidate;
+        if (mediaVisible(candidate)) return candidate;
+      }
+      if (fallback) return fallback;
       const media = document.querySelector('audio,video');
       return media instanceof HTMLMediaElement ? media : null;
     } catch {
@@ -1139,7 +1167,7 @@
     controller.volumeHandler = () => {
       if (controller.attached && controller.masterGain) {
         if (controller.sourceStale || controller.budgetBypassed) {
-          hardZero(controller.masterGain.gain);
+          rampToZero(controller.masterGain.gain);
         } else {
           rampGain(controller.masterGain.gain, controller.media.volume);
         }
@@ -1162,7 +1190,7 @@
       return;
     }
     resetMuteDampener(controller);
-    if (controller.masterGain) hardZero(controller.masterGain.gain);
+    if (controller.masterGain) rampToZero(controller.masterGain.gain);
     bumpGeneration(controller);
     controller.sourceStale = true;
     controller.internalMuteWrite = true;
@@ -1342,7 +1370,7 @@
           }
         });
         if (controller.masterGain) {
-          hardZero(controller.masterGain.gain);
+          rampToZero(controller.masterGain.gain);
         }
         controller.sourceStale = true;
         bumpGeneration(controller);
@@ -1417,7 +1445,7 @@
     controller.tapInFlight = true;
     let capturedStream = null;
     try {
-      if (controller.masterGain) hardZero(controller.masterGain.gain);
+      if (controller.masterGain) rampGain(controller.masterGain.gain, 0, 0.005);
       controller.internalMuteWrite = true;
       controller.media.muted = true;
       queueMicrotask(() => {
@@ -1661,13 +1689,16 @@
     param.setTargetAtTime(value, state.context.currentTime, tau);
   }
 
-  function hardZero(param) {
+  function rampToZero(param) {
     if (!param || !state.context) return;
+    const now = state.context.currentTime;
     try {
-      param.cancelScheduledValues(state.context.currentTime);
+      param.cancelAndHoldAtTime(now);
     } catch {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(param.value, now);
     }
-    param.setValueAtTime(0, state.context.currentTime);
+    param.linearRampToValueAtTime(0, now + 0.008);
   }
 
   function updateWetChain(controller) {
@@ -1751,7 +1782,7 @@
       const pausedUntil = controller.mutePausedUntil;
       controller.budgetBypassed = true;
       controller.budgetBypassedUntil = pausedUntil;
-      if (controller.masterGain) hardZero(controller.masterGain.gain);
+      if (controller.masterGain) rampToZero(controller.masterGain.gain);
       return;
     }
 
@@ -1814,7 +1845,7 @@
     if (!controller.attached) return false;
 
     if (!writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch)) {
-      if (controller.masterGain) hardZero(controller.masterGain.gain);
+      if (controller.masterGain) rampToZero(controller.masterGain.gain);
       controller.sourceStale = true;
       return false;
     }
@@ -1868,7 +1899,7 @@
     controller.processorFailures = (controller.processorFailures || 0) + 1;
     cancelAttachRetry(controller);
     bumpGeneration(controller);
-    if (controller.masterGain) hardZero(controller.masterGain.gain);
+    if (controller.masterGain) rampToZero(controller.masterGain.gain);
     disconnectNode(controller.source);
     disconnectNode(controller.dryGain);
     disconnectNode(controller.reverbCompGain);

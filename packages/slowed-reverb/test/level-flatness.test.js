@@ -294,9 +294,11 @@ function main() {
     'the wet path is not wired through reverbCompGain'
   );
   check(
-    '0f. masterGain still carries media.volume only',
+    '0f. masterGain carries media.volume or a zero dip only',
     (contentSrc.match(/rampGain\(controller\.masterGain\.gain,\s*[^;]+\);/g) || []).every(
-      (site) => site.indexOf('media.volume') !== -1 || site.indexOf('controller.media.volume') !== -1
+      (site) => site.indexOf('media.volume') !== -1 ||
+        site.indexOf('controller.media.volume') !== -1 ||
+        /rampGain\(controller\.masterGain\.gain,\s*0,/.test(site)
     ) && contentSrc.indexOf('masterGain.gain.value = 0;') !== -1,
     'a mix value reaches masterGain'
   );

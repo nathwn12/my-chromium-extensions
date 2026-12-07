@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-07
+
+- Fix: element swaps now keep the saved range only when the identity key still matches the committed song, and a transient blip on a pushed song keeps the range through the swap.
+- Fix: a different watch URL no longer inherits the previous song's range after an element swap.
+- Fix: the action provider picks a visible tracked media element before attached or connected ones, with a DOM query fallback.
+- Fix: mute, stale-source and tap paths ramp the master gain to zero instead of hard-zeroing it, with a 5 ms ramp during tap capture.
+- Fix: the worklet clears its tank after an 8 ms wet fade on reset, and buffer allocation is separated from reset state.
+- Fix: a pending SET reply suppresses volume poll posts, and wheel steps keep the local value when a stale applied reply arrives.
+- Fix: import-time rehydrate runs without the session flag, and the fallback injection installs player-actions.js before content-script.js.
+- The A–B boundary hold margin is now 0.6 s.
+
 ## [1.4.4] - 2026-12-06
 
 - Fix: a player element swap during a transient unreadable-player identity no longer drops the armed A-B section, so the loop keeps running through idle and background transitions.

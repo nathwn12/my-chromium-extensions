@@ -27,7 +27,7 @@ test('invariant: a wheel step writes the page player, so YTM own slider moves', 
     playerActions.indexOf('function applyVolume('),
   );
   assert.ok(
-    wheel.indexOf('cancelPendingVolumeRestore()') < wheel.indexOf('applyVolume(step.volume)'),
+    wheel.indexOf('cancelPendingVolumeRestore()') < wheel.indexOf('applyVolume(step.volume,'),
     'onWheel must cancel a pending restore before applying its own value',
   );
 });

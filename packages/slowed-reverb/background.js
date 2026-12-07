@@ -467,7 +467,7 @@ async function pushTabState(tabId) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['shared.js', 'content-script.js'],
+        files: ['shared.js', 'player-actions.js', 'content-script.js'],
       });
     } catch {
       await injectMainWorldHook(tabId);
@@ -569,18 +569,7 @@ try {
 }
 
 try {
-  void (async () => {
-    try {
-      const flag = await chrome.storage.session.get({ slowedReverbRehydrated: false });
-      if (flag && flag.slowedReverbRehydrated) return;
-    } catch {
-    }
-    await scheduleRehydrate().catch(() => {});
-    try {
-      await chrome.storage.session.set({ slowedReverbRehydrated: true });
-    } catch {
-    }
-  })().catch(() => {});
+  void scheduleRehydrate().catch(() => {});
 } catch {
 }
 

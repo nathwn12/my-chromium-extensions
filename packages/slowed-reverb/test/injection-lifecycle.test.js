@@ -127,6 +127,42 @@ test('B: background re-injects content-script.js when the tab is unreachable', (
     /files:\s*\[[^\]]*'content-script\.js'/.test(src),
     'pushTabState catch must re-install the ISOLATED content script'
   );
+  assert.ok(
+    /files:\s*\[[^\]]*'player-actions\.js'[^\]]*'content-script\.js'/.test(src),
+    'the fallback must install player-actions.js before content-script.js'
+  );
+});
+
+test('B2 (vm-stub): a visible media element wins when several elements are tracked', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  const hidden = env.addMedia(false);
+  const visible = env.addMedia(false);
+  visible.getClientRects = () => [{}];
+  env.fireDoc('play', hidden);
+  env.fireDoc('play', visible);
+  await env.settle(8);
+
+  assert.strictEqual(typeof mediaProvider, 'function', 'precondition: the content script wired the provider');
+  assert.strictEqual(mediaProvider(), visible, 'the visible tracked element outranks the first tracked element');
+
+  visible.isConnected = false;
+  assert.strictEqual(mediaProvider(), hidden, 'the remaining connected element stays available');
 });
 
 function createContentEnv(opts = {}) {

@@ -1274,6 +1274,31 @@ test('controller: guard - a stale volume reply cannot overwrite a newer write', 
   assert.equal(harness.media().volume, 50 * YTM_SLOPE);
 });
 
+test('controller: guard - a stale applied reply cannot lower the wheel volume', async () => {
+  const replies = [];
+  const pageHook = {
+    setVolume(percent) {
+      return new Promise((resolve) => {
+        replies.push({ percent, resolve });
+      });
+    },
+  };
+  const harness = createHarness({ pageHook });
+  await harness.start();
+
+  harness.wheel(-100);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].percent, 55, 'precondition: the first notch is local');
+  replies[0].resolve({ volume: 50, applied: true, source: 'player' });
+  await settle();
+
+  harness.wheel(-100);
+  assert.equal(replies[1].percent, 60, 'the next notch follows the local 55, not the stale reply 50');
+
+  replies[1].resolve({ volume: 60, applied: true, source: 'player' });
+  await settle();
+});
+
 test('controller: the wheel writes the snapped value', async () => {
   const harness = createHarness({ pageHook: createPageHook(37), mediaOptions: { volume: 37 * YTM_SLOPE } });
   await harness.start();
@@ -1421,6 +1446,7 @@ test('controller: guard - element replacement clears the points before the next 
   harness.commit('From', '0:30');
   assert.equal(harness.fromValue(), '0:30');
 
+  harness.setHref('https://music.youtube.com/watch?v=song-b');
   harness.setMedia(harness.dom.makeMedia('song-b'));
   harness.controller.sync();
   assert.equal(harness.fromValue(), '');
@@ -1433,6 +1459,7 @@ test('controller: guard - old media, a null scan, then a new element still clear
   harness.commit('From', '0:30');
   assert.equal(harness.fromValue(), '0:30');
 
+  harness.setHref('https://music.youtube.com/watch?v=song-b');
   harness.setMedia(null);
   harness.controller.sync();
   harness.setMedia(harness.dom.makeMedia('song-b'));
@@ -2266,6 +2293,42 @@ test('controller: guard - Clear cancels an outstanding From retry and never seek
 });
 
 
+test('identity: an element swap on a watch URL keeps the saved range', async () => {
+  const storage = createStorage({
+    playerActions: { sections: [{ videoId: 'url-id', startSeconds: 30, endSeconds: 60 }] },
+  });
+  const harness = createHarness({ storage });
+  harness.setHref('https://music.youtube.com/watch?v=url-id');
+  await harness.start();
+  assert.equal(harness.fromValue(), '0:30', 'precondition: the URL adopted the saved range');
+  assert.equal(harness.toValue(), '1:00');
+
+  harness.setMedia(harness.dom.makeMedia('new-stream'));
+  harness.controller.sync();
+
+  assert.equal(harness.fromValue(), '0:30', 'a different element source cannot drop the range');
+  assert.equal(harness.toValue(), '1:00');
+});
+
+test('identity: a lost URL identity on an element swap clears the saved range', async () => {
+  const storage = createStorage({
+    playerActions: { sections: [{ videoId: 'old-id', startSeconds: 30, endSeconds: 60 }] },
+  });
+  const harness = createHarness({ storage });
+  harness.setHref('https://music.youtube.com/watch?v=old-id');
+  await harness.start();
+  harness.pushSong('old-id');
+  await settle();
+  assert.equal(harness.fromValue(), '0:30', 'precondition: the pushed id adopted the saved range');
+
+  harness.setHref('https://music.youtube.com/');
+  harness.setMedia(harness.dom.makeMedia('new-stream'));
+  harness.controller.sync();
+
+  assert.equal(harness.timers.intervalDelays().includes(100), false, 'a lost identity cannot keep the loop armed');
+  assert.match(harness.status(), /Play a track to repeat/, 'the committed range is gone, not merely hidden');
+});
+
 test('identity: a pushed id arms the loop from Home with no ?v=', async () => {
   const storage = createStorage({
     playerActions: { sections: [{ videoId: 'home-id', startSeconds: 30, endSeconds: 60 }] },
@@ -2660,6 +2723,7 @@ function createPageHookSandbox(options) {
 test('page-hook: SLRA_SET_VOLUME applies the percent and replies with the applied value', () => {
   const hook = createPageHookSandbox();
   hook.fire({ __slra: true, type: 'SLRA_SET_VOLUME', id: 7, token: 'tok-1', percent: 65 });
+  hook.flushTimers();
 
   assert.deepEqual(hook.player.setVolumeCalls, [65]);
   assert.equal(hook.player.volume, 65);
@@ -2738,6 +2802,7 @@ test('page-hook: a successful SET syncs the slider, tooltips and hover state', (
   const sliders = createSliderSet();
   const hook = createPageHookSandbox({ sliders });
   hook.fire({ __slra: true, type: 'SLRA_SET_VOLUME', id: 31, token: 'tok-1', percent: 40 });
+  hook.flushTimers();
 
   assert.equal(sliders['#volume-slider'].value, '40');
   assert.equal(sliders['#volume-slider'].attributes.value, '40');
@@ -2759,6 +2824,7 @@ test('page-hook: the UI follows the value the page applied, not the request', ()
   const sliders = createSliderSet();
   const hook = createPageHookSandbox({ sliders, appliedVolume: 39 });
   hook.fire({ __slra: true, type: 'SLRA_SET_VOLUME', id: 32, token: 'tok-1', percent: 40 });
+  hook.flushTimers();
 
   assert.equal(hook.player.setVolumeCalls[0], 40);
   assert.equal(sliders['#volume-slider'].value, '39');
@@ -2770,6 +2836,7 @@ test('page-hook: the UI follows the value the page applied, not the request', ()
 test('page-hook: missing slider elements are a no-op', () => {
   const hook = createPageHookSandbox();
   hook.fire({ __slra: true, type: 'SLRA_SET_VOLUME', id: 33, token: 'tok-1', percent: 40 });
+  hook.flushTimers();
   assert.deepEqual(hook.player.setVolumeCalls, [40]);
   assert.equal(hook.replies().length, 1);
 });
