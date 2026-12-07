@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.6] - 2026-12-07
+
+- Fix: the A–B range survives collapse and expand, and a real song change still clears it.
+
 ## [1.4.5] - 2026-12-07
 
 - Fix: element swaps now keep the saved range only when the identity key still matches the committed song, and a transient blip on a pushed song keeps the range through the swap.

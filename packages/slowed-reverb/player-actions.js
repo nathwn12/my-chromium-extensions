@@ -25,6 +25,7 @@
   const SEEK_GUARD_MAX_SECONDS = 0.35;
   const SEEK_GUARD_ALPHA = 0.25;
 const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
+  const SWAP_CONTINUITY_SECONDS = 5;
   const BOUNDARY_HOLD_MARGIN_SECONDS = 0.6;
   const STORAGE_KEY = 'playerActions';
   const HOST_ATTR = 'data-slra-player-actions';
@@ -563,6 +564,8 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     let hasVolumeTruth = false;
     let tickTimer = null;
     let media = null;
+    let lastKnownTime = null;
+    let lastKnownSrc = '';
     let mediaBindingDirty = true;
     let mediaCleanup = [];
     let wheelInstalled = false;
@@ -610,6 +613,18 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
+    function continuousPlayerSwap() {
+      if (!media || lastKnownTime === null || !lastKnownSrc) return false;
+      const at = Number(media.currentTime);
+      const src = media.currentSrc;
+      return Number.isFinite(at)
+        && at > UNCONFIRMED_SEEK_GUARD_SECONDS
+        && Math.abs(at - lastKnownTime) <= SWAP_CONTINUITY_SECONDS
+        && typeof src === 'string'
+        && src.length > 0
+        && src === lastKnownSrc;
+    }
+
     function currentSongIdentity() {
       if (boundaryHoldId !== null) {
         // on the armed song until a genuine end or source change releases it.
@@ -621,7 +636,12 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
       const pushedForKey = songKeyFrom(pageSongHref);
       if (fromUrl === null) {
-        if (pushedForKey !== null) return { key: null, source: 'lost' };
+        if (pushedForKey !== null) {
+          if (pushedForKey === session.songKey && continuousPlayerSwap()) {
+            return { key: session.songKey, source: 'lost' };
+          }
+          return { key: null, source: 'lost' };
+        }
         return { key: pageSongId, source: pageSongId === null ? 'blip' : 'push' };
       }
       if (pushedForKey !== fromUrl) {
@@ -929,6 +949,9 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
 
     function detachMedia() {
       if (media) {
+        const at = Number(media.currentTime);
+        if (Number.isFinite(at) && at > 0) lastKnownTime = at;
+        lastKnownSrc = typeof media.currentSrc === 'string' ? media.currentSrc : '';
         for (const listener of mediaCleanup) {
           try {
             media.removeEventListener(listener.type, listener.handler);
