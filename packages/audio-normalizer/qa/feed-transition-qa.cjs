@@ -203,9 +203,21 @@ function main() {
   push('DUP delayed-dup', 'fields changed=' + dupChanged.length + (dupChanged.length ? ' [' + dupChanged.join(',') + ']' : ''), '0', dupChanged.length === 0, 'gen 7 replayed + gen 6 after resume');
   procDup.port.onmessage({ data: { type: 'reset-program', generation: 8 } });
   const afterNew = dupSnapshot();
-  const newApplied = afterNew.integratedLufs === -Infinity && afterNew.hasGated === false &&
+  // A new generation clears the per-program state and the ACTIVE gain-path
+  // measurement, while the feed-session anchor is retained and still reported
+  // (spec addendum A4: measurement carries within a tab's feed session; gain
+  // re-derives). The pre-carryover assertion pinned the reported integrated to
+  // -Infinity; the carried anchor makes that a defect, not a pass. The gain-path
+  // fields (integratedLufs / hasGated / blockCount) must clear, or the carried
+  // anchor would leak into the AGC reference and defeat the F3 onset cut.
+  const carriedOk = Number.isFinite(procDup.carriedIntegratedLufs) && procDup.carriedBlockCount > 0
+    && Number.isFinite(procDup.reportedIntegratedLufs());
+  const newApplied = carriedOk && afterNew.integratedLufs === -Infinity && afterNew.hasGated === false &&
     afterNew.fastCount === 0 && afterNew.blockCount === 0 && afterNew.onsetCutDb === 0 && afterNew.warm === false;
-  push('DUP new gen applies', 'cleared=' + (newApplied ? 'yes' : 'no'), 'yes', newApplied, 'gen 8');
+  push('DUP new gen applies', 'program state cleared, anchor carried=' + (newApplied ? 'yes' : 'no')
+    + ' (carried=' + procDup.carriedIntegratedLufs + ' carriedBlocks=' + procDup.carriedBlockCount
+    + ' reported=' + procDup.reportedIntegratedLufs() + ' activeIntegrated=' + afterNew.integratedLufs
+    + ' fastCount=' + afterNew.fastCount + ' warm=' + afterNew.warm + ')', 'yes', newApplied, 'gen 8');
 
   const procN = new Proc();
   procN.port.onmessage({ data: { type: 'set-gain-db', gainDb: 0 } });

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.12] - 2026-12-09
+
+- Fix: applied-vs-declared true-peak guard separated (min of declared and guard), with a harness assert.
+- Fix: ONSET bound uses settled-proximity semantics, with an independent 1 s gate and can-fail proofs.
+- Fix: cold-path slew-limited raise, so a 5 s quiet clip reaches target by 2.0 s.
+- Fix: lock-filter AGC compensation.
+- Fix: double-reset anchor carry.
+- Add: +30 dB ceiling with a boundary test.
+- Docs: README and SPEC numbers corrected to -16 LUFS.
+- CI: harness wired into CI with a pinned ffmpeg assert.
+- QA: substantiation lines printed for quiet-clip and double-reset.
+- Fix: report JSON key names corrected.
+- Fix: telemetry line derived from computed values.
+
 ## [5.9.11] - 2026-12-08
 
 - Normalize page-hook.js line endings to LF; no runtime behavior change.

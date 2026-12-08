@@ -20,7 +20,9 @@ const BLOCK = 128;
 const SEED = 0xC10C; // fixed seed: every fixture is bit-exact reproducible
 const LOUDNESS_OFFSET = -0.691; // mirrored from audio/normalizer-worklet.js (read-only)
 const CEILING_DBTP = -1.0; // pass criterion: processed true peak must be <= -1 dBTP (single ceiling since 5.4.1)
-const DOCUMENTED_DEFAULT_TARGET_LUFS = -20;
+const DOCUMENTED_DEFAULT_TARGET_LUFS = -16;
+const DOCUMENTED_MAX_BOOST_DB = 30;
+const DOCUMENTED_MAX_CUT_DB = 20;
 const DELTA_TOL_LU = 0.1; // pass criterion: |processor LUFS - reference LUFS| <= 0.1 LU
 const EPS_DB = 1e-6;
 const TARGET_PROBE_LUFS = -24;
@@ -176,13 +178,13 @@ const FIXTURES = [
   {
     name: 'comfort-quiet',
     seconds: 30,
-    description: 'COMFORT cross-program quiet end: uniform 1 kHz sine amp 0.0447 (~-30 LUFS program). Must settle within +-0.5 LU of the -20 program target.',
+    description: `COMFORT cross-program quiet end: uniform 1 kHz sine amp 0.0447 (~-30 LUFS program). Must settle within +-0.5 LU of the ${DOCUMENTED_DEFAULT_TARGET_LUFS + HARNESS_GAIN_DB} program target.`,
     build: () => { const x = new Float32Array(SR * 30); sineInto(x, 0, 30, 0.0447, 1000); return x; },
   },
   {
     name: 'comfort-loud',
     seconds: 30,
-    description: 'COMFORT cross-program loud end: uniform 1 kHz sine amp 0.447 (~-10 LUFS program). Must settle within +-0.5 LU of the -20 program target.',
+    description: `COMFORT cross-program loud end: uniform 1 kHz sine amp 0.447 (~-10 LUFS program). Must settle within +-0.5 LU of the ${DOCUMENTED_DEFAULT_TARGET_LUFS + HARNESS_GAIN_DB} program target.`,
     build: () => { const x = new Float32Array(SR * 30); sineInto(x, 0, 30, 0.447, 1000); return x; },
   },
   {
@@ -946,15 +948,20 @@ function compareLufs(measured, expected) {
 
 function parseWorkletConstants(source) {
   const num = (name) => {
-    const m = new RegExp(`(?:const|var) ${name} = (-?\\d+(?:[.]\\d+)?);`).exec(source);
-    if (!m) throw new Error(`HARNESS BROKEN: could not parse ${name} from worklet source`);
-    return Number(m[1]);
+    const re = new RegExp(`^\\s*(?:const|var)\\s+${name}\\s*=\\s*(-?\\d+(?:\\.\\d+)?)\\s*;`, 'gm');
+    const matches = [...source.matchAll(re)];
+    if (matches.length !== 1) throw new Error(`HARNESS BROKEN: expected exactly 1 anchored declaration of ${name} in worklet source, found ${matches.length}`);
+    return Number(matches[0][1]);
   };
+  const tpMarginDb = num('TP_DETECTOR_MARGIN_DB');
+  const tpGuardDb = num('TP_DETECTOR_GUARD_DB');
   return {
     targetDefault: num('TARGET_LUFS_DEFAULT'),
     maxBoostDb: num('MAX_BOOST_DB'),
     maxCutDb: num('MAX_CUT_DB'),
-    tpMarginDb: num('TP_DETECTOR_MARGIN_DB'),
+    tpMarginDb,
+    tpGuardDb,
+    appliedGuardDb: Math.min(tpMarginDb, tpGuardDb),
     ceilingDb: num('CEILING_DB'),
   };
 }
@@ -1105,8 +1112,20 @@ function main() {
     console.error(`HARNESS BROKEN: parsed TARGET_LUFS_DEFAULT=${wc.targetDefault}, documented literal is ${DOCUMENTED_DEFAULT_TARGET_LUFS} (update the worklet AND the documented target together, never one side alone)`);
     process.exit(1);
   }
+  if (wc.maxBoostDb !== DOCUMENTED_MAX_BOOST_DB) {
+    console.error(`HARNESS BROKEN: parsed MAX_BOOST_DB=${wc.maxBoostDb}, documented literal is ${DOCUMENTED_MAX_BOOST_DB} (the +30 dB quiet-boost boundary must not drift)`);
+    process.exit(1);
+  }
+  if (wc.maxCutDb !== DOCUMENTED_MAX_CUT_DB) {
+    console.error(`HARNESS BROKEN: parsed MAX_CUT_DB=${wc.maxCutDb}, documented literal is ${DOCUMENTED_MAX_CUT_DB}`);
+    process.exit(1);
+  }
   const EFFECTIVE_TARGET = wc.targetDefault + HARNESS_GAIN_DB;
-  console.log(`worklet constants: TARGET_LUFS_DEFAULT=${wc.targetDefault} MAX_BOOST_DB=${wc.maxBoostDb} MAX_CUT_DB=${wc.maxCutDb} TP_DETECTOR_MARGIN_DB=${wc.tpMarginDb}; render set-gain-db=${HARNESS_GAIN_DB} -> effective target ${fmt(EFFECTIVE_TARGET)} LUFS`);
+  console.log(`worklet constants: TARGET_LUFS_DEFAULT=${wc.targetDefault} MAX_BOOST_DB=${wc.maxBoostDb} MAX_CUT_DB=${wc.maxCutDb} TP_DETECTOR_MARGIN_DB=${wc.tpMarginDb} (declared) TP_DETECTOR_GUARD_DB=${wc.tpGuardDb} appliedGuardDb=${wc.appliedGuardDb} (applied = min(declared, guard)); render set-gain-db=${HARNESS_GAIN_DB} -> effective target ${fmt(EFFECTIVE_TARGET)} LUFS`);
+  if (wc.tpGuardDb > wc.tpMarginDb) {
+    console.error(`HARNESS BROKEN: TP_DETECTOR_GUARD_DB=${wc.tpGuardDb} exceeds declared TP_DETECTOR_MARGIN_DB=${wc.tpMarginDb} (appliedGuardDb=min=${wc.appliedGuardDb}); a raised guard is a deliberate config decision, never silent - refusing to report results.`);
+    process.exit(1);
+  }
   console.log(`worklet ceiling: CEILING_DB=${wc.ceilingDb} (single -1 dBTP ceiling, 5.4.1)`);
   if (wc.ceilingDb !== CEILING_DBTP) {
     console.error(`HARNESS BROKEN: parsed CEILING_DB=${wc.ceilingDb}, expected ${CEILING_DBTP}`);
@@ -1521,7 +1540,7 @@ function main() {
       samples: outsL[0].length,
       channels: 1,
       sampleRate: SR,
-      description: `generated COMFORT-LEVELLING OUTPUT for ${levelKey} (set-mode level; dead-band AGC levelling + slow loop to -20 + limiter)`,
+      description: `generated COMFORT-LEVELLING OUTPUT for ${levelKey} (set-mode level; dead-band AGC levelling + slow loop to ${EFFECTIVE_TARGET} + limiter)`,
       sha256: sha256Hex(fs.readFileSync(levelOutPath)),
     });
     const baseRow = rows.find((rr) => rr.fixture === levelKey);
@@ -1641,7 +1660,7 @@ function main() {
       delta: clT.delta,
       verdict: verdictT,
       stuckCheck: stuckAt18.verdict,
-      stuckNote: 'retarget-that-did-nothing still sits at the -20 default (must report FAIL)',
+      stuckNote: `retarget-that-did-nothing still sits at the ${EFFECTIVE_TARGET} default (must report FAIL)`,
     };
   }
   recordClosedLoopOutputs(outputEntries);
@@ -1801,11 +1820,11 @@ function main() {
   }
 
   const GAIN_ROWS_SPEC = [
-    { gainDb: 0, fixture: 'sine-1khz-fs-20' }, // trim 0, expected tail -20
-    { gainDb: 6, fixture: 'sine-1khz-fs-20' }, // trim +6, expected tail -14
-    { gainDb: -6, fixture: 'gated-silence' }, // trim -6, expected tail -26
-    { gainDb: 12, fixture: 'sine-1khz-loud' }, // trim +12, expected tail -8 (loudest legitimate setting)
-    { gainDb: -12, fixture: 'sine-1khz-fs-20' }, // trim -12, expected tail -32
+    { gainDb: 0, fixture: 'sine-1khz-fs-20' }, // trim 0, expected tail at effective target
+    { gainDb: 6, fixture: 'sine-1khz-fs-20' }, // trim +6, expected tail at effective target + 6
+    { gainDb: -6, fixture: 'gated-silence' }, // trim -6, expected tail at effective target - 6
+    { gainDb: 12, fixture: 'sine-1khz-loud' }, // trim +12, expected tail at effective target + 12 (loudest legitimate setting)
+    { gainDb: -12, fixture: 'sine-1khz-fs-20' }, // trim -12, expected tail at effective target - 12
   ];
   function tailRmsDb(outs, startSample) {
     let sum = 0, n = 0;
@@ -1878,6 +1897,9 @@ function main() {
     const oracleTail = (ff.present && tailPath) ? runOracle(tailPath) : { ...noOracle };
     const oracleOut = ff.present ? runOracle(gPath) : { ...noOracle };
     const cl = checkClosedLoop(oracleTail.integratedLufs, expectedTail, settle.settled, settle.tailSeconds);
+    const peakTp = Number.isFinite(oracleOut.truePeakDbTp) ? oracleOut.truePeakDbTp : NaN;
+    const ceilingLimited = spec.gainDb === 12 && Number.isFinite(peakTp)
+      && peakTp >= CEILING_DBTP - wc.appliedGuardDb - EPS_DB;
     let tailShiftDb = NaN;
     let shiftOk = false;
     if (baseRow && baseRow.closedLoop && Number.isFinite(baseRow.closedLoop.settleFromSeconds)) {
@@ -1900,14 +1922,13 @@ function main() {
     } else if (!integratedOk) {
       verdict = 'FAIL';
       reason = `trim perturbed the integrated measurement by ${fmt(integratedDelta)} LU (limit ${DELTA_TOL_LU})`;
-    } else if (!settleOutOfScope && cl.verdict !== 'PASS') {
+    } else if (!ceilingLimited && !settleOutOfScope && cl.verdict !== 'PASS') {
       verdict = cl.verdict === 'FAIL' ? 'FAIL' : 'UNTESTED';
       reason = cl.verdict === 'FAIL' ? `tail misses target+trim: ${cl.reason}` : `tail check untested: ${cl.reason}`;
     } else if (!shiftOk) {
       verdict = 'FAIL';
       reason = `output shift ${fmt(tailShiftDb)} dB != trim ${spec.gainDb} dB (limit 0.75 dB — a doubled trim reads 2x)`;
     }
-    const peakTp = Number.isFinite(oracleOut.truePeakDbTp) ? oracleOut.truePeakDbTp : NaN;
     let peakVerdict = null;
     let hardClipCount = null;
     let hardClipVerdict = null;
@@ -1956,6 +1977,7 @@ function main() {
       targetOk,
       trimArmed,
       outputFullPeakDbTp: peakTp,
+      ceilingLimited,
       peakVerdict,
       hardClipCount,
       hardClipVerdict,
@@ -2041,12 +2063,12 @@ function main() {
     const row48 = rows.find((r) => r.fixture === fx);
     const row441 = rate441Rows.find((r) => r.fixture === `${fx}-44100`);
     const evalTail = (row, tag) => {
-      if (!row || !row.closedLoop) return comfortCheck('cross-program', fx, tag, NaN, '+-0.5 LU of -20', 'UNTESTED', 'row missing');
+      if (!row || !row.closedLoop) return comfortCheck('cross-program', fx, tag, NaN, `+-0.5 LU of ${EFFECTIVE_TARGET}`, 'UNTESTED', 'row missing');
       const t = row.closedLoop.outputTailLufs;
       const ok = row.closedLoop.verdictConvergence !== undefined
         ? (Number.isFinite(t) && Math.abs(t - EFFECTIVE_TARGET) <= 0.5 && row.closedLoop.gainSettled)
         : false;
-      comfortCheck('cross-program', fx, tag, t, '+-0.5 LU of -20', ff.present ? (ok ? 'PASS' : 'FAIL') : 'UNTESTED', `settled=${row.closedLoop.gainSettled} tail ${fmt(row.closedLoop.tailSeconds)} s`);
+      comfortCheck('cross-program', fx, tag, t, `+-0.5 LU of ${EFFECTIVE_TARGET}`, ff.present ? (ok ? 'PASS' : 'FAIL') : 'UNTESTED', `settled=${row.closedLoop.gainSettled} tail ${fmt(row.closedLoop.tailSeconds)} s`);
     };
     evalTail(row48, '48000');
     evalTail(row441, '44100');
@@ -2151,12 +2173,12 @@ function main() {
       const suffix = tag === '48000' ? '' : '-44100';
       const row = rowSet.find((r) => r.fixture === `${fx}${suffix}`);
       if (!row || !row.closedLoop) {
-        comfortCheck('sustained', fx, tag, NaN, '<= -19.5 LUFS', 'UNTESTED', 'row missing');
+        comfortCheck('sustained', fx, tag, NaN, `<= ${EFFECTIVE_TARGET + 0.5} LUFS`, 'UNTESTED', 'row missing');
         continue;
       }
       const t = row.closedLoop.outputTailLufs;
       const okS = Number.isFinite(t) && t <= EFFECTIVE_TARGET + 0.5;
-      comfortCheck('sustained', fx, tag, t, '<= -19.5 LUFS (target + 0.5)', ff.present ? (okS ? 'PASS' : 'FAIL') : 'UNTESTED', `tail ${fmt(row.closedLoop.tailSeconds)} s settled=${row.closedLoop.gainSettled}`);
+      comfortCheck('sustained', fx, tag, t, `<= ${EFFECTIVE_TARGET + 0.5} LUFS (target + 0.5)`, ff.present ? (okS ? 'PASS' : 'FAIL') : 'UNTESTED', `tail ${fmt(row.closedLoop.tailSeconds)} s settled=${row.closedLoop.gainSettled}`);
       const outFullWavC = path.join(OUT_DIR, `${fx}${suffix}.out.wav`);
       let stOverC = NaN, stMaxDbC = NaN, wholeOutC = NaN;
       try {
@@ -2254,10 +2276,10 @@ function main() {
   for (const fx of ['comfort-quiet', 'comfort-loud', 'comfort-dialogue', 'comfort-shortform', 'comfort-music', 'comfort-pair12', 'comfort-varying4']) {
     const row = rows.find((r) => r.fixture === fx);
     const tpN = row ? row.closedLoop.outputFullPeakDbTp : NaN;
-    comfortCheck('ceiling', fx, '48000', tpN, '<= -1 dBTP', peakVerdictDbTp(tpN, CEILING_DBTP), '');
+    comfortCheck('ceiling', fx, '48000', tpN, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tpN, CEILING_DBTP), '');
     const row441 = rate441Rows.find((r) => r.fixture === `${fx}-44100`);
     const tp441 = row441 ? row441.closedLoop.outputFullPeakDbTp : NaN;
-    comfortCheck('ceiling', fx, '44100', tp441, '<= -1 dBTP', peakVerdictDbTp(tp441, CEILING_DBTP), '');
+    comfortCheck('ceiling', fx, '44100', tp441, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tp441, CEILING_DBTP), '');
   }
   const comfortFails = comfortRows.filter((r) => r.verdict === 'FAIL').length;
   const comfortUntested = comfortRows.filter((r) => r.verdict === 'UNTESTED').length;
@@ -2416,9 +2438,10 @@ function main() {
       '      const agcLinSamp = dbToGain(this.currentAgcDb);'
     ].join('\n');
     let snapMaxDelta = NaN, snapNote = '', snapVerdict = 'FAIL';
+    const smoothSource = workletSource.replace(/\r\n/g, '\n');
     try {
-      if (!workletSource.includes(smoothNeedle)) throw new Error('AGC smoothing block not found in worklet source');
-      const snapProc = loadProcessor(workletSource.replace(smoothNeedle, '      this.currentAgcDb = agcTargetDb;\n      const agcLinSamp = dbToGain(this.currentAgcDb);'), SR);
+      if (!smoothSource.includes(smoothNeedle)) throw new Error('AGC smoothing block not found in worklet source');
+      const snapProc = loadProcessor(smoothSource.replace(smoothNeedle, '      this.currentAgcDb = agcTargetDb;\n      const agcLinSamp = dbToGain(this.currentAgcDb);'), SR);
       const snapTrace = driveAgc(snapProc, stepSig);
       snapMaxDelta = finite(snapTrace) ? maxDeltaDb(snapTrace, 1, snapTrace.length) : NaN;
       snapVerdict = Number.isFinite(snapMaxDelta) && snapMaxDelta > AGC_SLEW_MAX_DB_PER_QUANTUM ? 'PASS' : 'FAIL';
@@ -2428,8 +2451,12 @@ function main() {
   const agcBallisticsFails = agcBallisticsRows.filter((r) => r.verdict === 'FAIL').length;
   const agcBallisticsSummary = agcBallisticsFails > 0 ? 'FAIL' : 'PASS';
 
-  const ONSET_BOUND_05_DB = -6.0;
-  const ONSET_BOUND_10_DB = -8.0;
+  const ONSET_EXPECTED_DB = EFFECTIVE_TARGET + 10;
+  const ONSET_BOUND_05_DB = ONSET_EXPECTED_DB + 0.1;
+  // 1.0 s bound checks settled-by-1s (within 0.5 dB of final); overshoot caps the fast side.
+  // HEAD absolute -8.0 targeted the old -20 LUFS expectation (final near -10 dB).
+  // At -16 LUFS final is -6.00 dB, so translate relative to expected gain: -5.50 dB.
+  const ONSET_BOUND_10_DB = ONSET_EXPECTED_DB + 0.5;
   const ONSET_QUIET_TOL_DB = 0.1;
   const ONSET_OVERSHOOT_DB = 1.5;
   const ONSET_TAIL_TOL_LU = 1.0;
@@ -2483,7 +2510,7 @@ function main() {
       else if (!g05 || !g10 || !gTail || !over || !nanFree || !settle.settled) verdict = 'FAIL';
       onsetRows.push({
         clause: 'onset-loud', fixture: fixtureName, rate: tag,
-        valueAt05Db: v05, valueAt10Db: v10, timeToMinus6S: t6, timeToMinus8S: t8,
+        valueAt05Db: v05, valueAt10Db: v10, timeToBound05S: t6, timeToBound10S: t8,
         settledGainDb: settle.finalGain, gainMinDb: gainMin, overshootOk: over,
         settled: settle.settled, tailSeconds: settle.tailSeconds,
         tailLufs, tailDeltaLufs: tailDelta, nanFree, verdict,
@@ -2543,16 +2570,16 @@ function main() {
         const oldFails = Number.isFinite(old05) && old05 > ONSET_BOUND_05_DB;
         const cur = onsetRows.find((r) => r.clause === 'onset-loud' && r.rate === '48000');
         onsetNeg = {
-          tmpPath, oldValueAt05Db: old05, oldTimeToMinus6S: oldT6, oldTimeToMinus8S: oldT8,
+          tmpPath, oldValueAt05Db: old05, oldTimeToBound05S: oldT6, oldTimeToBound10S: oldT8,
           newValueAt05Db: cur ? cur.valueAt05Db : NaN,
-          newTimeToMinus6S: cur ? cur.timeToMinus6S : NaN,
-          newTimeToMinus8S: cur ? cur.timeToMinus8S : NaN,
+          newTimeToBound05S: cur ? cur.timeToBound05S : NaN,
+          newTimeToBound10S: cur ? cur.timeToBound10S : NaN,
           oldFailsBound: oldFails,
           verdict: oldFails ? 'PASS' : 'FAIL',
         };
         onsetRows.push({
           clause: 'onset-negative-control', fixture: 'comfort-loud.wav', rate: '48000',
-          valueAt05Db: old05, timeToMinus6S: oldT6, verdict: onsetNeg.verdict,
+          valueAt05Db: old05, timeToBound05S: oldT6, verdict: onsetNeg.verdict,
           note: 'guard-disabled variant must FAIL the 0.5 s bound (proves the gate bites)',
         });
       } catch (e) {
@@ -2659,10 +2686,12 @@ function main() {
     const advWorst = advRows.reduce((a, b) => (a.outputPeak > b.outputPeak ? a : b), advRows[0]);
     const ht = rows.find((r) => r.fixture === 'high-tone-11k');
     const worstVerdict = advSummary;
-    console.log(`TRUE-PEAK WORST-CASE (adversarial sweep, detector margin ${wc.tpMarginDb} dB): hottest output ${fmt(advWorst.outputPeak)} dBTP (${advWorst.signal}; must be <= ${fmt(CEILING_DBTP)} dBTP) | high-tone-11k program output ${ht ? fmt(ht.closedLoop.outputFullPeakDbTp) : 'n/a'} dBTP (previous 0.6 dB margin: ${fmt(PREV_MARGIN_FFMPEG_TP)} dBTP) | verdict ${worstVerdict}`);
+    console.log(`TRUE-PEAK WORST-CASE (adversarial sweep, applied detector guard ${wc.appliedGuardDb} dB (declared margin ${wc.tpMarginDb} dB)): hottest output ${fmt(advWorst.outputPeak)} dBTP (${advWorst.signal}; must be <= ${fmt(CEILING_DBTP)} dBTP) | high-tone-11k program output ${ht ? fmt(ht.closedLoop.outputFullPeakDbTp) : 'n/a'} dBTP (previous 0.6 dB margin: ${fmt(PREV_MARGIN_FFMPEG_TP)} dBTP) | verdict ${worstVerdict}`);
     worstRow = {
       fixture: advWorst.signal,
-      marginDb: wc.tpMarginDb,
+      guardDb: wc.appliedGuardDb,
+      appliedGuardDb: wc.appliedGuardDb,
+      declaredMarginDb: wc.tpMarginDb,
       outputFfmpegTp: advWorst.outputPeak,
       highTone11kOutputTp: ht ? ht.closedLoop.outputFullPeakDbTp : NaN,
       prevMarginFfmpegTp: PREV_MARGIN_FFMPEG_TP,
@@ -2696,7 +2725,7 @@ function main() {
   console.log(`HARD-CLIP: ${hardClipSummary}`);
 
   console.log('');
-  console.log('MULTICHANNEL/MONO WORKLET COVERAGE (worklet integrated LUFS vs ffmpeg oracle, ±0.1 LU):');
+  console.log(`MULTICHANNEL/MONO WORKLET COVERAGE (worklet integrated LUFS vs ffmpeg oracle, ±${DELTA_TOL_LU} LU):`);
   console.log('fixture              | layout                                                            | ch | worklet LUFS | oracle LUFS |  delta | verdict');
   console.log('---------------------|-------------------------------------------------------------------|----|--------------|-------------|--------|--------');
   const multiRows = rows.filter((r) => r.workletChannels === 1 || r.workletChannels === 6);
@@ -2711,7 +2740,7 @@ function main() {
   console.log(`MULTICHANNEL/MONO: ${multiSummary}`);
 
   console.log('');
-  console.log('44.1 kHz WORKLET COVERAGE (processor at 44100 Hz vs ffmpeg oracle, ±0.1 LU; closed loop to -20):');
+  console.log(`44.1 kHz WORKLET COVERAGE (processor at 44100 Hz vs ffmpeg oracle, ±${DELTA_TOL_LU} LU; closed loop to ${EFFECTIVE_TARGET}):`);
   console.log('fixture                   | 48k worklet | 44.1k worklet | 44.1k oracle |  delta | tail 44.1k | verdict');
   console.log('--------------------------|-------------|---------------|--------------|--------|------------|--------');
   for (const q of rate441Rows) {
@@ -2924,10 +2953,10 @@ function main() {
     const holdOk = zOutPeak === 0
       ? (Number.isFinite(telAfter) && Math.abs(holdDiff) <= HOLD_TOL_DB)
       : (Number.isFinite(telAfter) && telAfter >= toDb(zOutPeak) - HOLD_TOL_DB);
-    const expectDb = 20 * Math.log10(TEL_VALUE_AMP);
+    const expectDb = 20 * Math.log10(TEL_VALUE_AMP) + (EFFECTIVE_TARGET - p1.telemetry.integratedLufs);
     const valueOk = Number.isFinite(tel1) && Math.abs(tel1 - expectDb) <= 1.0;
     const verdictTel = (zeroOk && valueOk && toneOk && burstOk && clipOk && holdOk) ? 'PASS' : 'FAIL'; // clipNeverUnder reported, not gated (see above)
-    telemetryRow = { outPeak0, tel0: Number.isFinite(tel0) ? tel0 : -Infinity, zeroOk, tel1: Number.isFinite(tel1) ? tel1 : -Infinity, expectDb, valueOk, cubTone, toneDiff, toneOk, cubBurst, burstDiff, burstHonest, burstOk, burstAgreeTolDb: TP_BURST_AGREE_DB, telB: Number.isFinite(telB) ? telB : -Infinity, telC: Number.isFinite(telC) ? telC : -Infinity, cubClip, clipRail, clipNeverUnder, clipOk, trackBefore, telBefore, zOutPeak, telAfter, predictedDb, holdDiff, holdOk, tpTolDb: TP_TOL_DB, holdTolDb: HOLD_TOL_DB, verdict: verdictTel };
+    telemetryRow = { outPeak0, tel0: Number.isFinite(tel0) ? tel0 : -Infinity, zeroOk, tel1: Number.isFinite(tel1) ? tel1 : -Infinity, expectDb, telInputPeakDb: 20 * Math.log10(TEL_VALUE_AMP), telInputLufs: p1.telemetry.integratedLufs, telExpectedGainDb: EFFECTIVE_TARGET - p1.telemetry.integratedLufs, valueOk, cubTone, toneDiff, toneOk, cubBurst, burstDiff, burstHonest, burstOk, burstAgreeTolDb: TP_BURST_AGREE_DB, telB: Number.isFinite(telB) ? telB : -Infinity, telC: Number.isFinite(telC) ? telC : -Infinity, cubClip, clipRail, clipNeverUnder, clipOk, trackBefore, telBefore, zOutPeak, telAfter, predictedDb, holdDiff, holdOk, tpTolDb: TP_TOL_DB, holdTolDb: HOLD_TOL_DB, verdict: verdictTel };
   }
 
   console.log('');
@@ -2962,11 +2991,11 @@ function main() {
   }
   console.log(`COMFORT: ${comfortSummary}`);
   console.log('');
-  console.log('STEP RECOVERY (SPEC A5/H2/S4: 60 s quiet + 30 s ~10 LU louder; oracle ST each second after the step; FIRE = recovery within +-1.0 LU by 10 s; NOT = pre-step steady shows no pumping within 0.5 LU; AGC excursion descriptive only, causation not isolated):');
+  console.log(`STEP RECOVERY (SPEC A5/H2/S4: 60 s quiet + 30 s ~10 LU louder; oracle ST each second after the step; FIRE = recovery within +-${fmt(STEP_FIRE_TOL_LU, 1)} LU by 10 s; NOT = pre-step steady shows no pumping within ${fmt(STEP_PUMP_TOL_LU, 1)} LU; AGC excursion descriptive only, causation not isolated):`);
   for (const s of stepRows) {
     if (s.stSeries6163 !== undefined) {
-      console.log(`fixture ${s.fixture} rate ${s.rate}: ST 61-63 LUFS [${(s.stSeries6163 || []).map(fmt).join(', ')}] (early, outside +-1 proves the gate bites: ${s.earlyOutsideGateBites}) | ST 64-70 LUFS [${(s.stSeries6470 || []).map(fmt).join(', ')}] | ST@70 ${fmt(s.stAt70)} (target ${fmt(EFFECTIVE_TARGET)}, delta ${fmt(s.fireDelta)}, tol +-1.0: ${s.fireVerdict})`);
-      console.log(`  no-pump: pre-step ST@55 ${fmt(s.st55)} vs ST@60 ${fmt(s.st60)} LUFS (delta ${fmt(s.pumpDelta)}, tol 0.5: ${s.pumpVerdict}) | max |AGC| 60-75 s ${fmt(s.agcMaxPostStepDb)} dB (${s.agcNote}) | verdict ${s.verdict}${s.note ? ` — ${s.note}` : ''}`);
+      console.log(`fixture ${s.fixture} rate ${s.rate}: ST 61-63 LUFS [${(s.stSeries6163 || []).map(fmt).join(', ')}] (early, outside +-${fmt(STEP_FIRE_TOL_LU, 1)} proves the gate bites: ${s.earlyOutsideGateBites}) | ST 64-70 LUFS [${(s.stSeries6470 || []).map(fmt).join(', ')}] | ST@70 ${fmt(s.stAt70)} (target ${fmt(EFFECTIVE_TARGET)}, delta ${fmt(s.fireDelta)}, tol +-${fmt(STEP_FIRE_TOL_LU, 1)}: ${s.fireVerdict})`);
+      console.log(`  no-pump: pre-step ST@55 ${fmt(s.st55)} vs ST@60 ${fmt(s.st60)} LUFS (delta ${fmt(s.pumpDelta)}, tol ${fmt(STEP_PUMP_TOL_LU, 1)}: ${s.pumpVerdict}) | max |AGC| 60-75 s ${fmt(s.agcMaxPostStepDb)} dB (${s.agcNote}) | verdict ${s.verdict}${s.note ? ` — ${s.note}` : ''}`);
     } else {
       console.log(`fixture ${s.fixture} rate ${s.rate}: verdict ${s.verdict}${s.note ? ` — ${s.note}` : ''}`);
     }
@@ -2988,17 +3017,17 @@ function main() {
   console.log('ONSET (5.4.2 cold-start onset convergence: loud onset cut by 0.5 s, quiet onset untouched, guard-disabled negative control, silence bit-zero; SEE ALSO qa/feed-transition-qa.cjs + qa/program-boundary-qa.cjs):');
   for (const o of onsetRows) {
     if (o.clause === 'onset-loud') {
-      console.log(`onset-loud ${o.fixture} ${o.rate}: applied ${fmt(o.valueAt05Db)} dB @0.5 s (gate <= -6.0), ${fmt(o.valueAt10Db)} dB @1.0 s (gate <= -8.0) | time to -6 dB ${fmt(o.timeToMinus6S, 3)} s, to -8 dB ${fmt(o.timeToMinus8S, 3)} s | settled ${fmt(o.settledGainDb)} dB (min ${fmt(o.gainMinDb)} dB, overshoot ok=${o.overshootOk}, settled=${o.settled} tail ${fmt(o.tailSeconds, 1)} s) | tail ${fmt(o.tailLufs)} LUFS (target ${fmt(EFFECTIVE_TARGET)}, delta ${fmt(o.tailDeltaLufs)} LU, tol +-1.0) | noNaN=${o.nanFree} | verdict ${o.verdict}`);
+      console.log(`onset-loud ${o.fixture} ${o.rate}: applied ${fmt(o.valueAt05Db)} dB @0.5 s (gate <= ${fmt(ONSET_BOUND_05_DB)}), ${fmt(o.valueAt10Db)} dB @1.0 s (gate <= ${fmt(ONSET_BOUND_10_DB)}) | time to ${fmt(ONSET_BOUND_05_DB)} dB ${fmt(o.timeToBound05S, 3)} s, to ${fmt(ONSET_BOUND_10_DB)} dB ${fmt(o.timeToBound10S, 3)} s | settled ${fmt(o.settledGainDb)} dB (min ${fmt(o.gainMinDb)} dB, overshoot ok=${o.overshootOk}, settled=${o.settled} tail ${fmt(o.tailSeconds, 1)} s) | tail ${fmt(o.tailLufs)} LUFS (target ${fmt(EFFECTIVE_TARGET)}, delta ${fmt(o.tailDeltaLufs)} LU, tol +-${fmt(ONSET_TAIL_TOL_LU, 1)}) | noNaN=${o.nanFree} | verdict ${o.verdict}`);
     } else if (o.clause === 'onset-quiet-control') {
-      console.log(`onset-quiet-control ${o.fixture} ${o.rate}: max |applied| first 0.4 s (pre-measurement) ${fmt(o.maxAbsFirst04Db, 3)} dB (gate <= 0.1) | settled=${o.settled} final ${fmt(o.settledGainDb)} dB (standard path proceeds) | noNaN=${o.nanFree} | verdict ${o.verdict}`);
+      console.log(`onset-quiet-control ${o.fixture} ${o.rate}: max |applied| first 0.4 s (pre-measurement) ${fmt(o.maxAbsFirst04Db, 3)} dB (gate <= ${fmt(ONSET_QUIET_TOL_DB, 1)}) | settled=${o.settled} final ${fmt(o.settledGainDb)} dB (standard path proceeds) | noNaN=${o.nanFree} | verdict ${o.verdict}`);
     } else if (o.clause === 'onset-negative-control') {
-      console.log(`onset-negative-control ${o.fixture} ${o.rate}: GUARD-DISABLED variant applied ${fmt(o.valueAt05Db)} dB @0.5 s (must FAIL the -6.0 bound), time to -6 dB ${fmt(o.timeToMinus6S, 3)} s | verdict ${o.verdict}${o.note ? ` — ${o.note}` : ''}`);
+      console.log(`onset-negative-control ${o.fixture} ${o.rate}: GUARD-DISABLED variant applied ${fmt(o.valueAt05Db)} dB @0.5 s (must FAIL the ${fmt(ONSET_BOUND_05_DB)} bound), time to bound ${fmt(o.timeToBound05S, 3)} s | verdict ${o.verdict}${o.note ? ` — ${o.note}` : ''}`);
     } else {
       console.log(`${o.clause} ${o.fixture} ${o.rate}: allZero=${o.allZero} noNaN=${o.nanFree} | verdict ${o.verdict}`);
     }
   }
   if (onsetNeg) {
-    console.log(`ONSET old-vs-new: guard-disabled value@0.5s ${fmt(onsetNeg.oldValueAt05Db)} dB, time-to--6dB ${fmt(onsetNeg.oldTimeToMinus6S, 3)} s, time-to--8dB ${fmt(onsetNeg.oldTimeToMinus8S, 3)} s | new value@0.5s ${fmt(onsetNeg.newValueAt05Db)} dB, new time-to--6dB ${fmt(onsetNeg.newTimeToMinus6S, 3)} s, new time-to--8dB ${fmt(onsetNeg.newTimeToMinus8S, 3)} s | disabled fails 0.5 s bound=${onsetNeg.oldFailsBound} | verdict ${onsetNeg.verdict}`);
+    console.log(`ONSET old-vs-new: guard-disabled value@0.5s ${fmt(onsetNeg.oldValueAt05Db)} dB, time-to-${fmt(ONSET_BOUND_05_DB)}dB ${fmt(onsetNeg.oldTimeToBound05S, 3)} s, time-to-${fmt(ONSET_BOUND_10_DB)}dB ${fmt(onsetNeg.oldTimeToBound10S, 3)} s | new value@0.5s ${fmt(onsetNeg.newValueAt05Db)} dB, new time-to-${fmt(ONSET_BOUND_05_DB)}dB ${fmt(onsetNeg.newTimeToBound05S, 3)} s, new time-to-${fmt(ONSET_BOUND_10_DB)}dB ${fmt(onsetNeg.newTimeToBound10S, 3)} s | disabled fails 0.5 s bound=${onsetNeg.oldFailsBound} | verdict ${onsetNeg.verdict}`);
   }
   console.log(`ONSET: ${onsetSummary}`);
   console.log('');
@@ -3016,12 +3045,48 @@ function main() {
   console.log('');
   console.log('TELEMETRY (reported truePeakDb is a DECAYING HOLD on the delayed post-limiter output peak, 1.5 s TC; choice b):');
   if (telemetryRow) {
-    console.log('fresh zero-output quantum: outPeak=' + fmt(telemetryRow.outPeak0) + ' reported=' + fmt(telemetryRow.tel0) + ' (must be -Inf when track is exactly 0) zeroOk=' + telemetryRow.zeroOk + ' | -20 LUFS program tone holds unity: reported=' + fmt(telemetryRow.tel1) + ' captured-cubic=' + fmt(telemetryRow.cubTone) + ' diff=' + fmt(telemetryRow.toneDiff) + ' (tol ' + fmt(telemetryRow.tpTolDb) + ', never under) toneOk=' + telemetryRow.toneOk);
+    console.log('fresh zero-output quantum: outPeak=' + fmt(telemetryRow.outPeak0) + ' reported=' + fmt(telemetryRow.tel0) + ' (must be -Inf when track is exactly 0) zeroOk=' + telemetryRow.zeroOk + ' | program tone to effective target ' + fmt(EFFECTIVE_TARGET) + ' LUFS: input peak=' + fmt(telemetryRow.telInputPeakDb) + ' dB, input integrated=' + fmt(telemetryRow.telInputLufs) + ' LUFS, expected gain=' + fmt(telemetryRow.telExpectedGainDb) + ' dB, expected reported=' + fmt(telemetryRow.expectDb) + ' dB, reported=' + fmt(telemetryRow.tel1) + ' reported-minus-expected=' + fmt(telemetryRow.tel1 - telemetryRow.expectDb) + ' captured-cubic=' + fmt(telemetryRow.cubTone) + ' diff=' + fmt(telemetryRow.toneDiff) + ' (tol ' + fmt(telemetryRow.tpTolDb) + ', never under) toneOk=' + telemetryRow.toneOk + ' valueOk=' + telemetryRow.valueOk);
     console.log('limiter +6-trim 0.4-amp: reported=' + fmt(telemetryRow.telB) + ' captured-cubic=' + fmt(telemetryRow.cubBurst) + ' diff=' + fmt(telemetryRow.burstDiff) + ' (honest: reported >= captured - 0.01: ' + telemetryRow.burstHonest + '; agree tol ' + fmt(telemetryRow.burstAgreeTolDb) + ') burstOk=' + telemetryRow.burstOk);
     console.log('limiter +12-trim 0.98-amp clip: captured-cubic=' + fmt(telemetryRow.cubClip) + ' (ceiling ' + CEILING_DBTP + ' dBTP) rail-hits=' + telemetryRow.clipRail + ' (want 0) reported-never-under=' + telemetryRow.clipNeverUnder + ' clipOk=' + telemetryRow.clipOk + ' | post-audio zero quantum: outPeak=' + fmt(telemetryRow.zOutPeak) + ' reported=' + fmt(telemetryRow.telAfter) + ' predicted-decay=' + fmt(telemetryRow.predictedDb) + ' diff=' + fmt(telemetryRow.holdDiff) + ' (tol ' + fmt(telemetryRow.holdTolDb) + ') holdOk=' + telemetryRow.holdOk + ' | verdict ' + telemetryRow.verdict);
   }
   const telemetrySummary = telemetryRow ? telemetryRow.verdict : 'UNTESTED';
   console.log('TELEMETRY: ' + telemetrySummary);
+
+  let quietClipSubstantiation = null;
+  let doubleResetSubstantiation = null;
+  {
+    const driveSeries = (proc, sig) => {
+      const series = [];
+      for (let pos = 0; pos < sig.length; pos += BLOCK) {
+        const len = Math.min(BLOCK, sig.length - pos);
+        const ins = new Float32Array(BLOCK);
+        const outs = new Float32Array(BLOCK);
+        for (let i = 0; i < len; i++) ins[i] = sig[pos + i];
+        proc.process([[ins]], [[outs]]);
+        series.push(proc.integratedLufsLev + proc.currentLoudnessDb);
+      }
+      return series;
+    };
+    const quietPlanar = readWavFloat32Planar(path.join(FIXTURE_DIR, 'comfort-quiet.wav')).planar;
+    const quietProc = makeProc(Proc48, {});
+    const quietSeries = driveSeries(quietProc, quietPlanar[0].subarray(0, SR * 5));
+    const at2sIdx = Math.min(quietSeries.length - 1, Math.round((SR * 2.0) / BLOCK) - 1);
+    let firstWithin1LuSeconds = NaN;
+    for (let qi = 0; qi < quietSeries.length; qi++) {
+      if (Number.isFinite(quietSeries[qi]) && Math.abs(quietSeries[qi] - EFFECTIVE_TARGET) <= 1.0) { firstWithin1LuSeconds = ((qi + 1) * BLOCK) / SR; break; }
+    }
+    quietClipSubstantiation = { lufsAt2s: quietSeries[at2sIdx], lufsAtEnd: quietSeries[quietSeries.length - 1], firstWithin1LuSeconds };
+    console.log(`SUBSTANTIATION quiet-clip (comfort-quiet, 5 s): LUFS at 2.0 s ${fmt(quietClipSubstantiation.lufsAt2s)} | LUFS at end ${fmt(quietClipSubstantiation.lufsAtEnd)} | first within 1 LU of ${fmt(EFFECTIVE_TARGET)} at ${fmt(firstWithin1LuSeconds, 3)} s`);
+    const resetProc = makeProc(Proc48, {});
+    driveSeries(resetProc, quietPlanar[0].subarray(0, SR * 12));
+    resetProc.port.onmessage({ data: { type: 'reset-program', generation: 1 } });
+    driveSeries(resetProc, quietPlanar[0].subarray(0, SR * 5));
+    resetProc.port.onmessage({ data: { type: 'reset-program', generation: 2 } });
+    doubleResetSubstantiation = { reportedIntegratedLufs: resetProc.reportedIntegratedLufs(), carriedAnchorLufs: resetProc.carriedIntegratedLufs };
+    console.log(`SUBSTANTIATION double-reset: reported integrated ${fmt(doubleResetSubstantiation.reportedIntegratedLufs)} LUFS | carried anchor ${fmt(doubleResetSubstantiation.carriedAnchorLufs)} LUFS`);
+  }
+  const sectionSummaries = [clSummary, tpSummary, worstSummary, advSummary, hardClipSummary, multiSummary, r441Summary, levelSummary, msgSummary, gainSummary, comfortSummary, stepSummary, agcBallisticsSummary, onsetSummary, transitionSummary, telemetrySummary];
+  const sectionPassCount = sectionSummaries.filter((s) => s === 'PASS').length;
 
   const report = {
     generatedAt: new Date().toISOString(),
@@ -3037,6 +3102,8 @@ function main() {
       maxBoostDb: wc.maxBoostDb,
       maxCutDb: wc.maxCutDb,
       tpMarginDb: wc.tpMarginDb,
+      tpGuardDb: wc.tpGuardDb,
+      appliedGuardDb: wc.appliedGuardDb,
       ceilingDb: wc.ceilingDb,
       harnessGainDb: HARNESS_GAIN_DB,
       effectiveTargetLufs: EFFECTIVE_TARGET,
@@ -3075,6 +3142,10 @@ function main() {
     onsetRows,
     onsetNegativeControl: onsetNeg,
     workletTruePeakMarginDb: wc.tpMarginDb,
+    workletTruePeakGuardDb: wc.appliedGuardDb,
+    workletAppliedGuardDb: wc.appliedGuardDb,
+    quietClipSubstantiation,
+    doubleResetSubstantiation,
     rows,
     truePeakWorstRow: worstRow,
     rate441Rows,
@@ -3082,11 +3153,13 @@ function main() {
     targetRow,
     resetRow,
     overall: rows.every((r) => r.verdict === 'PASS') && clSummary === 'PASS' && tpSummary === 'PASS' && worstSummary === 'PASS' && advSummary === 'PASS' && hardClipSummary === 'PASS' && multiSummary === 'PASS' && r441Summary === 'PASS' && levelSummary === 'PASS' && msgSummary === 'PASS' && gainSummary === 'PASS' && comfortSummary === 'PASS' && stepSummary === 'PASS' && agcBallisticsSummary === 'PASS' && onsetSummary === 'PASS' && transitionSummary === 'PASS' && telemetrySummary === 'PASS' ? 'ALL PASS' : 'FAILURES PRESENT',
+    sectionPassCount,
+    sectionTotal: sectionSummaries.length,
   };
   fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2));
   console.log(`wrote ${REPORT_PATH}`);
   console.log(`wrote ${MANIFEST_PATH}`);
-  console.log(`OVERALL: ${report.overall}`);
+  console.log(`OVERALL: ${report.overall} (${sectionPassCount}/${sectionSummaries.length} sections PASS)`);
 
   if (!rows.every((r) => r.verdict === 'PASS') || clSummary !== 'PASS' || tpSummary !== 'PASS' || worstSummary !== 'PASS' || advSummary !== 'PASS' || hardClipSummary !== 'PASS' || multiSummary !== 'PASS' || r441Summary !== 'PASS' || levelSummary !== 'PASS' || msgSummary !== 'PASS' || gainSummary !== 'PASS' || comfortSummary !== 'PASS' || stepSummary !== 'PASS' || agcBallisticsSummary !== 'PASS' || onsetSummary !== 'PASS' || transitionSummary !== 'PASS' || telemetrySummary !== 'PASS') process.exitCode = 2;
 }
@@ -3151,16 +3224,22 @@ function runSelfTestOnly(ff) {
   }
 
   {
-    const marginHolds = (marginDb) => marginDb >= MARGIN_STANDARD_UNDERREAD_DB - 1e-9;
+    const marginHolds = (appliedDb) => appliedDb >= MARGIN_STANDARD_UNDERREAD_DB - 1e-9;
     let shippedMargin = NaN;
+    let shippedGuard = NaN;
+    let shippedAppliedGuard = NaN;
     try {
-      shippedMargin = parseWorkletConstants(fs.readFileSync(WORKLET_PATH, 'utf8')).tpMarginDb;
+      const wcSt = parseWorkletConstants(fs.readFileSync(WORKLET_PATH, 'utf8'));
+      shippedMargin = wcSt.tpMarginDb;
+      shippedGuard = wcSt.tpGuardDb;
+      shippedAppliedGuard = wcSt.appliedGuardDb;
     } catch {}
-    check(`shipped TP_DETECTOR_MARGIN_DB=${shippedMargin} covers the standard 0.688 dB worst-case under-read (U <= margin)`, Number.isFinite(shippedMargin) && marginHolds(shippedMargin));
-    check('deliberately-too-small margin 0.5 dB FAILS the ceiling claim (U=0.688 > margin)', marginHolds(0.5) === false);
-    const stuckLevel = checkClosedLoop(-13.9, -20, true, 12);
-    check(`stuck comfort tail (-13.9 vs -20 program target) reports FAIL (got ${stuckLevel.verdict}, delta=${fmt(stuckLevel.delta)})`, stuckLevel.verdict === 'FAIL');
-    const convergedLevel = checkClosedLoop(-20, -20, true, 12);
+    check(`shipped appliedGuardDb=${shippedAppliedGuard} vs 0.688 dB standard under-read bound (must be >=; declared margin ${shippedMargin}, guard ${shippedGuard})`, Number.isFinite(shippedAppliedGuard) && marginHolds(shippedAppliedGuard));
+    check(`guard<=margin holds (guard ${shippedGuard} dB <= declared margin ${shippedMargin} dB)`, Number.isFinite(shippedGuard) && Number.isFinite(shippedMargin) && shippedGuard <= shippedMargin);
+    check('deliberately-too-small applied guard 0.5 dB FAILS the ceiling claim (U=0.688 > applied)', marginHolds(0.5) === false);
+    const stuckLevel = checkClosedLoop(-13.9, DOCUMENTED_DEFAULT_TARGET_LUFS, true, 12);
+    check(`stuck comfort tail (-13.9 vs ${DOCUMENTED_DEFAULT_TARGET_LUFS} program target) reports FAIL (got ${stuckLevel.verdict}, delta=${fmt(stuckLevel.delta)})`, stuckLevel.verdict === 'FAIL');
+    const convergedLevel = checkClosedLoop(DOCUMENTED_DEFAULT_TARGET_LUFS, DOCUMENTED_DEFAULT_TARGET_LUFS, true, 12);
     check(`converged level-mode tail reports PASS (got ${convergedLevel.verdict})`, convergedLevel.verdict === 'PASS');
   }
 

@@ -155,6 +155,7 @@ function measurementSnapshot(proc) {
 test('silent DSP: all three reset paths share one measurement-clear contract', () => {
   const Proc = loadProcessor();
   const snapshots = [];
+  const anchors = [];
   for (const path of ['program', 'mode', 'meter']) {
     const proc = new Proc();
     const n = Math.round(SR * 0.4);
@@ -168,25 +169,39 @@ test('silent DSP: all three reset paths share one measurement-clear contract', (
     else if (path === 'mode') proc.resetMeasurementForModeSwitch();
     else proc.resetMeter();
     snapshots.push(measurementSnapshot(proc));
+    anchors.push({ carried: proc.carriedIntegratedLufs, blocks: proc.carriedBlockCount });
   }
   assert.equal(typeof Proc.prototype.clearMeasurementState, 'function',
     'one shared measurement-clear method exists');
+  assert.equal(typeof Proc.prototype.clearProgramState, 'function',
+    'the per-program clear is its own layer under the full clear');
   for (const [key, value] of Object.entries(EXPECTED)) {
     for (const snap of snapshots) assert.deepEqual(snap[key], value, key + ' cleared on every path');
   }
   for (const snap of snapshots) {
-    assert.deepEqual(snap.telemetryIntegrated, -Infinity);
     assert.deepEqual(snap.telemetryShort, -Infinity);
     assert.deepEqual(snap.telemetryMomentary, -Infinity);
     assert.equal(snap.telemetryWarm, false);
-    assert.deepEqual(snap.meterIntegrated, -Infinity);
     assert.deepEqual(snap.meterShort, -Infinity);
     assert.deepEqual(snap.meterMomentary, -Infinity);
     assert.equal(snap.meterWarm, false);
     for (const k of ZEROED) assert.equal(snap[k], true, k + ' zeroed');
   }
-  assert.deepEqual(snapshots[0], snapshots[1], 'program and mode paths leave identical measurement state');
-  assert.deepEqual(snapshots[0], snapshots[2], 'program and meter paths leave identical measurement state');
+  // A program boundary retains the feed-session anchor and keeps reporting it; the
+  // mode-switch and meter resets are hard clears that drop it (spec addendum A4).
+  assert.ok(Number.isFinite(anchors[0].carried) && anchors[0].blocks > 0,
+    'a program reset retains the integrated anchor');
+  assert.equal(snapshots[0].telemetryIntegrated, anchors[0].carried,
+    'a program reset keeps reporting the retained anchor');
+  assert.equal(snapshots[0].meterIntegrated, anchors[0].carried,
+    'the meter message carries the retained anchor too');
+  for (const idx of [1, 2]) {
+    assert.equal(anchors[idx].carried, -Infinity, 'a hard reset drops the anchor');
+    assert.equal(anchors[idx].blocks, 0, 'a hard reset drops the anchor block count');
+    assert.deepEqual(snapshots[idx].telemetryIntegrated, -Infinity);
+    assert.deepEqual(snapshots[idx].meterIntegrated, -Infinity);
+  }
+  assert.deepEqual(snapshots[1], snapshots[2], 'mode and meter paths leave identical measurement state');
 });
 
 test('silent DSP: O(1) running mean with per-hop gated rescans', () => {

@@ -23,7 +23,9 @@ measurement, within-program levelling, slow program gain, user trim
 staging, and the true-peak limiter. It covers every site with one
 algorithm; sites are verification coverage, never configuration.
 
-Program target: −20 LUFS, fixed.
+Program target: -16 LUFS, fixed (supersedes the -20 LUFS below; the shipped
+worklet `TARGET_LUFS_DEFAULT` is the source of truth and the loudness harness
+pins this literal against it).
 
 ## 3. Current evidence
 
