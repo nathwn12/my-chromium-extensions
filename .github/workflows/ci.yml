@@ -239,6 +239,28 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         working-directory: packages/audio-normalizer
         run: node qa/program-boundary-qa.cjs
+      - name: Install ffmpeg (oracle for the loudness harness)
+        if: steps.scope.outputs.code == 'true'
+        # ffmpeg is NOT preinstalled on windows-2025 runners (checked against the
+        # runner-images Windows2025-Readme tool list), so it is installed here.
+        # Chocolatey is on the image; the version is pinned so the oracle cannot
+        # drift underneath the harness.
+        shell: pwsh
+        run: |
+          choco install ffmpeg --version=7.1.1 --no-progress -y
+          $ffVersion = (ffmpeg -version | Select-Object -First 1)
+          Write-Host $ffVersion
+          if ($ffVersion -notlike '*7.1.1*') { exit 1 }
+      - name: Loudness verify QA (worklet constant drift gate)
+        if: steps.scope.outputs.code == 'true'
+        working-directory: packages/audio-normalizer
+        # The harness compares the worklet against an ffmpeg ebur128 oracle and pins
+        # TARGET_LUFS_DEFAULT (-16) / CEILING_DB (-1) / MAX_BOOST_DB (30) /
+        # MAX_CUT_DB (20) against documented literals. It exits 1 on a constant
+        # mismatch and 2 on any FAIL or UNTESTED,
+        # so ffmpeg must be present: an absent oracle would turn every row UNTESTED
+        # and fail the job rather than silently pass.
+        run: node qa/loudness-verify.cjs
       - name: Scope
         if: always()
         run: |
