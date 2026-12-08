@@ -7,7 +7,7 @@ import {
   isPongOverdue,
   pickBestYoutubeTab,
 } from "../background.js";
-import { CLOCK_DETAILED, CLOCK_MINIMAL, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY, TOTALS_KEY } from "../config.js";
+import { CLOCK_DETAILED, CLOCK_MINIMAL, ENABLED_KEY, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, STATUS_KEY, TABS_KEY, TOTALS_KEY } from "../config.js";
 
 function fakeChrome() {
   const listeners = { message: [], alarm: [], removed: [], changed: [], port: [] };
@@ -196,6 +196,34 @@ function sendCrunchyPlaying(worker) {
   );
 }
 
+/** Deterministic timers sharing one clock object with a test. */
+function fakeTimers(start) {
+  let clock = start;
+  let nextId = 0;
+  const jobs = [];
+  return {
+    now: () => clock,
+    set(value) { clock = value; },
+    schedule(fn, ms) {
+      const job = { id: ++nextId, fn, at: clock + ms, cancelled: false, fired: false };
+      jobs.push(job);
+      return job;
+    },
+    cancel(job) { if (job) job.cancelled = true; },
+    advance(to) {
+      clock = to;
+      for (;;) {
+        const due = jobs
+          .filter((job) => !job.cancelled && !job.fired && job.at <= clock)
+          .sort((a, b) => a.at - b.at || a.id - b.id)[0];
+        if (!due) return;
+        due.fired = true;
+        due.fn();
+      }
+    },
+  };
+}
+
 test("two playing sources publish exactly one card, the newest", async () => {
   const chrome = fakeChrome();
   let clock = Date.now();
@@ -347,4 +375,421 @@ test("a playing tab with no track identity gets no minimal anchor; a paused tab 
       assert.equal("timestamps" in card, false, "no stable identity means no invented anchor");
     }
   }
+});
+
+test("P0-1 a disabled source with a live tab never republishes on recompute or watchdog", async () => {
+  const chrome = fakeChrome();
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE });
+  await worker.start();
+  sendMusic(worker, musicState({ at: BASE }));
+  assert.ok(worker.status().activities[SOURCE_YOUTUBE_MUSIC], "live tab publishes while enabled");
+
+  worker.handleStorageChange(
+    { [ENABLED_KEY]: { newValue: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: false } } },
+    "local"
+  );
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC], null, "disable drops the card at once");
+
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC], null, "watchdog does not republish a disabled source");
+
+  sendMusic(worker, musicState({ at: BASE + 1000, title: "Still Playing" }));
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC], null, "a late report from a disabled source publishes nothing");
+});
+
+test("P0-2 a state report before hydration does not overwrite the stored listen anchor", async () => {
+  const chrome = fakeChrome();
+  const anchorMs = BASE - 60_000;
+  chrome.state.local[LISTEN_SESSION_KEY] = { anchorMs, lastSeenMs: BASE - 10_000, pausedAtMs: null };
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE });
+  const starting = worker.start();
+  sendMusic(worker, musicState({ at: BASE }));
+  await starting;
+
+  const writes = chrome.writes.filter(
+    (write) => write.area === "local" && write.values[LISTEN_SESSION_KEY]
+  );
+  for (const write of writes) {
+    assert.equal(write.values[LISTEN_SESSION_KEY].anchorMs, anchorMs, "stored anchor is never overwritten pre-hydration");
+  }
+  assert.equal(chrome.state.local[LISTEN_SESSION_KEY].anchorMs, anchorMs);
+});
+
+test("P2-1 an IPC hello with no connected ack retries hello over arRPC on the watchdog", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  const hellos = () => chrome.port.posts.filter((message) => message.t === "hello");
+  assert.equal(hellos().length, 1);
+  assert.equal(hellos()[0].transport, "ipc");
+
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(hellos().length, 2, "the watchdog retries the hello");
+  assert.equal(hellos()[1].transport, "arrpc");
+  assert.equal(worker.status().transport, null, "chosen transport waits for host confirmation");
+  assert.equal(worker.status().transportPreference, "arrpc");
+});
+
+test("BLOCK disabling a playing source transmits exactly one null clear", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  sendMusic(worker, musicState({ at: BASE }));
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "connected" } });
+  clock += 2_000;
+  const activityPosts = () => chrome.port.posts.filter((m) => m.t === "activity");
+  assert.ok(activityPosts().some((m) => m.source === SOURCE_YOUTUBE_MUSIC && m.activity !== null), "playing activity reached the wire");
+  const clears = () => activityPosts().filter((m) => m.source === SOURCE_YOUTUBE_MUSIC && m.activity === null);
+  assert.equal(clears().length, 0);
+  clock += 2_000;
+  worker.handleStorageChange({ [ENABLED_KEY]: { newValue: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: false } } }, "local");
+  assert.equal(clears().length, 1, "disable transmits one null clear for the playing source");
+  clock += 31_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(clears().length, 1, "no duplicate clear on watchdog");
+});
+
+test("MAJOR watchdog touches keep a stable Connected status inside the freshness window", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  assert.equal(worker.status().bridgeState, "connected");
+  const stored = () => chrome.state.local[STATUS_KEY];
+  const stable = (s) => { const { updatedAt, ...rest } = s; return rest; };
+  const first = stored();
+  assert.ok(first, "connected status persisted");
+  assert.equal(first.updatedAt, BASE);
+  clock += 30_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  const second = stored();
+  assert.equal(second.updatedAt, BASE + 30_000, "first watchdog tick refreshes updatedAt");
+  assert.deepEqual(stable(second), stable(first), "touch changes no other field");
+  assert.ok(clock - second.updatedAt < 90_000, "age stays inside 90 s");
+  for (const listener of chrome.listeners.port) listener({ t: "pong" });
+  clock += 30_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  const third = stored();
+  assert.equal(third.updatedAt, BASE + 60_000, "second watchdog tick refreshes updatedAt");
+  assert.ok(clock - third.updatedAt < 90_000, "age stays inside 90 s throughout");
+  assert.deepEqual(stable(third), stable(first));
+});
+
+test("minor1 a port drop clears remembered hostSources", async () => {
+  const chrome = fakeChrome();
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE, schedule: () => 1, cancel: () => {} });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "connected", [SOURCE_CRUNCHY]: "waiting" } });
+  assert.equal(worker.status().hostSources[SOURCE_YOUTUBE_MUSIC], "connected");
+  chrome.port.postMessage = () => { throw new Error("native host disconnected"); };
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.deepEqual(worker.status().hostSources, {}, "dead host claims are dropped on port drop");
+});
+
+test("minor2 fallback waits for host confirmation and ignores a late IPC ack", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  const hellos = () => chrome.port.posts.filter((m) => m.t === "hello");
+  assert.equal(hellos().at(-1).transport, "arrpc");
+  assert.equal(worker.status().transportPreference, "arrpc");
+  assert.equal(worker.status().transport, null, "transport is not chosen before host ack");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  assert.notEqual(worker.status().bridgeState, "connected", "late IPC ack after flip is ignored");
+  assert.notEqual(worker.status().transport, "discord-ipc");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "arrpc", sources: {} });
+  assert.equal(worker.status().bridgeState, "connected");
+  assert.equal(worker.status().transport, "arrpc", "host ack over arRPC chooses the transport");
+});
+
+test("minor2 IPC progress since the hello blocks the arRPC fallback", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "waiting" } });
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  const hellos = chrome.port.posts.filter((m) => m.t === "hello");
+  assert.equal(hellos.length, 1, "no fallback hello while IPC is progressing");
+  assert.equal(worker.status().transportPreference, "ipc");
+});
+
+test("minor2 timer plus watchdog cannot double-flip the fallback hello", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const timers = [];
+  const worker = createWorker({
+    chrome: chrome.api,
+    now: () => clock,
+    schedule: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+    cancel: () => {},
+  });
+  await worker.start();
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  for (const t of timers.filter((x) => x.ms === 10_000)) t.fn();
+  worker.handleAlarm({ name: ALARM_NAME });
+  const arrpcHellos = chrome.port.posts.filter((m) => m.t === "hello" && m.transport === "arrpc");
+  assert.equal(arrpcHellos.length, 1, "exactly one arRPC hello is sent");
+});
+
+test("minor3 a connected status before hydration sends no activity", async () => {
+  const chrome = fakeChrome();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const origGet = chrome.api.storage.session.get;
+  chrome.api.storage.session.get = async (...args) => { await gate; return origGet(...args); };
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE });
+  const starting = worker.start();
+  for (let i = 0; i < 50 && chrome.listeners.port.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  assert.ok(chrome.listeners.port.length > 0, "port opened before hydration completes");
+  sendMusic(worker, musicState({ at: BASE }));
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  assert.equal(chrome.port.posts.filter((m) => m.t === "activity").length, 0, "no push before hydration");
+  release();
+  await starting;
+});
+
+test("minor4 disabling the winner immediately promotes the other enabled source", async () => {
+  const chrome = fakeChrome();
+  let clock = Date.now();
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  sendMusic(worker, musicState({ at: clock }));
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC]?.details, "Song");
+  clock += 1_000;
+  sendCrunchyPlaying(worker);
+  assert.equal(worker.status().activities[SOURCE_CRUNCHY]?.details, "Series", "crunchy owns the card as newest");
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC], null);
+  worker.handleStorageChange({ [ENABLED_KEY]: { newValue: { [SOURCE_CRUNCHY]: false, [SOURCE_YOUTUBE_MUSIC]: true } } }, "local");
+  assert.equal(worker.status().activities[SOURCE_CRUNCHY], null, "disabled winner is cleared");
+  assert.equal(worker.status().activities[SOURCE_YOUTUBE_MUSIC]?.details, "Song", "other enabled source is promoted at once");
+});
+
+test("BLOCK-1 queued null survives disable and is transmitted exactly once", async () => {
+  const chrome = fakeChrome();
+  chrome.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED, listenButton: false, albumButton: false };
+  const timers = fakeTimers(BASE);
+  const worker = createWorker({ chrome: chrome.api, now: timers.now, schedule: timers.schedule, cancel: timers.cancel });
+  await worker.start();
+  timers.set(BASE + 1000);
+  sendMusic(worker, musicState({ at: timers.now() }));
+  const ytNulls = () => chrome.port.posts.filter((m) => m.t === "activity" && m.source === SOURCE_YOUTUBE_MUSIC && m.activity === null).length;
+  assert.equal(chrome.port.posts.filter((m) => m.t === "activity" && m.source === SOURCE_YOUTUBE_MUSIC && m.activity !== null).length, 1, "card emitted");
+  timers.set(BASE + 1100);
+  sendMusic(worker, musicState({ at: timers.now(), paused: true, position: 100 }));
+  assert.equal(ytNulls(), 0, "null clear queued in limiter, not emitted");
+  timers.set(BASE + 1200);
+  worker.handleStorageChange({ [ENABLED_KEY]: { newValue: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: false } } }, "local");
+  timers.advance(BASE + 10000);
+  assert.equal(ytNulls(), 1, "queued null transmitted exactly once after disable");
+  timers.advance(BASE + 20000);
+  assert.equal(ytNulls(), 1, "no duplicate null after the limiter window passes");
+});
+
+test("MAJOR-1 queued card for other source survives disable of a different source", async () => {
+  const chrome = fakeChrome();
+  const T0 = Date.now();
+  const timers = fakeTimers(T0);
+  const worker = createWorker({ chrome: chrome.api, now: timers.now, schedule: timers.schedule, cancel: timers.cancel });
+  await worker.start();
+  timers.set(T0 + 1000);
+  sendMusic(worker, musicState({ at: timers.now() }));
+  assert.equal(chrome.port.posts.filter((m) => m.t === "activity" && m.source === SOURCE_YOUTUBE_MUSIC && m.activity !== null).length, 1, "youtube card emitted");
+  timers.set(T0 + 1100);
+  sendCrunchyPlaying(worker);
+  const crunchyCards = () => chrome.port.posts.filter((m) => m.t === "activity" && m.source === SOURCE_CRUNCHY && m.activity !== null).length;
+  assert.equal(crunchyCards(), 0, "crunchy card queued behind the limiter gap");
+  assert.equal(worker.status().activities[SOURCE_CRUNCHY]?.details, "Series", "crunchy is the desired card");
+  timers.set(T0 + 1100);
+  worker.handleStorageChange({ [ENABLED_KEY]: { newValue: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: false } } }, "local");
+  assert.equal(crunchyCards(), 0, "crunchy card still queued at disable");
+  timers.advance(T0 + 5000);
+  assert.equal(crunchyCards(), 1, "queued crunchy card emitted without a new report");
+});
+
+test("MAJOR-3 connecting-only host statuses still engage arRPC fallback", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connecting", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "waiting" } });
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  const hellos = chrome.port.posts.filter((m) => m.t === "hello");
+  assert.equal(hellos.length, 2, "connecting statuses do not gate the fallback");
+  assert.equal(hellos[1].transport, "arrpc");
+  assert.equal(worker.status().transportPreference, "arrpc");
+});
+
+test("minor2 a changed persist stamps now and an unchanged report writes nothing", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  const statusWrites = () => chrome.writes.filter((write) => write.values[STATUS_KEY] !== undefined).length;
+  assert.equal(chrome.state.local[STATUS_KEY].updatedAt, BASE);
+  clock += 2000;
+  sendMusic(worker, musicState({ at: BASE }));
+  assert.equal(chrome.state.local[STATUS_KEY].updatedAt, BASE + 2000, "a changed write stamps now, never a clamped stamp");
+  const writesAfterFirst = statusWrites();
+  clock += 2000;
+  sendMusic(worker, musicState({ at: BASE }));
+  assert.equal(statusWrites(), writesAfterFirst, "an unchanged content report writes no status at all");
+  clock += 30_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(chrome.state.local[STATUS_KEY].updatedAt, BASE + 34_000, "watchdog touch advances updatedAt to now");
+});
+
+test("minor transport-less ok ack and status echo do not set chosenTransport", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  clock += 11_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(chrome.port.posts.filter((m) => m.t === "hello").at(-1).transport, "arrpc");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connecting", transport: "arrpc", sources: {} });
+  assert.equal(worker.status().transport, null, "a connecting status echo does not choose a transport");
+  for (const listener of chrome.listeners.port) listener({ t: "ack", ok: true, source: SOURCE_YOUTUBE_MUSIC, id: "a1" });
+  assert.equal(worker.status().transport, null, "a transport-less ok ack does not choose a transport");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "arrpc", sources: {} });
+  assert.equal(worker.status().transport, "arrpc", "a matched connected ack chooses the transport");
+});
+
+test("minor reconnect firstClear emits exactly one null per source", async () => {
+  const chrome = fakeChrome();
+  const timers = fakeTimers(BASE);
+  const worker = createWorker({ chrome: chrome.api, now: timers.now, schedule: timers.schedule, cancel: timers.cancel });
+  await worker.start();
+  sendMusic(worker, musicState({ at: BASE }));
+  timers.set(BASE + 2000);
+  sendMusic(worker, musicState({ at: timers.now(), paused: true, position: 100 }));
+  timers.set(BASE + 301500);
+  sendMusic(worker, musicState({ at: timers.now(), title: "Song2", paused: true, position: 100 }));
+  const nullsFor = (source) => chrome.port.posts.filter((m) => m.t === "activity" && m.source === source && m.activity === null).length;
+  const beforeYt = nullsFor(SOURCE_YOUTUBE_MUSIC);
+  const beforeCrunchy = nullsFor(SOURCE_CRUNCHY);
+  assert.equal(beforeYt, 0, "no clear before the idle window");
+  timers.set(BASE + 302000);
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  timers.advance(BASE + 303000);
+  timers.advance(BASE + 305000);
+  timers.advance(BASE + 310000);
+  timers.advance(BASE + 312000);
+  assert.equal(nullsFor(SOURCE_YOUTUBE_MUSIC) - beforeYt, 1, "exactly one youtube-music null for the clear episode");
+  assert.equal(nullsFor(SOURCE_CRUNCHY) - beforeCrunchy, 1, "exactly one crunchy null for the clear episode");
+});
+test("minor reconnect firstClear with open limiter gap emits exactly one null", async () => {
+  const chrome = fakeChrome();
+  const timers = fakeTimers(BASE);
+  const worker = createWorker({ chrome: chrome.api, now: timers.now, schedule: timers.schedule, cancel: timers.cancel });
+  await worker.start();
+  sendMusic(worker, musicState({ at: BASE }));
+  timers.set(BASE + 2000);
+  sendMusic(worker, musicState({ at: timers.now(), paused: true, position: 100 }));
+  const nullsFor = (source) => chrome.port.posts.filter((m) => m.t === "activity" && m.source === source && m.activity === null).length;
+  assert.equal(nullsFor(SOURCE_YOUTUBE_MUSIC), 0, "no clear before the idle window");
+  timers.set(BASE + 302000);
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  timers.advance(BASE + 310000);
+  timers.advance(BASE + 312000);
+  timers.advance(BASE + 320000);
+  assert.equal(nullsFor(SOURCE_YOUTUBE_MUSIC), 1, "exactly one youtube-music null with an open gap");
+  assert.equal(nullsFor(SOURCE_CRUNCHY), 1, "exactly one crunchy null with an open gap");
+});
+
+test("MAJOR1 new-port replay emits current card on watchdog after port drop", async () => {
+  const ports = [];
+  const state = {
+    local: { [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true } },
+    session: {},
+  };
+  const area = (name) => ({
+    async get(keys) {
+      if (keys == null) return { ...state[name] };
+      const list = Array.isArray(keys) ? keys : [keys];
+      const out = {};
+      for (const key of list) if (key in state[name]) out[key] = state[name][key];
+      return out;
+    },
+    async set(values) { Object.assign(state[name], values); },
+  });
+  const api = {
+    runtime: {
+      id: "extension-under-test",
+      lastError: undefined,
+      connectNative() {
+        const port = {
+          posts: [],
+          _disconnect: [],
+          onMessage: { addListener() {}, removeListener() {} },
+          onDisconnect: {
+            addListener(fn) { port._disconnect.push(fn); },
+            removeListener() {},
+          },
+          postMessage(message) { this.posts.push(message); },
+          disconnect() {},
+        };
+        ports.push(port);
+        return port;
+      },
+      onMessage: { addListener() {} },
+    },
+    storage: { local: area("local"), session: area("session"), onChanged: { addListener() {} } },
+    alarms: {
+      create() {},
+      get(name, callback) { if (typeof callback === "function") callback(null); return null; },
+      onAlarm: { addListener() {} },
+    },
+    tabs: { onRemoved: { addListener() {} } },
+  };
+  const timers = fakeTimers(BASE);
+  const worker = createWorker({ chrome: api, now: timers.now, schedule: timers.schedule, cancel: timers.cancel });
+  await worker.start();
+  assert.equal(ports.length, 1, "port A opened at start");
+  timers.set(BASE + 1000);
+  sendMusic(worker, musicState({ at: BASE + 1000 }));
+  const cardsOn = (port) => port.posts.filter(
+    (m) => m.t === "activity" && m.source === SOURCE_YOUTUBE_MUSIC && m.activity !== null
+  );
+  assert.equal(cardsOn(ports[0]).length, 1, "card sent on port A");
+
+  for (const fn of [...ports[0]._disconnect]) fn();
+  timers.advance(BASE + 2000);
+  assert.equal(ports.length, 2, "new port B created after drop");
+
+  timers.set(BASE + 30000);
+  worker.handleAlarm({ name: ALARM_NAME });
+  timers.advance(BASE + 31000);
+  assert.equal(cardsOn(ports[1]).length, 1, "watchdog re-emits current card on new port");
+  assert.equal(cardsOn(ports[1]).at(-1).activity.details, "Song");
+});
+
+test("minor2 backward clock jump writes now instead of a future stamp", async () => {
+  const chrome = fakeChrome();
+  let clock = BASE;
+  const worker = createWorker({ chrome: chrome.api, now: () => clock });
+  await worker.start();
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  assert.equal(chrome.state.local[STATUS_KEY].updatedAt, BASE);
+  clock += 60_000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(chrome.state.local[STATUS_KEY].updatedAt, BASE + 60_000, "watchdog touch advances the stamp");
+  clock = BASE;
+  sendMusic(worker, musicState({ title: "Back", at: BASE }));
+  assert.equal(
+    chrome.state.local[STATUS_KEY].updatedAt,
+    BASE,
+    "a changed persist after a backward jump stamps now, not the future last stamp"
+  );
 });

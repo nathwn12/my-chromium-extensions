@@ -63,6 +63,51 @@ export const REASON_COPY = Object.freeze({
 /** Waiting copy for a bridge that is still starting, not a hung response. */
 export const CONNECTING_COPY = "Starting the Discord bridge…";
 
+/**
+ * A persisted status older than this is untrusted: the worker writes a fresh
+ * updatedAt on every persisted change, and the watchdog runs every 30 s.
+ */
+export const STATUS_STALE_MS = 90_000;
+
+/**
+ * A persisted stamp more than this far ahead of the reader's clock is clock
+ * skew, not freshness: a backward jump must not keep a status looking live.
+ */
+export const STATUS_FUTURE_SKEW_MS = 5_000;
+
+/** Copy for a persisted status that is too old to paint as connected. */
+export const STALE_STATUS_REASON = "Status is out of date. Reopen to refresh.";
+
+/**
+ * True when a persisted status cannot prove freshness: no finite updatedAt,
+ * one older than STATUS_STALE_MS, or one more than STATUS_FUTURE_SKEW_MS in
+ * the future. For persisted paint only; a live worker answer just received
+ * is trusted as-is.
+ */
+export function isStatusStale(status, nowMs = Date.now()) {
+  const stamp = status && typeof status === "object" ? Number(status.updatedAt) : Number.NaN;
+  if (!Number.isFinite(stamp)) return true;
+  if (stamp - nowMs > STATUS_FUTURE_SKEW_MS) return true;
+  return nowMs - stamp > STATUS_STALE_MS;
+}
+
+/**
+ * Display copy of a persisted status: a stale record becomes waiting with no
+ * activities or host claims, so no surface can paint it as Connected.
+ */
+export function statusForDisplay(status, nowMs = Date.now()) {
+  if (!status || typeof status !== "object" || Array.isArray(status)) return {};
+  if (!isStatusStale(status, nowMs)) return status;
+  return {
+    bridgeState: BRIDGE.WAITING,
+    reason: STALE_STATUS_REASON,
+    activities: {},
+    hostSources: {},
+    enabled: status.enabled,
+    updatedAt: status.updatedAt ?? null,
+  };
+}
+
 export const BRIDGE_LABELS = Object.freeze({
   [BRIDGE.IDLE]: "Idle",
   [BRIDGE.CONNECTING]: "Waiting",

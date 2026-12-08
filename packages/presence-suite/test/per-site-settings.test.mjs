@@ -87,9 +87,9 @@ function sendCrunchy(worker, state) {
 }
 
 // Regression for the owner report: minimal YouTube Music display settings must
-// never thin out the Crunchyroll card. Drive the real service worker so the
-// stored record goes through the same path the extension uses.
-test("minimal displaySettings still emits a fully detailed Crunchyroll card", async () => {
+// never thin out the Crunchyroll card. Crunchyroll obeys only its own keys;
+// its defaults keep the full card that shipped before those keys existed.
+test("minimal YouTube Music displaySettings still emits a fully detailed Crunchyroll card", async () => {
   const chrome = fakeChrome();
   chrome.state.local[SETTINGS_KEY] = {
     clock: CLOCK_MINIMAL, listenButton: false, albumButton: false,
@@ -109,18 +109,36 @@ test("minimal displaySettings still emits a fully detailed Crunchyroll card", as
   }, "integer-second elapsed/end timestamps ignore the minimal clock");
   assert.deepEqual(card.assets, {
     large_image: "https://img.crunchyroll.com/art.jpg",
-    large_text: "Dragon Ball Super · S1",
+    large_text: "Dragon Ball Super \u00b7 S1",
   }, "artwork and series tooltip are always present");
   assert.deepEqual(card.buttons, [
     { label: "Watch on Crunchyroll", url: CRUNCHY_URL },
     { label: "View Series", url: "https://www.crunchyroll.com/series/G6VU774M5" },
-  ], "no display setting can drop a button");
+  ], "no YouTube Music setting can drop a Crunchyroll button");
 });
 
-// The builder has no options slot at all: a future setting cannot leak in
-// without an explicit signature change that this arity guard would catch.
-test("the Crunchyroll builder cannot receive display settings", () => {
-  assert.equal(buildCrunchy.length, 2, "signature is (state, now) only");
+test("Crunchyroll display settings drop its own watch button and timestamps", async () => {
+  const chrome = fakeChrome();
+  chrome.state.local[SETTINGS_KEY] = {
+    clock: CLOCK_MINIMAL, listenButton: true, albumButton: true,
+    crunchyWatchButton: false, crunchySeriesButton: true, crunchyTimestamps: false,
+  };
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE });
+  await worker.start();
+  sendCrunchy(worker, crunchyState());
+
+  const card = worker.status().activities[SOURCE_CRUNCHY];
+  assert.ok(card, "a playing Crunchyroll tab publishes a card");
+  assert.deepEqual(card.buttons, [
+    { label: "View Series", url: "https://www.crunchyroll.com/series/G6VU774M5" },
+  ], "only the series button remains");
+  assert.equal("timestamps" in card, false, "crunchy timestamps switch off drops the pair");
+});
+
+// The builder takes Crunchyroll-only options as its third argument. YouTube
+// Music keys in that object cannot change the payload.
+test("the Crunchyroll builder respects crunchy keys and ignores YouTube Music keys", () => {
+  assert.equal(buildCrunchy.length, 3, "signature is (state, now, options)");
   const clean = buildCrunchy(crunchyState(), BASE);
   assert.deepEqual(
     buildCrunchy(crunchyState(), BASE, {
@@ -131,13 +149,18 @@ test("the Crunchyroll builder cannot receive display settings", () => {
       start: 123,
     }),
     clean,
-    "a stray third argument cannot change the payload"
+    "YouTube Music keys cannot change the Crunchyroll payload"
   );
+  const thinned = buildCrunchy(crunchyState(), BASE, {
+    watchButton: false, seriesButton: false, timestamps: false,
+  });
+  assert.equal("buttons" in thinned, false, "both crunchy buttons off leaves no buttons field");
+  assert.equal("timestamps" in thinned, false, "crunchy timestamps off drops the pair");
 });
 
-// Settings are per-site: the three existing switches sit in a YouTube Music
-// group, and Crunchyroll states plainly that it has no options and no knobs.
-test("options has two per-site groups and no Crunchyroll toggles", async () => {
+// Settings are per-site: YouTube Music switches sit in their group, and the
+// Crunchyroll group carries only Crunchyroll switches.
+test("options has two per-site groups with Crunchyroll toggles in its own group", async () => {
   const dir = fileURLToPath(new URL("..", import.meta.url));
   const chrome = createChrome({});
   const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
@@ -152,8 +175,11 @@ test("options has two per-site groups and no Crunchyroll toggles", async () => {
       assert.ok(youtube.querySelector("#" + id), id + " lives in the YouTube Music group");
     }
     const crunchy = groups[1];
-    assert.equal(crunchy.querySelectorAll("input").length, 0, "no Crunchyroll knobs");
-    assert.match(crunchy.textContent, /always shows full details/i);
+    for (const id of ["crunchy-timestamps", "crunchy-watch-button", "crunchy-series-button"]) {
+      assert.ok(crunchy.querySelector("#" + id), id + " lives in the Crunchyroll group");
+    }
+    assert.match(crunchy.textContent, /apply to Crunchyroll only/i);
+    assert.doesNotMatch(crunchy.textContent, /always shows full details/i);
   } finally {
     ui.unmount();
   }

@@ -54,6 +54,7 @@ async function mountWithPaintTrace(chrome) {
 function fixture() {
   const status = {
     bridgeState: "connected",
+    updatedAt: Date.now(),
     availability: "available",
     activities: {
       [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2" },
@@ -123,6 +124,7 @@ test("popup asks the worker with the new message name", async () => {
 test("popup paints from one storage read and one message, falling back to stored status", async () => {
   const status = {
     bridgeState: "connected",
+    updatedAt: Date.now(),
     activities: { [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2" } },
   };
   const chrome = createChrome({
@@ -290,6 +292,76 @@ test("connection reason is a footer caption, not a page title", async () => {
     assert.equal(reason.getAttribute("class"), "reason");
     assert.equal(reason.parentElement.tagName, "FOOTER");
     assert.notEqual(ui.doc.querySelector("h1").textContent, "Connected to Discord.");
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("P1-4 a stale persisted status never paints Connected when the worker is silent", async () => {
+  const status = {
+    bridgeState: "connected",
+    updatedAt: Date.now() - 10 * 60 * 1000,
+    activities: { [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2" } },
+  };
+  const chrome = createChrome({
+    local: { [ENABLED_KEY]: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true }, [STATUS_KEY]: status },
+    status: null,
+  });
+  const ui = await mountSurface({ surface: "popup", extensionDir: dir, chrome });
+  try {
+    const bridge = ui.doc.getElementById("bridge");
+    assert.notEqual(bridge.textContent, "Active");
+    assert.match(bridge.textContent, /waiting/i);
+    assert.match(ui.doc.getElementById("reason").textContent, /out of date/i);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("P2-2 popup splits the bridge pill per source", async () => {
+  const status = {
+    bridgeState: "connected",
+    updatedAt: Date.now(),
+    activities: {
+      [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2" },
+      [SOURCE_YOUTUBE_MUSIC]: { details: "Track", state: "Artist" },
+    },
+    hostSources: { [SOURCE_CRUNCHY]: "waiting", [SOURCE_YOUTUBE_MUSIC]: "connected" },
+    enabled: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true },
+  };
+  const chrome = createChrome({
+    local: { enabled: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true }, [STATUS_KEY]: status },
+    status,
+  });
+  const ui = await mountSurface({ surface: "popup", extensionDir: dir, chrome });
+  try {
+    assert.equal(ui.doc.getElementById(SOURCE_CRUNCHY + "-status").textContent, "Watching \u00b7 Waiting");
+    assert.equal(ui.doc.getElementById(SOURCE_YOUTUBE_MUSIC + "-status").textContent, "Listening \u00b7 Connected");
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("minor1 bridge waiting wins over hostSources in the per-source line", async () => {
+  const status = {
+    bridgeState: "waiting",
+    reason: "Discord is not running",
+    updatedAt: Date.now(),
+    activities: {
+      [SOURCE_CRUNCHY]: { details: "Series" },
+      [SOURCE_YOUTUBE_MUSIC]: { details: "Track" },
+    },
+    hostSources: { [SOURCE_CRUNCHY]: "connected", [SOURCE_YOUTUBE_MUSIC]: "connected" },
+    enabled: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true },
+  };
+  const chrome = createChrome({
+    local: { enabled: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true }, [STATUS_KEY]: status },
+    status,
+  });
+  const ui = await mountSurface({ surface: "popup", extensionDir: dir, chrome });
+  try {
+    assert.equal(ui.doc.getElementById(SOURCE_YOUTUBE_MUSIC + "-status").textContent, "Listening \u00b7 Waiting");
+    assert.equal(ui.doc.getElementById(SOURCE_CRUNCHY + "-status").textContent, "Watching \u00b7 Waiting");
   } finally {
     ui.unmount();
   }

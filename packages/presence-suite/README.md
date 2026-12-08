@@ -60,27 +60,30 @@ a clean install starts with the new keys and both switches on.
 
 ### Display settings
 
-Settings keeps one `displaySettings` record in local storage with three
-switches:
+Settings keeps one `displaySettings` record in local storage.
+The YouTube Music switches and the Crunchyroll switches are separate:
 
-- **Detailed clock** — off by default. On, the card sends the real track
-  length as `start` and `end` and tracks the position inside the track.
-- **Listen / watch button** (`Listen on YouTube Music` / `Watch on
-  Crunchyroll`) — on by default.
-- **Album / artist button** (`View album` / `View artist`) — on by default.
-  Off, the second button is simply absent; with both button switches off there
-  is no `buttons` field at all.
+- **Detailed clock** (YouTube Music only) — on by default. On, the card sends
+  the real track length as `start` and `end` and tracks the position
+  inside the track.
+- **Listen button** (`Listen on YouTube Music`) — off by default.
+- **Album / artist button** (`View album` / `View artist`) — off by
+  default. Off, the second button is simply absent; with both button switches
+  off there is no `buttons` field at all.
+- **Crunchyroll timestamps, watch button and series button** — on by
+  default. Each switch controls only its own Crunchyroll field.
 
 The record is remembered across browser restarts. Defaults apply field by
 field: a missing or unreadable field falls back on its own rather than
 discarding the whole record, so a partial or corrupt stored value still gives
-the minimal clock and both buttons on unless a field was saved explicitly.
+the detailed clock and both YouTube Music buttons off, and the Crunchyroll
+buttons and timestamps on, unless a field was saved explicitly.
 
 ### Timing
 
 There are two clock modes, chosen by the Detailed clock switch in Settings:
 
-- **Minimal (default)** sends only `start`, never `end`. Discord treats that
+- **Minimal** sends only `start`, never `end`. Discord treats that
   as an open-ended uptime timer: one listening clock keeps counting across
   song changes, next, loops and repeats. A pause or a silent gap under 30
   seconds keeps the same start visible; after 30 continuous seconds without
@@ -91,7 +94,7 @@ There are two clock modes, chosen by the Detailed clock switch in Settings:
   suspension, an extension reload and a browser restart; a session already past
   that window is not revived. With no stable identity no timer is sent rather
   than a guessed one.
-- **Detailed** sends `start` and `end` around the real track length and
+- **Detailed (default)** sends `start` and `end` around the real track length and
   tracks the position inside the track; at the end of a pass the pair
   re-anchors to the next loop. With no cover art, a distinct album is named
   beside the artist in the secondary text; with artwork the album stays the

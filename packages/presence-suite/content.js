@@ -63,7 +63,9 @@
   let settleTimer = null;
   let staleTimer = null;
   let pollTimer = null;
-  let enabled = true;
+  let enabled = false;
+  let enabledKnown = false;
+  let bootReported = false;
   let debugTiming = false;
 
   function href() {
@@ -488,7 +490,7 @@
   }
 
   function reportNow() {
-    if (!enabled) return;
+    if (!enabledKnown || !enabled) return;
     report(readFull());
   }
 
@@ -638,7 +640,7 @@
   }
 
   function startPoll() {
-    if (!enabled || pollTimer !== null) return;
+    if (!enabledKnown || !enabled || pollTimer !== null) return;
     pollTimer = setInterval(tick, POLL_MS);
   }
 
@@ -661,6 +663,7 @@
       stopPoll();
       return;
     }
+    bootReported = true;
     startPoll();
     reportNow();
   }
@@ -668,18 +671,26 @@
   /** Read the stored switch once and follow it from then on. */
   function watchEnabled() {
     try {
-      if (!chrome.storage || !chrome.storage.local) return;
+      if (!chrome.storage || !chrome.storage.local) {
+        enabledKnown = true;
+        setEnabled(true);
+        return;
+      }
       chrome.storage.local.get([ENABLED_KEY], function (stored) {
-        if (stored && stored.enabled && stored.enabled["youtube-music"] === false) setEnabled(false);
+        enabledKnown = true;
+        setEnabled(!stored || !stored.enabled || stored.enabled["youtube-music"] !== false);
       });
       if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
         chrome.storage.onChanged.addListener(function (changes, area) {
           if (area !== "local" || !changes || !changes.enabled) return;
+          enabledKnown = true;
           const map = changes.enabled.newValue;
           setEnabled(!map || map["youtube-music"] !== false);
         });
       }
     } catch (_) {
+      enabledKnown = true;
+      setEnabled(true);
     }
   }
 
@@ -728,13 +739,19 @@
     reportNow();
   });
 
-  watchEnabled();
   watchDebug();
+  watchEnabled();
   startPoll();
 
-  if (document.readyState === "complete" || document.readyState === "interactive") {
+  function initialReport() {
+    if (!enabledKnown || !enabled || bootReported) return;
+    bootReported = true;
     reportNow();
+  }
+
+  if (document.readyState === "complete" || document.readyState === "interactive") {
+    initialReport();
   } else {
-    document.addEventListener("DOMContentLoaded", reportNow, { once: true });
+    document.addEventListener("DOMContentLoaded", initialReport, { once: true });
   }
 })();

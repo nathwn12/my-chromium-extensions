@@ -165,6 +165,7 @@ function popupHarness(status) {
 test("popup paints cached per-source art and keeps the text rows", async () => {
   const status = {
     bridgeState: "connected",
+    updatedAt: Date.now(),
     activities: {
       [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2", assets: { large_image: CRUNCHY_ART } },
       [SOURCE_YOUTUBE_MUSIC]: { details: "Track", state: "Artist", assets: { large_image: YT_ART } },
@@ -185,6 +186,7 @@ test("popup paints cached per-source art and keeps the text rows", async () => {
 test("popup hides art when the source has no activity", async () => {
   const status = {
     bridgeState: "connected",
+    updatedAt: Date.now(),
     activities: {
       [SOURCE_CRUNCHY]: { details: "Series", state: "S1 E2" },
       [SOURCE_YOUTUBE_MUSIC]: null,

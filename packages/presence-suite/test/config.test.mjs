@@ -109,14 +109,23 @@ test("display settings default to detailed with both buttons off, and partial or
   }
   assert.deepEqual(resolveSettings({ clock: CLOCK_MINIMAL, listenButton: true }), {
     clock: CLOCK_MINIMAL, listenButton: true, albumButton: false,
+    crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
   });
   assert.deepEqual(resolveSettings({ albumButton: true }), {
     clock: CLOCK_DETAILED, listenButton: false, albumButton: true,
+    crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
+  });
+  assert.deepEqual(resolveSettings({ crunchyWatchButton: false, crunchyTimestamps: "no" }), {
+    clock: CLOCK_DETAILED, listenButton: false, albumButton: false,
+    crunchyWatchButton: false, crunchySeriesButton: true, crunchyTimestamps: true,
   });
   assert.deepEqual(resolveSettings({ clock: "nonsense", listenButton: "no", albumButton: 0 }), DEFAULT_SETTINGS);
 });
 
 test("shipped defaults give a fresh profile the detailed clock and no display buttons", () => {
-  assert.deepEqual(DEFAULT_SETTINGS, { clock: CLOCK_DETAILED, listenButton: false, albumButton: false });
+  assert.deepEqual(DEFAULT_SETTINGS, {
+    clock: CLOCK_DETAILED, listenButton: false, albumButton: false,
+    crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
+  });
   assert.deepEqual(resolveSettings(null), { ...DEFAULT_SETTINGS });
 });

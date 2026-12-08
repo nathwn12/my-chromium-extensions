@@ -118,7 +118,9 @@ export function createHost({
       clientTransport: null,
       transport: null,
       lastActivity: undefined,
-      pendingClear: false,
+      pendingClear: null,
+      clearSeq: 0,
+      replayOwed: false,
       clientId: SOURCE_META[source].clientId,
       state: "idle",
       queue: Promise.resolve(),
@@ -241,7 +243,6 @@ export function createHost({
       if (result?.ok) {
         entry.state = "connected";
         entry.transport = transport;
-        entry.reconnectDelay = reconnectDelayMs;
         preferred ??= transport;
         clearReconnect(entry);
         publish(null);
@@ -284,7 +285,7 @@ export function createHost({
 
   function scheduleReconnect(source, entry, delay = entry.reconnectDelay) {
     if (closed || entry.reconnectTimer !== null) return;
-    if ((entry.lastActivity === undefined || entry.lastActivity === null) && !entry.pendingClear) return;
+    if ((entry.lastActivity === undefined || entry.lastActivity === null) && !entry.pendingClear && !entry.replayOwed) return;
 
     // Jitter keeps several hosts from retrying in lockstep after a restart.
     const jitter = 1 + (randomImpl() * 2 - 1) * RECONNECT.jitter;
@@ -301,17 +302,13 @@ export function createHost({
   function onClientClose(source, entry, client, info) {
     if (closed || entry.client !== client) return;
     entry.state = "waiting";
-    entry.reconnectDelay = reconnectDelayMs;
     publish(entry.clientTransport === TRANSPORT.IPC ? "discord-closed" : "arrpc-closed", info?.reason ?? null);
     scheduleReconnect(source, entry);
   }
 
   function handleFailure(source, entry, error) {
     const text = typeof error === "string" && error.length > 0 ? error : "rejected";
-    // Each failure starts at the base delay, not at an inflated backoff left
-    // behind by earlier retries.
-    entry.reconnectDelay = reconnectDelayMs;
-
+    // Failures keep the growing backoff; only a confirmed activity resets it.
     if (text === "hung") {
       entry.state = "error";
       publish("hung", "SET_ACTIVITY reply timed out");
@@ -337,7 +334,7 @@ export function createHost({
     return text.startsWith("discord") ? "discord-closed" : "arrpc-closed";
   }
 
-  async function deliver(source, entry, activity, id) {
+  async function deliver(source, entry, activity, id, clearGeneration) {
     try {
       if (closed) return;
       const connect = await connectSource(source, entry);
@@ -351,13 +348,24 @@ export function createHost({
       if (closed) return;
 
       if (result.ok) {
-        if (activity === null) entry.pendingClear = false;
+        if (activity === null) {
+          if (entry.pendingClear?.generation === clearGeneration) entry.pendingClear = null;
+        } else if (entry.lastActivity === activity) {
+          // A newer live card on the wire supersedes any earlier clear that
+          // never landed; a later reconnect must not null this card.
+          if (!entry.pendingClear || entry.pendingClear.generation <= clearGeneration) {
+            entry.pendingClear = null;
+          }
+          entry.replayOwed = false;
+        }
+        entry.reconnectDelay = reconnectDelayMs;
         entry.state = "connected";
         ack(source, id, true);
         return;
       }
       ack(source, id, false, result.error);
       handleFailure(source, entry, result.error);
+      if (activity === null) scheduleReconnect(source, entry);
     } catch (error) {
       logger?.error?.(`activity for ${source} failed: ${error?.message ?? error}`);
       entry.state = "error";
@@ -369,26 +377,57 @@ export function createHost({
 
   async function reconnect(source, entry) {
     try {
-      if (closed || entry.client?.ready) return;
-      const connect = await connectSource(source, entry);
       if (closed) return;
-      if (!connect.ok) {
-        reportConnectFailure(source, entry, connect);
-        return;
+      if (entry.client?.ready && !entry.pendingClear && !entry.replayOwed) return;
+      if (!entry.client?.ready) {
+        const connect = await connectSource(source, entry);
+        if (closed) return;
+        if (!connect.ok) {
+          reportConnectFailure(source, entry, connect);
+          return;
+        }
       }
       // A clear sent while Discord was down wins the replay slot: it goes on
-      // the wire before any remembered activity, never after it.
+      // the wire before any remembered activity, never after it. It stays
+      // pending until the host confirms it; a failed clear is rescheduled
+      // on the existing backoff instead of being dropped.
       if (entry.pendingClear) {
-        await entry.client.setActivity(null);
-        entry.pendingClear = false;
+        const clearGeneration = entry.pendingClear.generation;
+        const clearResult = await entry.client.setActivity(null);
+        if (!clearResult?.ok) {
+          handleFailure(source, entry, clearResult?.error);
+          scheduleReconnect(source, entry);
+          return;
+        }
+        if (entry.pendingClear?.generation === clearGeneration) entry.pendingClear = null;
       }
-      if (entry.lastActivity === null || entry.lastActivity === undefined) return;
+      if (entry.lastActivity === null || entry.lastActivity === undefined) {
+        entry.replayOwed = false;
+        entry.reconnectDelay = reconnectDelayMs;
+        return;
+      }
       // A finished pair would land as an elapsed-only card; the worker
       // republishes a live one once the bridge reports connected.
-      if (!isReplayable(entry.lastActivity, Date.now())) return;
+      if (!isReplayable(entry.lastActivity, Date.now())) {
+        entry.replayOwed = false;
+        entry.reconnectDelay = reconnectDelayMs;
+        return;
+      }
 
-      const result = await entry.client.setActivity(entry.lastActivity);
-      if (!closed && !result.ok) handleFailure(source, entry, result.error);
+      const replayActivity = entry.lastActivity;
+      const result = await entry.client.setActivity(replayActivity);
+      if (closed) return;
+      if (!result.ok) {
+        // A failed replay is owed again: reschedule on the same bounded
+        // backoff instead of dropping the remembered card.
+        entry.replayOwed = true;
+        handleFailure(source, entry, result.error);
+        scheduleReconnect(source, entry);
+        return;
+      }
+      entry.reconnectDelay = reconnectDelayMs;
+      if (entry.lastActivity === replayActivity) entry.replayOwed = false;
+      entry.state = "connected";
     } catch (error) {
       logger?.error?.(`reconnect for ${source} failed: ${error?.message ?? error}`);
       entry.state = "error";
@@ -490,8 +529,13 @@ export function createHost({
       } catch (_) {}
     }
     entry.lastActivity = activity;
-    if (activity === null) entry.pendingClear = true;
-    entry.queue = entry.queue.then(() => deliver(source, entry, activity, id));
+    let clearGeneration = entry.clearSeq;
+    if (activity === null) {
+      clearGeneration = ++entry.clearSeq;
+      entry.pendingClear = { generation: clearGeneration };
+      clearReconnect(entry);
+    }
+    entry.queue = entry.queue.then(() => deliver(source, entry, activity, id, clearGeneration));
     return entry.queue;
   }
 
