@@ -2566,10 +2566,10 @@ test('static: player-actions.js loads between shared.js and content-script.js', 
   assert.deepEqual(manifest.content_scripts[0].js, ['shared.js', 'player-actions.js', 'content-script.js']);
 });
 
-test('static: the popup still ships exactly four controls', () => {
+test('static: the popup ships four playback controls and one settings button', () => {
   const controls = popupSource.match(/<(input|button|select|textarea)\b/g) || [];
-  assert.equal(controls.length, 4);
-  for (const id of ['slow-slider', 'intensity-slider', 'power-toggle', 'reset-btn']) {
+  assert.equal(controls.length, 5);
+  for (const id of ['slow-slider', 'intensity-slider', 'power-toggle', 'reset-btn', 'settings-btn']) {
     assert.equal(popupSource.includes(`id="${id}"`), true);
   }
 });
@@ -2903,7 +2903,7 @@ test('static: page-hook.js restores a requested mute, never unmutes or attaches'
 });
 
 test('static: content-script owns mute policy; the hook only restores it', () => {
-  assert.equal(contentScriptSource.includes('keepMuted: true'), true);
+  assert.equal(contentScriptSource.includes('keepMuted: keepAttachedMuted ? true : false'), true);
   assert.equal(/ATTACH_STATE|SLRA_GET_VOLUME/.test(contentScriptSource), false);
   assert.equal(/\.muted\s*=/.test(playerActionsSource), false);
   assert.equal(/\.muted\s*=/.test(contentScriptSource), true);

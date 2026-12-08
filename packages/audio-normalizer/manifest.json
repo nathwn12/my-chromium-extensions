@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Audio Normalizer",
   "short_name": "Normalizer",
-  "version": "5.9.4",
+  "version": "5.9.11",
   "description": "Normalize per-site audio to a steady level, locally.",
   "icons": {
     "16": "icons/icon16.png",
@@ -40,5 +40,9 @@
     },
     "default_title": "Audio Normalizer",
     "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   }
 }

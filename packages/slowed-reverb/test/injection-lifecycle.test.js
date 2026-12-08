@@ -165,8 +165,335 @@ test('B2 (vm-stub): a visible media element wins when several elements are track
   assert.strictEqual(mediaProvider(), hidden, 'the remaining connected element stays available');
 });
 
+test('B3 (vm-stub): a known connected media element costs no DOM query and no layout read', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  await env.settle(8);
+  assert.strictEqual(mediaProvider(), media, 'precondition: the tracked element resolves');
+
+  let queries = 0;
+  let layouts = 0;
+  const querySelectorAll = env.sandbox.document.querySelectorAll;
+  env.sandbox.document.querySelectorAll = (...args) => {
+    queries += 1;
+    return querySelectorAll(...args);
+  };
+  media.getClientRects = () => {
+    layouts += 1;
+    return [{}];
+  };
+  media.getBoundingClientRect = () => {
+    layouts += 1;
+    return { width: 1 };
+  };
+
+  assert.strictEqual(mediaProvider(), media, 'the known element is returned');
+  assert.strictEqual(queries, 0, 'the hot path must not query the DOM');
+  assert.strictEqual(layouts, 0, 'the hot path must not force layout');
+});
+
+test('B4 (vm-stub): the fallback lookup runs at most once per 500 ms', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  await env.settle(8);
+  assert.strictEqual(typeof mediaProvider, 'function', 'precondition: the content script wired the provider');
+
+  let queries = 0;
+  const querySelectorAll = env.sandbox.document.querySelectorAll;
+  env.sandbox.document.querySelectorAll = (...args) => {
+    queries += 1;
+    return querySelectorAll(...args);
+  };
+
+  assert.strictEqual(mediaProvider(), null, 'no media element exists');
+  assert.strictEqual(mediaProvider(), null, 'the second immediate call is throttled');
+  assert.strictEqual(queries, 1, 'two immediate calls with no known element run one query');
+
+  env.advance(500);
+  mediaProvider();
+  assert.strictEqual(queries, 2, 'the next window allows one more query');
+});
+
+test('F1 (vm-stub): a navigation revive restores visibility ranking inside the lookup throttle window', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions });
+  const hidden = env.addMedia(false);
+  const visible = env.addMedia(false);
+  visible.getClientRects = () => [{}];
+  env.fireDoc('play', hidden);
+  env.fireDoc('play', visible);
+  await env.settle(8);
+  assert.strictEqual(mediaProvider(), visible, 'precondition: the visible element is cached before navigation');
+
+  visible.isConnected = false;
+  const nextVisible = env.addMedia(false);
+  nextVisible.getClientRects = () => [{}];
+  env.fireWin('pageshow', {});
+  env.fireDoc('play', nextVisible);
+  await env.settle(8);
+
+  assert.strictEqual(mediaProvider(), nextVisible,
+    'a navigation revive must discard the throttle so the visible element wins');
+});
+
+async function waitForLive(env, predicate, timeoutMs = 1000) {
+  let value = null;
+  for (let elapsed = 0; elapsed <= timeoutMs; elapsed += 10) {
+    value = await predicate();
+    if (value) return { ok: true, ms: elapsed, value };
+    await env.settle(2);
+  }
+  return { ok: false, ms: timeoutMs, value };
+}
+
+function liveStatus(env) {
+  let status = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { status = reply; });
+  return status;
+}
+
+test('F3 (vm-stub): a navigation retargets the controller to the new visible element within 1s', async () => {
+  let mediaProvider = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      mediaProvider = settings.mediaProvider;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions, runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const oldMedia = env.addMedia(false);
+  oldMedia.getClientRects = () => [{}];
+  let oldCaptures = 0;
+  const captureOld = oldMedia.captureStream.bind(oldMedia);
+  oldMedia.captureStream = () => { oldCaptures += 1; return captureOld(); };
+  env.fireDoc('play', oldMedia);
+  const before = await waitForLive(env, () => {
+    const status = liveStatus(env);
+    return status && status.contextState === 'running' && status.attachedCount >= 1 ? status : null;
+  });
+  assert.strictEqual(before.ok, true,
+    'precondition: the first element attaches and the context runs; got ' + JSON.stringify(before));
+  assert.strictEqual(oldCaptures, 1, 'precondition: the first element owns the only capture');
+
+  oldMedia.getClientRects = () => [];
+  const nextVisible = env.addMedia(false);
+  nextVisible.getClientRects = () => [{}];
+  let nextCaptures = 0;
+  const captureNext = nextVisible.captureStream.bind(nextVisible);
+  nextVisible.captureStream = () => { nextCaptures += 1; return captureNext(); };
+  env.fireWin('yt-navigate-start', {});
+  env.fireWin('yt-navigate-finish', {});
+  env.fireDoc('playing', nextVisible);
+
+  const after = await waitForLive(env, () => {
+    const status = liveStatus(env);
+    return status && nextCaptures >= 1 && status.attachedCount >= 1 && status.contextState === 'running'
+      ? { ...status, nextCaptures } : null;
+  });
+  assert.strictEqual(after.ok, true,
+    'within 1s the new visible element must own a capture with an active context; got '
+      + JSON.stringify({ ...after, oldCaptures, nextCaptures, provider: mediaProvider() === nextVisible }));
+  assert.strictEqual(mediaProvider(), nextVisible, 'the visible element is the player-actions target');
+  assert.strictEqual(after.value.attachedCount, 1, 'only one controller stays attached');
+  assert.strictEqual(oldCaptures, 1, 'the hidden stale element is not captured again');
+  assert.strictEqual(env.stats.tracks[0].stopped, true, 'the stale capture is released');
+  assert.strictEqual(oldMedia.muted, false, 'the hidden stale element stays unmuted');
+});
+
+test('B5 (vm-stub): neutral settings never capture or mute the element', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 1, reverbIntensity: 0 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.strictEqual(env.stats.tracks.length, 0, 'a neutral element must not be captured');
+  assert.strictEqual(media.muted, false, 'a neutral element must keep the page mute state');
+  assert.strictEqual(media.playbackRate, 1, 'a neutral element must keep the native rate');
+});
+
+test('B6 (vm-stub): the graph holds the element volume as its total gain', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  media.volume = 0.15;
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.strictEqual(env.stats.tracks.length, 1, 'precondition: a non-neutral element is captured');
+  const [dry, comp, master] = env.stats.gains;
+  const params = env.stats.workletParams.at(-1);
+  assert.ok(dry && comp && master && params, 'precondition: the graph has dry, wet and master stages');
+  const total = master.value * (dry.value + comp.value * params.wetGain);
+  assert.ok(Math.abs(total - 0.15) < 1e-9,
+    '0.15 at the element must be 0.15 at the output, got ' + total.toFixed(6));
+});
+
+test('B7 (vm-stub): a volume change at the neutral boundary leaves native audio audible', async () => {
+  const env = createContentEnv();
+  const media = env.addMedia(false);
+  let muted = false;
+  Object.defineProperty(media, 'muted', {
+    configurable: true,
+    get() { return muted; },
+    set(value) {
+      muted = Boolean(value);
+      media.dispatchEvent(new Event('volumechange'));
+    },
+  });
+
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.playbackRate !== 0.8; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: the active graph holds the mute');
+  assert.strictEqual(env.stats.tracks.length, 1, 'precondition: one capture is held');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 1, reverbIntensity: 0, volume: 20 } });
+  media.volume = 0.4;
+  media.dispatchEvent(new Event('volumechange'));
+  await env.settle(8);
+
+  assert.strictEqual(media.muted, false, 'neutral must hand the element back unmuted');
+  assert.strictEqual(media.volume, 0.4, 'neutral must leave the element volume alone');
+  assert.strictEqual(env.stats.tracks.at(-1).stopped, true, 'neutral must stop the capture');
+});
+
+test('B8 (vm-stub): a volume change with reverb keeps the output at the element volume', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  media.volume = 0.15;
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.playbackRate !== 0.8; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: the graph holds the mute');
+
+  media.volume = 0.6;
+  media.dispatchEvent(new Event('volumechange'));
+  await env.settle(4);
+
+  const [dry, comp, master] = env.stats.gains;
+  const params = env.stats.workletParams.at(-1);
+  const total = master.value * (dry.value + comp.value * params.wetGain);
+  assert.ok(Math.abs(total - 0.6) < 1e-9,
+    '0.6 at the element must be 0.6 at the output, got ' + total.toFixed(6));
+  assert.strictEqual(media.muted, true, 'the active graph keeps the element muted');
+});
+
+function wheelVolumeEnv(runtimeSettings) {
+  let pageHookApi = null;
+  const playerActions = {
+    createPlayerActions(settings) {
+      pageHookApi = settings.pageHook;
+      return {
+        start() {},
+        sync() {},
+        stop() {},
+        setSongId() {},
+        suspendSongIdentity() {},
+        invalidateSongIdentity() {},
+        setPlayerVolume() {},
+        restoreVolume() {},
+      };
+    },
+  };
+  const env = createContentEnv({ playerActions, runtimeSettings });
+  return { env, request: (percent) => {
+    void pageHookApi.setVolume(percent);
+    return env.posted.find((m) => m && m.type === 'SLRA_SET_VOLUME');
+  } };
+}
+
+function applyAtPageHook(request, video) {
+  const hook = loadPageHook({ player: video });
+  hook.sandbox.document.documentElement.dataset.slraToken = request.token;
+  hook.fireWindow('message', { source: hook.sandbox.window, data: request });
+  assert.equal(video.setCalls, 1, 'precondition: the page hook applied the wheel volume');
+  return video;
+}
+
+function testVideo() {
+  return { muted: false, setCalls: 0, setVolume() { this.setCalls += 1; }, getVolume() { return 60; } };
+}
+
+test('B9 (vm-stub): a wheel at neutral 1x leaves the element unmuted; reverb keeps the mute', async () => {
+  const neutral = wheelVolumeEnv({ slow: 1, reverbIntensity: 0 });
+  const neutralMedia = neutral.env.addMedia(false);
+  neutral.env.fireDoc('play', neutralMedia);
+  await neutral.env.settle(20);
+  assert.strictEqual(liveStatus(neutral.env).attachedCount, 0, 'precondition: neutral never attaches');
+
+  const neutralRequest = neutral.request(60);
+  assert.ok(neutralRequest, 'precondition: wheel volume follows the page-hook path');
+  const neutralVideo = applyAtPageHook(neutralRequest, testVideo());
+  assert.strictEqual(neutralVideo.muted, false, 'a neutral 1x wheel must leave the element unmuted');
+
+  const active = wheelVolumeEnv({ slow: 0.8, reverbIntensity: 0.5 });
+  const activeMedia = active.env.addMedia(false);
+  active.env.fireDoc('play', activeMedia);
+  for (let i = 0; i < 40 && liveStatus(active.env).attachedCount === 0; i++) await active.env.settle(2);
+  assert.strictEqual(liveStatus(active.env).attachedCount, 1, 'precondition: reverb-active attaches');
+
+  const activeRequest = active.request(60);
+  assert.ok(activeRequest, 'precondition: wheel volume follows the page-hook path');
+  assert.strictEqual(activeRequest.keepMuted, true, 'reverb-active volume keeps the element muted');
+  const activeVideo = applyAtPageHook(activeRequest, testVideo());
+  assert.strictEqual(activeVideo.muted, true, 'the reverb mute guard still holds');
+});
+
 function createContentEnv(opts = {}) {
-  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [] };
+  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [], gains: [], workletParams: [] };
 
   const realSetTimeout = globalThis.setTimeout;
   const intervals = new Map();
@@ -295,6 +622,7 @@ function createContentEnv(opts = {}) {
           gain.value = v;
         },
       };
+      stats.gains.push(gain);
       return { gain, connect() {}, disconnect() {} };
     }
     async resume() {
@@ -309,7 +637,11 @@ function createContentEnv(opts = {}) {
   }
   class StubWorkletNode {
     constructor() {
-      this.port = { postMessage() {} };
+      this.port = {
+        postMessage(msg) {
+          if (msg && msg.type === 'setParams') stats.workletParams.push(msg.params);
+        },
+      };
     }
     connect() {}
     disconnect() {}
@@ -419,8 +751,8 @@ function createContentEnv(opts = {}) {
     fireWin(type, event) {
       for (const fn of winListeners[type] || []) fn(event);
     },
-    sendRuntime(msg) {
-      for (const fn of runtimeHandlers) fn(msg, {}, () => {});
+    sendRuntime(msg, respond) {
+      for (const fn of runtimeHandlers) fn(msg, {}, respond || (() => {}));
     },
     counts: () => ({
       runtimeHandlers: runtimeHandlers.length,

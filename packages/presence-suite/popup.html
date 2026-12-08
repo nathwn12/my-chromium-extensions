@@ -12,9 +12,20 @@
   <body>
     <main class="popup">
       <header>
-        <img src="icons/icon24.png" alt="" width="24" height="24" />
-        <h1>Presence Suite</h1>
-        <span id="bridge" class="pill" data-tone="waiting" role="status" aria-live="polite">Not connected</span>
+        <button type="button" id="open-options" class="settings-cog" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/>
+            <path d="M19.4 12c0-.5-.05-1-.13-1.47l2.1-1.64-2-3.46-2.48 1a7.4 7.4 0 0 0-2.55-1.47L14.1 3h-4.2l-.34 2.46a7.4 7.4 0 0 0-2.55 1.47l-2.48-1-2 3.46 2.1 1.64a7.6 7.6 0 0 0 0 2.94l-2.1 1.64 2 3.46 2.48-1a7.4 7.4 0 0 0 2.55 1.47L9.9 21h4.2l.34-2.46a7.4 7.4 0 0 0 2.55-1.47l2.48 1 2-3.46-2.1-1.64c.08-.47.13-.97.13-1.47z"/>
+          </svg>
+        </button>
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" focusable="false">
+            <path d="M8.25 6.103 A4.5 4.5 0 0 1 8.25 13.897 M10.25 2.639 A8.5 8.5 0 0 1 10.25 17.361"/>
+            <circle cx="6" cy="10" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <h1 class="name">Presence Suite</h1>
+        <span id="bridge" class="pill" hidden role="status" aria-live="polite" aria-atomic="true"></span>
       </header>
 
       <ul id="sources" class="sources" aria-label="Presence sources">
@@ -38,10 +49,8 @@
         </li>
       </ul>
 
-      <p id="reason" class="reason" role="status" aria-live="polite" hidden></p>
-
       <footer>
-        <a id="open-options" href="options.html">Settings</a>
+        <p id="reason" class="reason" role="status" aria-live="polite" hidden></p>
       </footer>
     </main>
     <script type="module" src="popup.js"></script>

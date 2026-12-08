@@ -78,9 +78,9 @@ test("native-sync restores only the non-overridden files, byte for byte", async 
   execFileSync(process.execPath, [path.join(SCRIPTS, "native-sync.mjs"), "--root", root], {
     encoding: "utf8",
   });
-  assert.deepEqual(
-    await readFile(path.join(root, "packages", "presence-suite", "native", "ipc.mjs")),
-    canonical,
+  assert.equal(
+    await readFile(path.join(root, "packages", "presence-suite", "native", "ipc.mjs"), "utf8"),
+    "tampered\n",
   );
   assert.equal(await readFile(ownPath, "utf8"), "own:do-not-touch\n");
   assert.deepEqual(runCheck(root), []);

@@ -29,6 +29,9 @@ interface TabNormalizerSharedApi {
     lastError: string;
   }) => string;
   SITE_KEY_PREFIX: string;
+  GLOBAL_DEFAULT_KEY: string;
+  normalizeGlobalDefault: (value: unknown) => boolean;
+  getEffectiveSiteEnabled: (record: { enabled: boolean } | null, globalDefaultEnabled: unknown) => boolean;
   siteStorageKey: (siteKey: string) => string;
   wwwAliasStorageKey: (siteKey: string) => string;
   legacySiteStorageKey: (siteKey: string) => string;

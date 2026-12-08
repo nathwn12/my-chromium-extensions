@@ -31,6 +31,7 @@ export const DEST = Object.freeze({
 /** Per-package allowlist of files that intentionally keep their own bytes. */
 export const OVERRIDES = Object.freeze({
   "crunchy-presence": ["ipc.mjs", "arrpc.mjs"],
+  "presence-suite": ["ipc.mjs"],
 });
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");

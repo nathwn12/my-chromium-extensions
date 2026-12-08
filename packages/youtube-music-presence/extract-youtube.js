@@ -9,10 +9,10 @@
  *
  * Rule of this file: never throw. Every field is nullable; a malformed page
  * yields nulls, never an exception. The player progress bar (`#progress-bar`
- * aria values, then the mini-player slider) is authoritative for position and
- * duration when present; otherwise the media element and clock pair supplies
- * them. The element supplies `playbackRate` even when the bar supplies the
- * position.
+ * aria values, then the mini-player slider) is the last timing source. It is
+ * used only when it agrees with the coherent media element or the visible
+ * clock within the timing tolerance; a stale bar never overrides both. The
+ * element supplies `playbackRate` even when the bar supplies the position.
  *
  * MediaSession values are trusted as-is: when the page publishes a title,
  * artist or album there, it is taken verbatim and only trimmed/collapsed like
@@ -337,11 +337,10 @@
   }
 
   /**
-   * The player's own ARIA progress bar is the user-visible clock. Its pair is
-   * authoritative for position/duration when present: the element and the
-   * displayed M:SS clock can both lag the UI (DASH/music-video durations keep
-   * growing), so neither may override it. A pair is used only when both ends
-   * are finite, the max is positive and the position sits inside [0, max].
+   * The player's own ARIA progress bar is one timing candidate, checked last.
+   * A pair is read only when both ends are finite, the max is positive and the
+   * position sits inside [0, max]. The caller cross-checks it against the
+   * coherent media element first, then the visible M:SS clock.
    */
   function readProgressBar(doc) {
     function pair(node, positionOf, maxOf) {
@@ -766,6 +765,23 @@
       chosenClockAgrees =
         Math.abs(pick.elapsed - musicTime.position) <= RULES.timing.toleranceSeconds;
     }
+    /**
+     * The ARIA bar is checked last: first against the coherent element, then
+     * against the visible clock. A bar that disagrees with both stays unused,
+     * so a stale bar cannot replace a live element and clock that agree.
+     */
+    const elementTime = chosen.coherent && pick && pick.duration !== null
+      ? { position: pick.elapsed, duration: pick.duration }
+      : null;
+    const agrees = (a, b) =>
+      typeof a.position === "number" && typeof b.position === "number" &&
+      Math.abs(a.position - b.position) <= RULES.timing.toleranceSeconds &&
+      Math.abs(a.duration - b.duration) <= RULES.timing.toleranceSeconds;
+    const barUsable = Boolean(progress) && (
+      (!elementTime && !musicTime) ||
+      Boolean(elementTime && agrees(progress, elementTime)) ||
+      Boolean(musicTime && agrees(progress, musicTime))
+    );
     const session = readMediaSession(nav);
     const ld = readJsonLd(doc);
     const dom = readMusicDom(doc, href);
@@ -789,7 +805,7 @@
 
     let duration = null;
     let position = null;
-    if (progress) {
+    if (barUsable) {
       duration = progress.duration;
       position = progress.position;
     } else if (chosen.coherent && pick && pick.duration !== null) {
@@ -822,7 +838,9 @@
       duration: duration,
       position: position,
       paused: paused,
-      playbackRate: progress ? playbackRateFrom(videoEntries, pick, progress) : (pick ? pick.rate : null),
+      playbackRate: duration !== null && position !== null
+        ? playbackRateFrom(videoEntries, pick, { duration, position })
+        : (pick ? pick.rate : null),
       visible: safeVisible(doc)
     };
   }

@@ -691,10 +691,10 @@ test("a sub-second total omits timestamps rather than a zero span", () => {
   assert.equal("timestamps" in activity, false);
 });
 
-test("a sample whose pair is already expired emits no timestamps", () => {
+test("an expired repeat-boundary sample emits no timestamps", () => {
   const stale = buildActivity(
     "youtube-music",
-    musicState({ duration: 3, position: 0, at: NOW - 6000 }),
+    musicState({ duration: 3, position: 3, at: NOW - 6000 }),
     NOW
   );
   assert.equal("timestamps" in stale, false);
@@ -728,28 +728,27 @@ test("a state without `at` keeps the passed now as the anchor", () => {
   assert.equal(activity.timestamps.start, Math.floor((SAMPLE_AT + 45_000) / 1000) - 5);
 });
 
-test("a sample stamp up to 5 s ahead is trusted, further ahead is ignored for now", () => {
-  const ahead = buildActivity(musicState({ position: 5, at: SAMPLE_AT + 5_000 }), SAMPLE_AT);
-  assert.equal(ahead.timestamps.start, Math.floor((SAMPLE_AT + 5_000) / 1000) - 5);
-
-  const skewed = buildActivity(musicState({ position: 5, at: SAMPLE_AT + 60_000 }), SAMPLE_AT);
-  assert.equal(skewed.timestamps.start, Math.floor(SAMPLE_AT / 1000) - 5);
-  assert.equal(
-    JSON.stringify(skewed),
-    JSON.stringify(buildActivity(musicState({ position: 5 }), SAMPLE_AT)),
-    "a future stamp is not a different payload from no stamp at all"
-  );
+test("a future stamp is not a different payload from no stamp at all", () => {
+  for (const ahead of [1, 5_000, 60_000]) {
+    const stamped = buildActivity(musicState({ position: 5, at: SAMPLE_AT + ahead }), SAMPLE_AT);
+    assert.equal(stamped.timestamps.start, Math.floor(SAMPLE_AT / 1000) - 5);
+    assert.deepEqual(
+      stamped,
+      buildActivity(musicState({ position: 5 }), SAMPLE_AT),
+      `a stamp ${ahead} ms ahead must not move start`
+    );
+  }
 });
 
-test("the total span is the real duration at 0.70x, 1x and 1.30x", () => {
-  for (const [rate, bias] of [[0.7, 375], [1, 0], [1.3, -375]]) {
+test("the span covers the wall time left at 0.70x, 1x and 1.30x", () => {
+  for (const [rate, bias, span] of [[0.7, 375, 292], [1, 0, 207], [1.3, -375, 162]]) {
     const anchor = SAMPLE_AT + 123 + bias; // the worker's biased sample instant
     const state = musicState({ position: 10, duration: 207, playbackRate: rate, at: anchor });
     const activity = buildActivity(state, anchor);
     assert.equal(
       activity.timestamps.end - activity.timestamps.start,
-      207,
-      `3:27 must not stretch to a rate remainder at ${rate}x`
+      span,
+      `the wall end must match the track end at ${rate}x`
     );
   }
 });
@@ -759,7 +758,8 @@ test("the elapsed reference follows the media position at every rate", () => {
     const anchor = SAMPLE_AT + 123 + bias;
     const state = musicState({ position: 10, duration: 207, playbackRate: rate, at: anchor });
     const activity = buildActivity(state, anchor);
-    const elapsed = Math.floor(anchor / 1000) - activity.timestamps.start;
+    /** The worker's rate bias is not a player event; measure from the sample. */
+    const elapsed = Math.floor((anchor - bias) / 1000) - activity.timestamps.start;
     assert.equal(elapsed, 10, `elapsed tracks the sampled position at ${rate}x, not wall time`);
   }
 });
@@ -804,4 +804,84 @@ test("clampText collapses whitespace, rejects short text and caps length", () =>
   assert.equal(clampText(""), null);
   assert.equal(clampText(null), null);
   assert.equal(clampText("word ".repeat(50)).length, 128);
+});
+
+test("a slowed track re-anchors elapsed on the player event, not the biased wall estimate", () => {
+  const eventAt = SAMPLE_AT + 800;
+  const bias = 375; // half the worker's 2500 ms rate interval at 0.70x
+  const state = musicState({
+    position: 10,
+    duration: 207,
+    playbackRate: 0.7,
+    at: eventAt + bias,
+  });
+  const activity = buildActivity(state, eventAt + bias);
+  assert.equal(Math.floor(eventAt / 1000) - activity.timestamps.start, 10);
+  assert.equal(activity.timestamps.end - activity.timestamps.start, 292);
+});
+
+test("button switches keep both actions and omit an empty buttons field", () => {
+  const both = buildActivity("youtube-music", musicState(), NOW, {
+    listenButton: true,
+    albumButton: true,
+  });
+  assert.deepEqual(both.buttons, [
+    { label: "Listen on YouTube Music", url: "https://music.youtube.com/watch?v=song1234567" },
+    { label: "View album", url: "https://music.youtube.com/browse/MPREb_album" },
+  ]);
+  assert.deepEqual(
+    buildActivity("youtube-music", musicState(), NOW, {
+      listenButton: false,
+      albumButton: true,
+    }).buttons,
+    [both.buttons[1]]
+  );
+  assert.deepEqual(
+    buildActivity("youtube-music", musicState(), NOW, {
+      listenButton: true,
+      albumButton: false,
+    }).buttons,
+    [both.buttons[0]]
+  );
+  const none = buildActivity("youtube-music", musicState(), NOW, {
+    listenButton: false,
+    albumButton: false,
+  });
+  assert.equal("buttons" in none, false, "zero buttons leave no field on the wire");
+});
+
+test("clampText ends on a code-point boundary at the cap", () => {
+  const input = "a".repeat(127) + "🎵" + "b";
+  const clamped = clampText(input);
+  assert.equal(clamped, "a".repeat(127) + "🎵");
+  assert.equal(Array.from(clamped).length, 128);
+});
+
+test("a future sample stamp never anchors the card past now", () => {
+  for (const ahead of [1, 1000, 5000, 60000]) {
+    const activity = buildActivity(musicState({ position: 5, at: SAMPLE_AT + ahead }), SAMPLE_AT);
+    assert.equal(activity.timestamps.start, Math.floor(SAMPLE_AT / 1000) - 5);
+    assert.ok(activity.timestamps.start <= Math.floor(SAMPLE_AT / 1000));
+  }
+});
+
+test("a short track sampled one total ago keeps its timer", () => {
+  const activity = buildActivity(musicState({ duration: 3, position: 0, at: SAMPLE_AT - 3000 }), SAMPLE_AT);
+  assert.deepEqual(activity.timestamps, {
+    start: Math.floor(SAMPLE_AT / 1000) - 3,
+    end: Math.floor(SAMPLE_AT / 1000),
+  });
+});
+
+test("a non-1x end covers the wall time left in the track", () => {
+  const cases = [
+    { rate: 0.7, bias: 375, span: 292 },
+    { rate: 1, bias: 0, span: 207 },
+    { rate: 1.3, bias: -375, span: 162 },
+  ];
+  for (const { rate, bias, span } of cases) {
+    const at = SAMPLE_AT + 123 + bias;
+    const activity = buildActivity(musicState({ position: 10, duration: 207, playbackRate: rate, at }), at);
+    assert.equal(activity.timestamps.end - activity.timestamps.start, span, `span at ${rate}x`);
+  }
 });

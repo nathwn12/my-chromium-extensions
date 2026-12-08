@@ -4,6 +4,9 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-08
+- Sync vendored UI kit CSS; no behavior change.
+
 ## [1.3.4] - 2026-12-04
 - The release zip now bundles a Windows x64 Node runtime and a `scripts/setup.cmd` installer: double-click it to register the native host and copy the extension offline, with no Node install or admin rights.
 

@@ -1,4 +1,36 @@
-/* Slowed Reverb popup: product identity; layout comes from the shared ui-kit. */
+/* Slowed Reverb identity: one accent, kit supplies the shell. */
 :root {
-  --accent: light-dark(#5b4a93, #a99ade);
+  --accent: light-dark(#D94A75, #FF7A9C);
+}
+
+.control {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.control-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--size-caption);
+  font-weight: 500;
+}
+
+.control-head .readout,
+.control-head .readout-sm {
+  color: var(--ink);
+}
+
+@media (forced-colors: no-preference) {
+  .toggle input:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .slider input[type="range"]::-webkit-slider-thumb,
+  .slider input[type="range"]::-moz-range-thumb {
+    background: var(--accent);
+  }
 }

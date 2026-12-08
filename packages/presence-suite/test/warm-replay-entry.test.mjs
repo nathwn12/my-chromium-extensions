@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createWorker } from "../background.js";
-import { SOURCE_YOUTUBE_MUSIC, TOTALS_KEY } from "../config.js";
+import { CLOCK_MINIMAL, SETTINGS_KEY, SOURCE_YOUTUBE_MUSIC, TOTALS_KEY } from "../config.js";
 
 const dir = fileURLToPath(new URL("..", import.meta.url));
 const extractCode = readFileSync(join(dir, "extract-youtube.js"), "utf8");
@@ -74,7 +74,7 @@ function contentHarness({ link = WATCH, playbackState = "playing" } = {}) {
 
 /** The same worker harness cached-text-metadata.test.mjs drives. */
 function workerHarness(seedTotals) {
-  const state = { local: { [TOTALS_KEY]: seedTotals }, session: {} };
+  const state = { local: { [TOTALS_KEY]: seedTotals, [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true } }, session: {} };
   const area = (name) => ({
     async get(keys) {
       if (keys == null) return { ...state[name] };

@@ -61,8 +61,7 @@ test('resume never blocks session creation; gesture listeners register first', (
 
 test('bounded resume: no bare await resume() gates work; helper used at every gated site', () => {
   const bareLines = hook.split('\n').filter((line) => /await\b.*\.resume\(\)/.test(line));
-  assert.equal(bareLines.length, 1, `only the gesture retry keeps a bare await resume() (found ${bareLines.length}: ${bareLines.map((s) => s.trim()).join(' | ')})`);
-  assert.ok(bareLines[0].includes('await context.resume()'), 'the remaining bare await is the gesture retry');
+  assert.equal(bareLines.length, 0, `every resume goes through the bounded helper (found ${bareLines.length}: ${bareLines.map((s) => s.trim()).join(' | ')})`);
   for (const name of ['createSession', 'attachMediaElement', 'recoverAudio']) {
     const fn = fnSrc(hook, name);
     assert.ok(fn.includes('resumeWithTimeout'), `${name} uses the bounded helper`);
