@@ -13,7 +13,7 @@ import {
   SOURCE_META,
   resolveEnabled,
 } from "./config.js";
-import { CONNECTING_COPY, STATUS_KEY, presentStatus } from "./bridge-status.js";
+import { CONNECTING_COPY, STATUS_KEY, presentStatus, statusForDisplay } from "./bridge-status.js";
 
 const el = (id) => document.getElementById(id);
 const bridgeEl = el("bridge");
@@ -126,6 +126,18 @@ function renderStatus(status, enabled) {
     }
     const toggle = toggles.get(source);
     if (toggle) toggle.checked = on;
+    const sourceStatusEl = el(source + "-status");
+    if (sourceStatusEl) {
+      const verb = source === "crunchy" ? "Watching" : "Listening";
+      const hostState = status && status.hostSources && typeof status.hostSources[source] === "string"
+        ? status.hostSources[source] : null;
+      const bridgeState = status && status.bridgeState;
+      const sourceState = bridgeState === "waiting" || bridgeState === "disconnected" ? bridgeState : hostState || bridgeState;
+      sourceStatusEl.textContent = !on ? "Off"
+        : sourceState === "connected" ? verb + " · Connected"
+        : sourceState === "connecting" ? verb + " · Starting"
+        : verb + " · Waiting";
+    }
   }
 }
 
@@ -139,7 +151,7 @@ async function render() {
   const map = stored[ENABLED_KEY];
   const enabled = {};
   for (const source of SOURCES) enabled[source] = resolveEnabled(map, source);
-  const cached = stored[STATUS_KEY] || {};
+  const cached = statusForDisplay(stored[STATUS_KEY] || {});
   renderStatus(cached, enabled);
   renderStatus(await readStatus(cached), enabled);
 }

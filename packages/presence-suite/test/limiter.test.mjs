@@ -136,3 +136,30 @@ test("limiter: reset clears history so the next push goes out immediately", () =
   assert.deepEqual(h.sent, ["first", "after-reset"]);
   assert.equal(h.active().length, 0, "reset must cancel the old timer");
 });
+
+test("MAJOR2 queued clear supersedes queued card for same source in limiter", () => {
+  const card = (details) => ({ source: "youtube-music", activity: { details } });
+  const clear = { source: "youtube-music", activity: null };
+
+  const h = harness();
+  h.limiter.push(card("first")); // immediate at t=0
+  h.setClock(10);
+  h.limiter.push(card("second")); // queued behind the gap
+  h.setClock(20);
+  h.limiter.push(clear); // must drop the queued "second" for this source
+  h.advance(100);
+  assert.deepEqual(h.sent, [card("first"), clear], "only the clear is emitted, the queued card never appears");
+  assert.equal(h.limiter.hasPending, false);
+
+  const other = harness();
+  const crunchyCard = { source: "crunchy", activity: { details: "Episode" } };
+  other.limiter.push(card("first"));
+  other.setClock(10);
+  other.limiter.push(crunchyCard); // queued for a different source
+  other.setClock(20);
+  other.limiter.push(clear); // a youtube-music clear must not drop the crunchy card
+  other.advance(100);
+  assert.deepEqual(other.sent, [card("first"), clear], "clear goes first on the next window");
+  other.advance(200);
+  assert.deepEqual(other.sent, [card("first"), clear, crunchyCard], "the other source queued card survives");
+});

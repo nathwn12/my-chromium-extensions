@@ -11,9 +11,10 @@
  *            clientId:<source> = a 17-20 digit override (optional)
  *            presenceStatus = last published status
  *            trackTotals = last known total per track, reused on a cold play
- *            displaySettings = { clock, listenButton, albumButton } (YouTube Music only)
+ *            displaySettings = { clock, listenButton, albumButton } (YouTube Music only),
+ *                              { crunchyWatchButton, crunchySeriesButton, crunchyTimestamps } (Crunchyroll only)
+ *            listenSession = one minimal-clock listening session (storage.local)
  *   session: presenceTabs = per-source tab snapshot across MV3 suspension
- *            listenSession = one minimal-clock listening session
  * Old crpStatus / ytmpStatus keys are left untouched; v1 does not migrate.
  */
 
@@ -38,7 +39,7 @@ export const ENABLED_KEY = "enabled";
 export const STATUS_KEY = "presenceStatus";
 /** session key holding the tab snapshot. */
 export const TABS_KEY = "presenceTabs";
-/** session key holding the minimal clock's listening session. */
+/** local key holding the minimal clock's listening session. */
 export const LISTEN_SESSION_KEY = "listenSession";
 /** local key holding the last known total per track; keyed by source + identity. */
 export const TOTALS_KEY = "trackTotals";
@@ -69,6 +70,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   clock: CLOCK_DETAILED,
   listenButton: false,
   albumButton: false,
+  crunchyWatchButton: true,
+  crunchySeriesButton: true,
+  crunchyTimestamps: true,
 });
 
 /** Source registry: activity type, display copy, trusted host, application ID. */
@@ -173,6 +177,9 @@ export function resolveSettings(stored) {
     clock: stored.clock === CLOCK_DETAILED || stored.clock === CLOCK_MINIMAL ? stored.clock : fallback.clock,
     listenButton: typeof stored.listenButton === "boolean" ? stored.listenButton : fallback.listenButton,
     albumButton: typeof stored.albumButton === "boolean" ? stored.albumButton : fallback.albumButton,
+    crunchyWatchButton: typeof stored.crunchyWatchButton === "boolean" ? stored.crunchyWatchButton : fallback.crunchyWatchButton,
+    crunchySeriesButton: typeof stored.crunchySeriesButton === "boolean" ? stored.crunchySeriesButton : fallback.crunchySeriesButton,
+    crunchyTimestamps: typeof stored.crunchyTimestamps === "boolean" ? stored.crunchyTimestamps : fallback.crunchyTimestamps,
   };
 }
 

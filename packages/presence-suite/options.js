@@ -1,9 +1,9 @@
 /**
  * Presence Suite options controller.
  *
- * Per-source switches, one YouTube Music display settings record (clock and
- * two buttons) and application-ID overrides, plus a read-only diagnostics
- * block. Crunchyroll has no display knobs. Plain ES
+ * Per-source switches, one display settings record (YouTube Music clock and
+ * buttons, Crunchyroll buttons and timestamps) and application-ID overrides,
+ * plus a read-only diagnostics block. Plain ES
  * module; no new permissions. Shared config.js and bridge-status.js keep
  * validation and labels identical to the worker's.
  */
@@ -27,7 +27,7 @@ import {
   resolveEnabled,
   resolveSettings,
 } from "./config.js";
-import { presentSources, presentStatus } from "./bridge-status.js";
+import { presentSources, presentStatus, statusForDisplay } from "./bridge-status.js";
 
 const el = (id) => document.getElementById(id);
 const bridgeEl = el("bridgeState");
@@ -43,6 +43,12 @@ const clientFields = new Map(SOURCES.map((source) => [source, el("clientId-" + s
 const clockToggle = el("clock-detailed");
 const listenToggle = el("button-listen");
 const albumToggle = el("button-album");
+const crunchyTimestampsToggle = el("crunchy-timestamps");
+const crunchyWatchToggle = el("crunchy-watch-button");
+const crunchySeriesToggle = el("crunchy-series-button");
+const dirtyClientFields = new Set();
+const composingClientFields = new Set();
+let shownClientIds = {};
 
 let status = {};
 let enabled = {};
@@ -138,6 +144,9 @@ function render() {
   if (clockToggle) clockToggle.checked = settings.clock === CLOCK_DETAILED;
   if (listenToggle) listenToggle.checked = settings.listenButton;
   if (albumToggle) albumToggle.checked = settings.albumButton;
+  if (crunchyTimestampsToggle) crunchyTimestampsToggle.checked = settings.crunchyTimestamps !== false;
+  if (crunchyWatchToggle) crunchyWatchToggle.checked = settings.crunchyWatchButton !== false;
+  if (crunchySeriesToggle) crunchySeriesToggle.checked = settings.crunchySeriesButton !== false;
 
   const labels = presentSources(status.hostSources);
   const activities = status.activities || {};
@@ -145,7 +154,14 @@ function render() {
     const toggle = toggles.get(source);
     if (toggle) toggle.checked = enabled[source] !== false;
     const field = clientFields.get(source);
-    if (field && field.value !== clientIds[source]) field.value = clientIds[source];
+    if (field) {
+      const cleanValue = clientIds[source];
+      const editing = composingClientFields.has(source) || (typeof document !== "undefined" && document.activeElement === field) ||
+        field.focused === true || dirtyClientFields.has(source) ||
+        (shownClientIds[source] !== undefined && field.value !== shownClientIds[source] && field.value !== cleanValue);
+      if (!editing && field.value !== cleanValue) field.value = cleanValue;
+      if (field.value === cleanValue) shownClientIds[source] = field.value;
+    }
     const activityEl = el(source + "-activity");
     if (activityEl) activityEl.textContent = enabled[source] === false ? SOURCE_META[source].name + " off" : describeActivity(activities[source]);
     const hostEl = el(source + "-host");
@@ -203,9 +219,9 @@ async function load() {
     enabled[source] = resolveEnabled(map, source);
     clientIds[source] = resolveClientId(stored[clientIdKey(source)], source);
   }
-  if (stored[STATUS_KEY] && typeof stored[STATUS_KEY] === "object") status = stored[STATUS_KEY];
+  const storedStatus = stored[STATUS_KEY] && typeof stored[STATUS_KEY] === "object" ? stored[STATUS_KEY] : {};
   const live = await ask({ t: "presence-get-status" });
-  if (live) status = live;
+  status = live || statusForDisplay(storedStatus);
   render();
   void requestDebugLog();
 }
@@ -232,17 +248,20 @@ for (const [source, toggle] of toggles) {
  * so a partial or corrupt read can never half-apply the display choice.
  */
 const displayToggles = [
-  [clockToggle, "clock", (checked) => (checked ? CLOCK_DETAILED : CLOCK_MINIMAL)],
-  [listenToggle, "listenButton", (checked) => checked],
-  [albumToggle, "albumButton", (checked) => checked],
+  [clockToggle, "clock", (checked) => (checked ? CLOCK_DETAILED : CLOCK_MINIMAL), "YouTube Music"],
+  [listenToggle, "listenButton", (checked) => checked, "YouTube Music"],
+  [albumToggle, "albumButton", (checked) => checked, "YouTube Music"],
+  [crunchyTimestampsToggle, "crunchyTimestamps", (checked) => checked, "Crunchyroll"],
+  [crunchyWatchToggle, "crunchyWatchButton", (checked) => checked, "Crunchyroll"],
+  [crunchySeriesToggle, "crunchySeriesButton", (checked) => checked, "Crunchyroll"],
 ];
-for (const [toggle, field, toValue] of displayToggles) {
+for (const [toggle, field, toValue, scope] of displayToggles) {
   if (!toggle) continue;
   toggle.addEventListener("change", async () => {
     const next = { ...settings, [field]: toValue(toggle.checked) };
     try {
       await chrome.storage.local.set({ [SETTINGS_KEY]: resolveSettings(next) });
-      savedEl.textContent = "YouTube Music display settings saved.";
+      savedEl.textContent = scope + " display settings saved.";
     } catch (_) {
       toggle.checked = !toggle.checked;
       savedEl.textContent = "Could not save. Reload and try again.";
@@ -252,7 +271,7 @@ for (const [toggle, field, toValue] of displayToggles) {
 
 for (const [source, field] of clientFields) {
   if (!field) continue;
-  field.addEventListener("change", async () => {
+  const persistField = async () => {
     const persist = clientIdToPersist(field.value, source);
     if (persist === undefined) {
       field.value = clientIds[source];
@@ -265,6 +284,33 @@ for (const [source, field] of clientFields) {
     } catch (_) {
       savedEl.textContent = "Could not save. Reload and try again.";
     }
+  };
+  field.addEventListener("input", () => dirtyClientFields.add(source));
+  field.addEventListener("compositionstart", () => composingClientFields.add(source));
+  field.addEventListener("compositionend", () => {
+    composingClientFields.delete(source);
+    dirtyClientFields.add(source);
+  });
+  field.addEventListener("blur", async () => {
+    if (composingClientFields.has(source)) {
+      // Blur mid-composition cancels the edit: the in-progress value was
+      // never committed, so it must not reach storage.
+      composingClientFields.delete(source);
+      dirtyClientFields.delete(source);
+      field.value = clientIds[source];
+      return;
+    }
+    if (!dirtyClientFields.has(source)) return;
+    dirtyClientFields.delete(source);
+    await persistField();
+  });
+  field.addEventListener("change", async () => {
+    if (composingClientFields.has(source)) {
+      dirtyClientFields.add(source);
+      return;
+    }
+    dirtyClientFields.delete(source);
+    await persistField();
   });
 }
 

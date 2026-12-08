@@ -15,10 +15,11 @@ function add(map, type, fn) {
   (map[type] = map[type] || []).push(fn);
 }
 
-function harness() {
+function harness({ enabledForSource = true, deferred = false } = {}) {
   const listeners = Object.create(null);
   const windowListeners = Object.create(null);
   const sent = [];
+  let pendingEnabled = null;
   let reads = 0;
   let state = { title: "Song", paused: false, position: 10, duration: 200, playbackRate: 1 };
 
@@ -37,7 +38,13 @@ function harness() {
       },
     },
     storage: {
-      local: { get: (_keys, cb) => cb({ enabled: { "youtube-music": true } }) },
+      local: {
+        get: (_keys, cb) => {
+          if (deferred && _keys[0] === "enabled") { pendingEnabled = cb; return; }
+          if (deferred) { cb({}); return; }
+          cb({ enabled: { "youtube-music": enabledForSource } });
+        },
+      },
       onChanged: { addListener: () => {} },
     },
   };
@@ -80,8 +87,22 @@ function harness() {
     reads: () => reads,
     setState: (next) => { state = next; },
     fire: (type, event) => (listeners[type] || []).forEach((fn) => fn(event)),
+    resolveEnabled: () => { if (pendingEnabled) pendingEnabled({ enabled: { "youtube-music": enabledForSource } }); },
   };
 }
+
+test("P1-2 a disabled YouTube Music source reports nothing at boot", () => {
+  const h = harness({ enabledForSource: false });
+  assert.equal(h.sent.length, 0, "no poll or report before the switch resolves off");
+});
+
+test("P1-2 YouTube Music stays silent while the enabled read is unresolved", () => {
+  const h = harness({ deferred: true });
+  assert.equal(h.sent.length, 0, "nothing reports before the storage read resolves");
+  h.resolveEnabled();
+  // The boot report goes out once the read resolves on, exactly once.
+  assert.equal(h.sent.filter((message) => message.t === "presence-state").length, 1);
+});
 
 test("a steady playhead costs no extractor read", () => {
   const h = harness();

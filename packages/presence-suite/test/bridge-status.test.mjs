@@ -13,6 +13,7 @@ import {
   bridgeStatusOf,
   classifyBridgeFailure,
   chosenTransportOf,
+  isStatusStale,
   presentSources,
   presentStatus,
 } from "../bridge-status.js";
@@ -84,4 +85,14 @@ test("bridgeStatusOf accepts connected, waiting, disconnected and error frames",
   assert.equal(disconnected.reasonKind, REASON.ARRPC_CLOSED);
   assert.equal(bridgeStatusOf({}, { t: "status", state: "connecting" }).bridgeState, BRIDGE.CONNECTING);
   assert.equal(bridgeStatusOf({}, { t: "nope" }).bridgeState, BRIDGE.IDLE);
+});
+
+test("minor2 a status stamp more than 5s in the future reads stale", () => {
+  const now = 1_700_000_000_000;
+  assert.equal(isStatusStale({ updatedAt: now }, now), false);
+  assert.equal(isStatusStale({ updatedAt: now - 89_000 }, now), false, "ages inside the stale window stay fresh");
+  assert.equal(isStatusStale({ updatedAt: now - 91_000 }, now), true, "ages past the stale window stay stale");
+  assert.equal(isStatusStale({ updatedAt: now + 5_000 }, now), false, "a stamp at the skew bound is fresh");
+  assert.equal(isStatusStale({ updatedAt: now + 5_001 }, now), true, "a stamp beyond the skew bound is stale");
+  assert.equal(isStatusStale({ updatedAt: now + 60_000 }, now), true, "a far-future stamp never paints fresh");
 });

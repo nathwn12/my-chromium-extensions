@@ -130,6 +130,7 @@ test("options display switches write one settings record and re-read it", async 
     const writes = () => chrome.writes.filter((write) => write.area === "local" && write.values[SETTINGS_KEY]);
     assert.deepEqual(writes().at(-1).values[SETTINGS_KEY], {
       clock: CLOCK_MINIMAL, listenButton: false, albumButton: true,
+      crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
     });
     assert.equal(clock.checked, false, "the saved value is re-read, not a stale local state");
 
@@ -138,6 +139,7 @@ test("options display switches write one settings record and re-read it", async 
     await ui.settle();
     assert.deepEqual(writes().at(-1).values[SETTINGS_KEY], {
       clock: CLOCK_MINIMAL, listenButton: true, albumButton: true,
+      crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
     });
 
     album.checked = false;
@@ -145,6 +147,7 @@ test("options display switches write one settings record and re-read it", async 
     await ui.settle();
     assert.deepEqual(writes().at(-1).values[SETTINGS_KEY], {
       clock: CLOCK_MINIMAL, listenButton: true, albumButton: false,
+      crunchyWatchButton: true, crunchySeriesButton: true, crunchyTimestamps: true,
     });
 
     await chrome.api.storage.local.set({
@@ -234,4 +237,139 @@ test("shipped display defaults keep the detailed clock on and both buttons off",
   assert.equal(doc.getElementById("clock-detailed").checked, true);
   assert.equal(doc.getElementById("button-listen").checked, false);
   assert.equal(doc.getElementById("button-album").checked, false);
+  assert.equal(doc.getElementById("crunchy-timestamps").checked, true);
+  assert.equal(doc.getElementById("crunchy-watch-button").checked, true);
+  assert.equal(doc.getElementById("crunchy-series-button").checked, true);
+});
+
+test("P1-3 a presenceStatus change does not clobber an application ID being typed", async () => {
+  const chrome = createChrome({});
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const field = ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY);
+    field.focus();
+    field.value = "12345";
+    fireEvent(field, "input");
+    await chrome.api.storage.local.set({
+      [STATUS_KEY]: { bridgeState: "connected", updatedAt: Date.now() },
+    });
+    await ui.settle();
+    assert.equal(field.value, "12345", "the in-progress value survives a status re-render");
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("P1-4 a stale persisted status never paints Connected in options", async () => {
+  const chrome = createChrome({
+    local: {
+      [STATUS_KEY]: { bridgeState: "connected", updatedAt: Date.now() - 10 * 60 * 1000 },
+    },
+  });
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const bridge = ui.doc.getElementById("bridgeState");
+    assert.notEqual(bridge.textContent, "Connected");
+    assert.match(ui.doc.getElementById("reason").textContent, /out of date/i);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("minor5 IME composition guards the application ID field dirty state", async () => {
+  const chrome = createChrome({});
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const field = ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY);
+    fireEvent(field, "compositionstart");
+    field.value = "999";
+    fireEvent(field, "input");
+    fireEvent(field, "change");
+    await ui.settle();
+    assert.equal(field.value, "999", "a change during composition does not reset or persist the field");
+    assert.equal(chrome.writes.some((w) => w.values[clientIdKey(SOURCE_CRUNCHY)] !== undefined), false, "no persist during composition");
+    await chrome.api.storage.local.set({ [clientIdKey(SOURCE_CRUNCHY)]: OVERRIDE });
+    await ui.settle();
+    assert.equal(field.value, "999", "a re-render during composition does not clobber the field");
+    fireEvent(field, "compositionend");
+    field.value = OVERRIDE;
+    fireEvent(field, "change");
+    await ui.settle();
+    assert.equal(field.value, OVERRIDE, "a change after compositionend persists normally");
+  } finally {
+    ui.unmount();
+  }
+});
+test("minor3 blur-mid-composition cancels without persisting and clears composing state", async () => {
+  const chrome = createChrome({});
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const field = ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY);
+    const stored = field.value;
+    fireEvent(field, "compositionstart");
+    field.value = OVERRIDE;
+    fireEvent(field, "input");
+    fireEvent(field, "change");
+    await ui.settle();
+    assert.equal(chrome.writes.some((w) => w.values[clientIdKey(SOURCE_CRUNCHY)] !== undefined), false, "no persist during composition");
+    fireEvent(field, "blur");
+    await ui.settle();
+    assert.equal(
+      chrome.writes.some((w) => w.values[clientIdKey(SOURCE_CRUNCHY)] !== undefined),
+      false,
+      "blur mid-composition cancels instead of persisting the uncommitted value"
+    );
+    assert.equal(field.value, stored, "field reverts to the stored value");
+    field.value = OVERRIDE;
+    fireEvent(field, "change");
+    await ui.settle();
+    assert.equal(
+      chrome.writes.filter((w) => w.values[clientIdKey(SOURCE_CRUNCHY)] !== undefined).at(-1)?.values[clientIdKey(SOURCE_CRUNCHY)],
+      OVERRIDE,
+      "composing state is cleared, so a later committed change persists"
+    );
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("minor2 a status stamp more than 5s in the future paints waiting in options", async () => {
+  const chrome = createChrome({
+    local: {
+      [STATUS_KEY]: { bridgeState: "connected", updatedAt: Date.now() + 60_000 },
+    },
+  });
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const bridge = ui.doc.getElementById("bridgeState");
+    assert.notEqual(bridge.textContent, "Connected", "a future-dated status never paints Connected");
+    assert.match(ui.doc.getElementById("reason").textContent, /out of date/i);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test("minor3 blur-mid-composition empty value leaves stored application ID intact", async () => {
+  const chrome = createChrome({
+    local: { [clientIdKey(SOURCE_CRUNCHY)]: OVERRIDE },
+  });
+  const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
+  try {
+    const field = ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY);
+    assert.equal(field.value, OVERRIDE, "stored override is shown at load");
+    fireEvent(field, "compositionstart");
+    field.value = "";
+    fireEvent(field, "input");
+    fireEvent(field, "blur");
+    await ui.settle();
+    assert.equal(chrome.state.local[clientIdKey(SOURCE_CRUNCHY)], OVERRIDE, "uncommitted empty value never reaches storage");
+    assert.equal(
+      chrome.writes.some((w) => w.values[clientIdKey(SOURCE_CRUNCHY)] !== undefined),
+      false,
+      "blur mid-composition writes nothing"
+    );
+    assert.equal(field.value, OVERRIDE, "field reverts to the stored value");
+  } finally {
+    ui.unmount();
+  }
 });

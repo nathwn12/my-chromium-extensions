@@ -69,6 +69,10 @@ export const TAB_TTL_MS = 30 * 60 * 1000;
 export const RESTORED_TTL_MS = 5 * 60 * 1000;
 export const WINNER_FRESH_MS = 1500;
 export const PONG_TIMEOUT_MS = 10000;
+/** No connected ack for an IPC hello within this window retries hello over arRPC. */
+export const HELLO_FALLBACK_MS = PONG_TIMEOUT_MS;
+/** An unchanged stored status rewrites only on the watchdog touch or after this age; a changed write stamps now. */
+export const STATUS_TOUCH_MS = 20000;
 export const MAX_UPDATES = 5;
 export const UPDATE_WINDOW_MS = 20000;
 export const MIN_GAP_MS = 1000;
@@ -142,6 +146,15 @@ export function createCoalescingLimiter({
     return hasPending || clears.length > 0;
   }
 
+  function queuedForSource(source) {
+    const out = [];
+    for (const payload of clears) {
+      if (payload && typeof payload === "object" && payload.source === source) out.push(payload);
+    }
+    if (hasPending && pending && typeof pending === "object" && pending.source === source) out.push(pending);
+    return out;
+  }
+
   function nextSendAt(at) {
     const afterGap = lastSentAt + minGapMs;
     if (sentAt.length >= max) return Math.max(afterGap, sentAt[0] + windowMs);
@@ -186,8 +199,16 @@ export function createCoalescingLimiter({
     push(payload) {
       const at = now();
       sentAt = sentAt.filter((t) => at - t < windowMs);
-      if (isClear(payload)) clears.push(payload);
-      else { pending = payload; hasPending = true; }
+      if (isClear(payload)) {
+        // A clear supersedes any queued-but-unemitted card for its own source:
+        // per-source order is monotonic, so the older card must never be
+        // emitted after the clear that replaced it.
+        if (hasPending && pending && typeof pending === "object" && pending.source === payload.source) {
+          pending = null;
+          hasPending = false;
+        }
+        clears.push(payload);
+      } else { pending = payload; hasPending = true; }
       if (sentAt.length < max && at - lastSentAt >= minGapMs) {
         const next = take();
         if (next !== undefined) {
@@ -203,6 +224,24 @@ export function createCoalescingLimiter({
       hasPending = false;
       clears.length = 0;
       if (timer !== null) { cancel(timer); timer = null; }
+    },
+    cancelFor(source) {
+      if (hasPending && pending && typeof pending === "object" && pending.source === source) {
+        pending = null;
+        hasPending = false;
+      }
+      for (let i = clears.length - 1; i >= 0; i -= 1) {
+        const payload = clears[i];
+        if (payload && typeof payload === "object" && payload.source === source) clears.splice(i, 1);
+      }
+      if (!hasQueued()) {
+        if (timer !== null) { cancel(timer); timer = null; }
+        return;
+      }
+      if (timer === null) arm(now());
+    },
+    queuedFor(source) {
+      return queuedForSource(source);
     },
     reset() {
       sentAt = [];
@@ -320,6 +359,8 @@ export function createWorker({
   let lastListenPersistAt = null;
   const desired = {};
   const lastSent = {};
+  const pendingClears = new Set();
+  const clearEpisodeSent = new Set();
   for (const source of SOURCES) {
     desired[source] = undefined;
     lastSent[source] = "null";
@@ -338,6 +379,11 @@ export function createWorker({
   let reasonKind = null;
   let detail = null;
   let chosenTransport = null;
+  let helloTransport = DEFAULT_TRANSPORT;
+  let helloTimer = null;
+  let helloSentAt = 0;
+  let helloProgress = false;
+  let helloFallbackSent = false;
   let hostSources = {};
   let hungCount = 0;
   let backoffMs = BACKOFF_MIN_MS;
@@ -345,6 +391,8 @@ export function createWorker({
   let lastPingAt = 0;
   let lastPongAt = 0;
   let lastPersisted = "";
+  let lastPersistedAt = null;
+  let touchStatusPersist = false;
   let lastTabsJson = "";
   let restorePromise = null;
   const totals = new Map();
@@ -362,9 +410,48 @@ export function createWorker({
   const audibleTabs = new Map();
 
   function helloMessage() {
-    const message = { t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: DEFAULT_TRANSPORT };
+    const message = { t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: helloTransport };
     if (Object.keys(clientIds).length) message.clientIds = { ...clientIds };
     return message;
+  }
+
+  function transportMatchesHello(transport) {
+    return helloTransport === "arrpc" ? transport === "arrpc" : transport === "discord-ipc";
+  }
+
+  function clearHelloTimer() {
+    if (helloTimer !== null) { cancel(helloTimer); helloTimer = null; }
+  }
+
+  function armHelloTimer(owner) {
+    clearHelloTimer();
+    if (helloTransport !== DEFAULT_TRANSPORT) return;
+    const handle = schedule(() => { helloTimer = null; retryHelloArRpc(owner, true); }, HELLO_FALLBACK_MS);
+    if (handle && typeof handle.unref === "function") handle.unref();
+    helloTimer = handle ?? null;
+  }
+
+  function postHello(owner = port) {
+    helloSentAt = now();
+    helloProgress = false;
+    if (helloTransport === DEFAULT_TRANSPORT) helloFallbackSent = false;
+    const ok = post(helloMessage());
+    if (ok) armHelloTimer(owner);
+    return ok;
+  }
+
+  function retryHelloArRpc(owner = port, force = false) {
+    if (!port || port !== owner) return;
+    if (bridgeState === BRIDGE.CONNECTED) return;
+    if (helloTransport !== DEFAULT_TRANSPORT) return;
+    if (helloFallbackSent || helloProgress || !helloSentAt) return;
+    if (!force && now() - helloSentAt < HELLO_FALLBACK_MS) return;
+    helloFallbackSent = true;
+    helloTransport = "arrpc";
+    helloSentAt = now();
+    clearHelloTimer();
+    post(helloMessage());
+    persist();
   }
 
   function status() {
@@ -376,7 +463,7 @@ export function createWorker({
       reason,
       reasonKind,
       detail,
-      transportPreference: DEFAULT_TRANSPORT,
+      transportPreference: helloTransport,
       transport: chosenTransport,
       activities,
       hostSources,
@@ -390,8 +477,12 @@ export function createWorker({
     const payload = status();
     const { updatedAt: _drop, ...stable } = payload;
     const key = JSON.stringify(stable);
-    if (key === lastPersisted) return;
+    const age = lastPersistedAt === null ? Infinity : payload.updatedAt - lastPersistedAt;
+    const touch = touchStatusPersist || age > STATUS_TOUCH_MS;
+    if (key === lastPersisted && !touch) return;
+    if (key === lastPersisted && payload.updatedAt === lastPersistedAt) return;
     lastPersisted = key;
+    lastPersistedAt = payload.updatedAt;
     const writes = [];
     try {
       if (api.storage?.session) writes.push(api.storage.session.set({ [STATUS_KEY]: payload }));
@@ -553,6 +644,12 @@ export function createWorker({
     return restorePromise;
   }
 
+  // Dedupe is per-connection: a fresh port starts with nothing sent, so the
+  // watchdog re-emits the current card instead of trusting a dead port's log.
+  function resetLastSent() {
+    for (const source of SOURCES) lastSent[source] = undefined;
+  }
+
   function dropPort() {
     if (!port) return;
     const dying = port;
@@ -560,6 +657,14 @@ export function createWorker({
     const handler = disconnectHandler;
     disconnectHandler = null;
     chosenTransport = null;
+    clearEpisodeSent.clear();
+    resetLastSent();
+    helloTransport = DEFAULT_TRANSPORT;
+    helloSentAt = 0;
+    helloProgress = false;
+    helloFallbackSent = false;
+    hostSources = {};
+    clearHelloTimer();
     try { dying.onMessage.removeListener(onNativeMessage); } catch (_) {}
     try { dying.onDisconnect.removeListener(handler); } catch (_) {}
     try { dying.disconnect(); } catch (_) {}
@@ -617,22 +722,27 @@ export function createWorker({
       return;
     }
     if (message.t === "status") {
+      if (helloTransport === "arrpc" && message.transport === "discord-ipc") return;
       if (message.sources && typeof message.sources === "object") hostSources = message.sources;
       const next = bridgeStatusOf(
         { bridgeState, lastError: detail, availability, reason, reasonKind, transport: chosenTransport },
         message,
         hungCount
       );
-      if (next.transport !== null) chosenTransport = next.transport;
       if (next.bridgeState === BRIDGE.CONNECTED) {
+        helloProgress = true;
+        if (transportMatchesHello(message.transport)) chosenTransport = next.transport;
+        clearHelloTimer();
         backoffMs = BACKOFF_MIN_MS;
         hungCount = 0;
         setBridge(BRIDGE.CONNECTED, null, { availability: AVAILABILITY.AVAILABLE, reason: null, reasonKind: null });
         // The worker may have slept past the stop window; a replay must use
         // the clock now, not a timer built before the reconnect. Before boot
         // hydration there is no trustworthy card to recompute yet.
-        if (hydrated) recompute();
-        push(true);
+        if (hydrated) {
+          recompute();
+          push(true);
+        }
       } else {
         setBridge(next.bridgeState, next.lastError, {
           availability: next.availability,
@@ -644,6 +754,9 @@ export function createWorker({
     }
     if (message.t === "ack") {
       if (message.ok) {
+        helloProgress = true;
+        clearHelloTimer();
+        if (transportMatchesHello(message.transport)) chosenTransport = message.transport;
         backoffMs = BACKOFF_MIN_MS;
         hungCount = 0;
         if (bridgeState !== BRIDGE.CONNECTED) {
@@ -689,11 +802,28 @@ export function createWorker({
       scheduleReconnect();
       return;
     }
+    clearEpisodeSent.clear();
+    resetLastSent();
     port.onMessage.addListener(onNativeMessage);
     disconnectHandler = () => onPortDisconnect(port);
     port.onDisconnect.addListener(disconnectHandler);
+    helloTransport = DEFAULT_TRANSPORT;
     setBridge(BRIDGE.CONNECTING, null, { availability: AVAILABILITY.UNKNOWN, reason: null, reasonKind: null });
-    post(helloMessage());
+    postHello(port);
+  }
+
+  function queuedPayloadsFor(source) {
+    return limiter?.queuedFor ? limiter.queuedFor(source) : [];
+  }
+
+  function hasQueuedFor(source) {
+    return queuedPayloadsFor(source).length > 0;
+  }
+
+  function hasQueuedJson(source, json) {
+    return queuedPayloadsFor(source).some(
+      (payload) => payload && typeof payload === "object" && JSON.stringify(payload.activity ?? null) === json
+    );
   }
 
   function push(force = false) {
@@ -703,20 +833,40 @@ export function createWorker({
         send: (payload) => {
           const id = payload.source + ":" + (++sequence);
           const sentAt = now();
-          post({ t: "activity", source: payload.source, id, activity: payload.activity, sentAt, debug: debugTiming });
-          if (debugTiming) appendDebug({ ts: sentAt, hop: "background.hostSend", cmd: "SET_ACTIVITY", nonce: id, sentAt });
+          const ok = post({ t: "activity", source: payload.source, id, activity: payload.activity, sentAt, debug: debugTiming });
+          if (ok) {
+            lastSent[payload.source] = JSON.stringify(payload.activity ?? null);
+            if (payload.activity === null) clearEpisodeSent.add(payload.source);
+            else clearEpisodeSent.delete(payload.source);
+          }
+          if (ok && debugTiming) appendDebug({ ts: sentAt, hop: "background.hostSend", cmd: "SET_ACTIVITY", nonce: id, sentAt });
         },
         now,
         schedule,
         cancel,
       });
     }
+    for (const source of [...pendingClears]) {
+      const id = source + ":" + (++sequence);
+      const sentAt = now();
+      if (!post({ t: "activity", source, id, activity: null, sentAt, debug: debugTiming })) return;
+      pendingClears.delete(source);
+      lastSent[source] = "null";
+      clearEpisodeSent.add(source);
+      if (debugTiming) appendDebug({ ts: sentAt, hop: "background.hostSend", cmd: "SET_ACTIVITY", nonce: id, sentAt });
+    }
     for (const source of SOURCES) {
+      if (!enabled[source]) continue;
       if (desired[source] === undefined) continue;
       const json = JSON.stringify(desired[source]);
+      if (hasQueuedJson(source, json)) continue;
+      if (json === "null" && clearEpisodeSent.has(source)) continue;
+      // Nothing was sent on this connection yet, so a null desired has
+      // nothing to clear on a fresh host; a queued card still gets its clear.
+      if (!force && json === "null" && lastSent[source] === undefined && !hasQueuedFor(source)) continue;
       if (!force && json === lastSent[source]) continue;
       limiter.push({ source, activity: desired[source] });
-      lastSent[source] = json;
+      if (json !== "null") clearEpisodeSent.delete(source);
     }
   }
 
@@ -888,8 +1038,8 @@ export function createWorker({
   }
 
   /**
-   * YouTube Music only. The Crunchyroll builder has no options slot at all,
-   * so no display setting can be handed to it here by accident.
+   * YouTube Music only. Crunchyroll reads its own crunchy keys in
+   * crunchyActivity, so a YouTube Music setting cannot reach that card.
    */
   function youtubeDisplayOptions(state, anchorMs) {
     const start = settings.clock === CLOCK_MINIMAL
@@ -1124,12 +1274,16 @@ export function createWorker({
   }
 
   /**
-   * Settings-free by construction: two parameters in, one builder call with
-   * exactly two arguments. There is no options object in this scope to leak.
+   * Crunchy-only display options: the crunchy keys never reuse the YouTube
+   * Music keys, so a YouTube Music choice cannot thin this card.
    */
   function crunchyActivity(state, at, noTimestamps = false) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
-    const activity = buildCrunchy(effective, at);
+    const activity = buildCrunchy(effective, at, {
+      watchButton: settings.crunchyWatchButton,
+      seriesButton: settings.crunchySeriesButton,
+      timestamps: settings.crunchyTimestamps,
+    });
     if (noTimestamps && activity?.timestamps) delete activity.timestamps;
     if (activity?.timestamps && effective.paused === false) {
       markTimed(SOURCE_CRUNCHY, effective);
@@ -1197,13 +1351,14 @@ export function createWorker({
 
   function recompute() {
     const at = now();
+    for (const source of SOURCES) if (!enabled[source]) tabs.get(source).clear();
     pruneStale(tabs.get(SOURCE_YOUTUBE_MUSIC), at, SOURCE_YOUTUBE_MUSIC);
     pruneStale(tabs.get(SOURCE_CRUNCHY), at, SOURCE_CRUNCHY);
     persistTabs();
 
     // Minimal mode keeps the last known YouTube Music track as a paused look
-    // (no timestamps) until the idle window clears it. Crunchyroll has no
-    // display setting and publishes only while playing.
+    // (no timestamps) until the idle window clears it. Crunchyroll
+    // publishes only while playing, under its own display keys.
     const keepPaused = settings.clock === CLOCK_MINIMAL;
     // A warm card is eligible only when the exact current ID can fill its
     // title; an arbitrary title or a stale page ID never promotes a tab.
@@ -1284,8 +1439,8 @@ export function createWorker({
       },
     ]);
 
-    desired[SOURCE_YOUTUBE_MUSIC] = winner === SOURCE_YOUTUBE_MUSIC ? youtubeCard : null;
-    desired[SOURCE_CRUNCHY] = winner === SOURCE_CRUNCHY ? crunchyCard : null;
+    desired[SOURCE_YOUTUBE_MUSIC] = enabled[SOURCE_YOUTUBE_MUSIC] && winner === SOURCE_YOUTUBE_MUSIC ? youtubeCard : null;
+    desired[SOURCE_CRUNCHY] = enabled[SOURCE_CRUNCHY] && winner === SOURCE_CRUNCHY ? crunchyCard : null;
 
     persist();
     push(firstClear);
@@ -1301,6 +1456,7 @@ export function createWorker({
     if (!state || typeof state !== "object") return;
     const url = typeof state.pageUrl === "string" && state.pageUrl ? state.pageUrl : tab.url;
     if (sourceForUrl(url) !== SOURCE_YOUTUBE_MUSIC) return;
+    if (!enabled[SOURCE_YOUTUBE_MUSIC]) return;
     const at = now();
     const previous = tabs.get(SOURCE_YOUTUBE_MUSIC).get(tab.id);
     const incomingAt = typeof state.at === "number" && Number.isFinite(state.at) ? state.at : null;
@@ -1313,7 +1469,7 @@ export function createWorker({
     if (incomingAt !== null && storedAt !== null && incomingAt < storedAt &&
         !clockMovedBackward && !(storedAt < at - SAMPLE_SKEW_MS)) return;
     tabs.get(SOURCE_YOUTUBE_MUSIC).set(tab.id, { state, at, rankAt: at });
-    recompute();
+    if (hydrated) recompute();
   }
 
   function handleCrunchyState(message, sender) {
@@ -1325,6 +1481,7 @@ export function createWorker({
     if (!state || typeof state !== "object") return;
     const tabUrl = tab.url || "";
     if (sourceForUrl(tabUrl) !== SOURCE_CRUNCHY) return;
+    if (!enabled[SOURCE_CRUNCHY]) return;
     const at = now();
     const carriesData = state.hasVideo === true || [
       "series", "episodeTitle", "seasonNumber", "episodeNumber", "artworkUrl",
@@ -1377,7 +1534,7 @@ export function createWorker({
     }
     if (incomingAt !== null) entry.stateAt = incomingAt;
     else if (previousEntry && typeof previousEntry.stateAt === "number") entry.stateAt = previousEntry.stateAt;
-    recompute();
+    if (hydrated) recompute();
   }
 
   function handleState(message, sender) {
@@ -1391,7 +1548,7 @@ export function createWorker({
     if (!tab || tab.id === undefined) return;
     const source = message.source;
     if (source === SOURCE_YOUTUBE_MUSIC) {
-      if (tabs.get(source).delete(tab.id)) recompute();
+      if (tabs.get(source).delete(tab.id) && hydrated) recompute();
       return;
     }
     if (source === SOURCE_CRUNCHY) {
@@ -1401,7 +1558,7 @@ export function createWorker({
       const frameId = sender && Number.isFinite(sender.frameId) ? sender.frameId : 0;
       const scope = typeof message.scope === "string" ? message.scope : "frame";
       if (applyGoneToEntry(entry, frameId, scope, now()) === "delete") bucket.delete(tab.id);
-      recompute();
+      if (hydrated) recompute();
     }
   }
 
@@ -1410,7 +1567,7 @@ export function createWorker({
     if (activeTabId === tabId) activeTabId = null;
     let changed = false;
     for (const source of SOURCES) if (tabs.get(source).delete(tabId)) changed = true;
-    if (changed) recompute();
+    if (changed && hydrated) recompute();
   }
 
   function handleTabActivated(tabId) {
@@ -1432,6 +1589,8 @@ export function createWorker({
   function handleAlarm(alarm) {
     if (!alarm || alarm.name !== ALARM_NAME) return;
     if (!restored) { void restore().then(() => handleAlarm(alarm)); return; }
+    touchStatusPersist = true;
+    try {
     if (!port) {
       ensurePort();
     } else if (bridgeState === BRIDGE.CONNECTED) {
@@ -1443,21 +1602,30 @@ export function createWorker({
         lastPingAt = now();
       }
     }
+    retryHelloArRpc(port, false);
     // A watchdog wake during boot can land before loadListenSession has read
     // the stored anchor. Recomputing against a null in-memory session would
     // re-anchor a still-playing tab and overwrite the anchor before hydration.
     // The final recompute in start() covers this wake once hydration is done.
     if (hydrated) recompute();
+    } finally {
+      touchStatusPersist = false;
+    }
   }
 
   function setEnabled(source, next) {
     if (enabled[source] === next) return;
     enabled[source] = next;
     if (!next) {
+      const hadCard = (lastSent[source] !== "null" && lastSent[source] !== undefined) || hasQueuedFor(source) ||
+        (desired[source] !== null && desired[source] !== undefined);
+      tabs.get(source).clear();
       desired[source] = null;
-      lastSent[source] = "null";
-      push(true);
-    } else {
+      if (hadCard) pendingClears.add(source);
+      if (limiter) limiter.cancelFor(source);
+      if (hydrated) recompute();
+      else push(true);
+    } else if (hydrated) {
       recompute();
     }
     persist();
@@ -1476,7 +1644,7 @@ export function createWorker({
       const next = resolveSettings(changes[SETTINGS_KEY].newValue);
       if (JSON.stringify(next) !== JSON.stringify(settings)) {
         settings = next;
-        recompute();
+        if (hydrated) recompute();
         persist();
       }
     }
@@ -1493,7 +1661,7 @@ export function createWorker({
       else delete clientIds[source];
       idsChanged = true;
     }
-    if (idsChanged && port) post(helloMessage());
+    if (idsChanged && port) postHello();
   }
 
   function handleMessage(message, sender, sendResponse) {

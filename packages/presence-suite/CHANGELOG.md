@@ -4,6 +4,17 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.16] - 2026-12-09
+
+- Fix: a disabled source never republishes and its limiter bucket is cleared, while the other enabled source promotes at once.
+- Fix: reports that arrive before hydration cannot overwrite stored anchors or send activity before the worker is ready.
+- Fix: pending clears carry generations and transmit exactly one null clear, so a stale clear success cannot drop a newer pending clear.
+- Fix: lastSent stamps at emit time and resets per connection, so replay and freshness use the true send time.
+- Fix: the arRPC fallback waits for host confirmation and ignores late IPC acks, with watchdog and timer unable to double-flip the hello.
+- Added Crunchyroll display controls for its clock and buttons, independent of the YouTube Music settings.
+- Fix: stale or future status stamps no longer paint Connected in the popup or options.
+- Docs: shipped defaults are corrected to the detailed clock with listen/watch and album/artist buttons off.
+
 ## [1.4.15] - 2026-12-08
 
 - Fix: a live source with a fresh sample owns the card and its art, while a stale restored entry loses inside the five-second sample skew.

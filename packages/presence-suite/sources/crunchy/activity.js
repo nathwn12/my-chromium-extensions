@@ -1,13 +1,11 @@
 /**
  * Crunchyroll activity builder adapter for presence-suite.
  *
- * Pure and settings-free: buildActivity(state, now) turns one merged tab state
+ * Pure: buildActivity(state, now, options) turns one merged tab state
  * into a WATCHING (type 3) SET_ACTIVITY payload, or null when the page gave us
- * nothing showable. There is deliberately no third argument. Display settings
- * belong to YouTube Music only; this module imports no clock or option flag,
- * and the two-parameter signature is the whole boundary — a setting could not
- * reach this card without an explicit signature change, which the arity guard
- * in test/per-site-settings.test.mjs would catch.
+ * nothing showable. The optional third argument carries Crunchyroll-only
+ * display options ({ watchButton, seriesButton, timestamps }); omitted or
+ * true keeps the full card. YouTube Music keys are ignored here.
  *
  * Every visible value comes from the extractor: the series name in details,
  * the season/episode badge and episode title in state, the JSON-LD artwork as
@@ -75,7 +73,8 @@ function episodeBadge(state) {
 }
 
 /** SET_ACTIVITY payload for one merged tab state, or null when unshowable. */
-export function buildActivity(state, now) {
+export function buildActivity(state, now, options) {
+  const opts = options && typeof options === "object" ? options : {};
   if (!state || typeof state !== "object") return null;
   const at = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const meta = SOURCE_META[SOURCE_CRUNCHY];
@@ -110,8 +109,8 @@ export function buildActivity(state, now) {
   const buttons = [];
   const episodeUrl = pickButtonUrl(state.episodeUrl) || pickButtonUrl(state.pageUrl);
   const seriesUrl = pickButtonUrl(state.seriesUrl);
-  if (episodeUrl) buttons.push({ label: meta.buttonLabel, url: episodeUrl });
-  if (seriesUrl) buttons.push({ label: "View Series", url: seriesUrl });
+  if (opts.watchButton !== false && episodeUrl) buttons.push({ label: meta.buttonLabel, url: episodeUrl });
+  if (opts.seriesButton !== false && seriesUrl) buttons.push({ label: "View Series", url: seriesUrl });
   if (buttons.length) activity.buttons = buttons.slice(0, 2);
 
   const position = state.position === null || state.position === undefined || state.position === ""
@@ -119,6 +118,7 @@ export function buildActivity(state, now) {
     : Number(state.position);
   const duration = Number(state.duration);
   if (
+    opts.timestamps !== false &&
     state.timingUnresolved !== true &&
     Number.isFinite(duration) && duration > 0 && Number.isFinite(position)
   ) {
