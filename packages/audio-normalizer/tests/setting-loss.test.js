@@ -1156,7 +1156,7 @@ test('no product writer can re-create a mirror/settings diverge (recurrence path
   assert.equal(typeof sharedApi.storageSet, 'undefined', 'storageSet had zero callers (deleted)');
   assert.equal(typeof sharedApi.reconcileMirrorIntoSettings, 'undefined', 'reconcileMirrorIntoSettings had zero callers (deleted)');
   assert.equal(typeof sharedApi.migrateLegacyToRecord, 'function', 'read-only migration preserved');
-  const allowedWriteArg = /storage\.local\.set\s*\(\s*(\{\s*\[perKey\]|\{\s*activeSites\b)/;
+  const allowedWriteArg = /storage\.local\.set\s*\(\s*(\{\s*\[perKey\]|\{\s*activeSites\b|\{\s*\[DEBUG_LOG_KEY\])/;
   for (const [name, body] of Object.entries(bodies)) {
     const writeRe = /storage\.local\.set\s*\(/g;
     let m;

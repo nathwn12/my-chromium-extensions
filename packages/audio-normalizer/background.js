@@ -70,6 +70,12 @@ function withStorageWrite(task) {
   return run;
 }
 
+/** @returns {Promise<boolean>} */
+async function readGlobalDefault() {
+  const all = await readStorageSnapshot();
+  return backgroundShared.normalizeGlobalDefault(all[backgroundShared.GLOBAL_DEFAULT_KEY]);
+}
+
 const SITE_SEQ_KEY = 'siteSeq';
 
 /**
@@ -483,6 +489,7 @@ function collectLegacyEnabledSiteKeys(all, records) {
  */
 async function deriveContentScriptRegistration() {
   const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
+  const globalDefault = backgroundShared.normalizeGlobalDefault(all[backgroundShared.GLOBAL_DEFAULT_KEY]);
   const records = collectPerSiteRecords(all);
   /** @type {string[]} */
   const excludedHosts = [];
@@ -509,16 +516,22 @@ async function deriveContentScriptRegistration() {
     ));
     (wouldOverlap ? legacyExact : legacyWildcard).push(siteKey);
   }
-  const matches = backgroundShared.siteHostMatchPatterns(exactActive)
+  const scopedMatches = backgroundShared.siteHostMatchPatterns(exactActive)
     .concat(backgroundShared.siteHostMatchPatterns(legacyExact))
     .concat(backgroundShared.siteExcludeMatchPatterns(legacyWildcard));
+  const matches = globalDefault ? ['*://*/*'] : scopedMatches;
+  const excludedPatterns = globalDefault
+    ? backgroundShared.siteExcludeMatchPatterns(
+      excludedHosts.concat(['chrome.google.com', 'microsoftedge.microsoft.com']),
+    )
+    : backgroundShared.siteExcludeMatchPatterns(excludedHosts);
   let seq = 0;
   for (const record of records.values()) {
     if (Number.isFinite(record.seq) && record.seq > seq) seq = record.seq;
   }
   return {
     matches,
-    excludeMatches: backgroundShared.siteExcludeMatchPatterns(excludedHosts),
+    excludeMatches: excludedPatterns,
     seq,
   };
 }
@@ -747,12 +760,15 @@ function flushSiteBroadcast(siteKey) {
   chrome.tabs.query({}, (tabs) => {
     void (async () => {
       let current;
+      let globalDefault = false;
       try {
         const { record } = await readSiteRecord(siteKey);
         current = record;
+        globalDefault = await readGlobalDefault();
       } catch {
         return;
       }
+      const effectiveEnabled = backgroundShared.getEffectiveSiteEnabled(current, globalDefault);
       tabs.forEach(tab => {
         if (!tab.url || !tab.id) return;
         const tabKey = getTabSiteKey(tab);
@@ -761,7 +777,7 @@ function flushSiteBroadcast(siteKey) {
         chrome.tabs.sendMessage(tab.id, {
           type: 'TOGGLE_CHANGED',
           siteKey,
-          enabled: current.enabled,
+          enabled: effectiveEnabled,
           gainDb: current.gainDb,
           excluded: current.excluded,
         }).catch(() => {});
@@ -953,6 +969,44 @@ async function tryApplyPendingSessionState(tabId, tab) {
   }
 }
 
+async function armGlobalDefaultTabs() {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return;
+  }
+  for (const tab of tabs) {
+    if (!tab.id || !canAccessTabUrl(tab.url)) continue;
+    const siteKey = getTabSiteKey(tab);
+    if (!siteKey || await isSiteBlocked(siteKey)) continue;
+    const { record } = await readSiteRecord(siteKey);
+    if (backgroundShared.getEffectiveSiteEnabled(record, true) !== true) continue;
+    await setPendingSessionState(tab.id, {
+      siteKey,
+      enabled: true,
+      gainDb: record.gainDb,
+      source: 'global-default',
+    });
+    await tryApplyPendingSessionState(tab.id, tab);
+  }
+}
+
+async function clearGlobalDefaultPendingSessions() {
+  const states = await getPendingSessionStates();
+  let changed = false;
+  for (const [key, entry] of Object.entries(states)) {
+    if (entry && entry.source === 'global-default') {
+      delete states[key];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  await sessionArea().set({
+    [PENDING_SESSION_KEY]: { version: PENDING_SESSION_VERSION, states },
+  });
+}
+
 async function softRecheckDocument(tabId, siteKey) {
   if (!tabId) {
     return { ok: false, error: 'Missing tabId.' };
@@ -1047,8 +1101,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const siteKey = backgroundShared.getSiteKey(hostname);
         /** @type {{ seq: number, nextEnabled: boolean, gainDb: number, excluded: boolean }} */
         const outcome = await withStorageWrite(async () => {
+          const globalDefault = backgroundShared.normalizeGlobalDefault(
+            (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
+          );
           const { record: storedRec } = await readSiteRecord(siteKey);
-          const nextEnabled = !storedRec.enabled;
+          const nextEnabled = !backgroundShared.getEffectiveSiteEnabled(storedRec, globalDefault);
           const nextSeq = storedRec.seq + 1;
           const next = backgroundShared.normalizeSiteRecord({
             enabled: nextEnabled,
@@ -1056,7 +1113,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             seq: nextSeq,
             mirror: nextEnabled,
             excluded: storedRec.excluded,
-            seen: storedRec.seen || nextEnabled,
+            seen: storedRec.seen || nextEnabled || globalDefault,
           });
           await writeSiteRecord(siteKey, next);
           return { seq: nextSeq, nextEnabled, gainDb: next.gainDb, excluded: next.excluded };
@@ -1081,6 +1138,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
         /** @type {{ seq: number, enabled: boolean, gainDb: number, enabledApplied: boolean, excluded: boolean, exclusionChanged: boolean, previousExcluded: boolean, wasSeen: boolean, seen: boolean }} */
         const applied = await withStorageWrite(async () => {
+          const globalDefault = backgroundShared.normalizeGlobalDefault(
+            (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
+          );
           const { record: storedRec } = await readSiteRecord(siteKey);
           let enabled = storedRec.enabled;
           let gainDb = storedRec.gainDb;
@@ -1104,7 +1164,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             seq: nextSeq,
             mirror: requestedEnabledChange ? enabled : storedRec.mirror,
             excluded,
-            seen: storedRec.seen || enabled,
+            seen: storedRec.seen || enabled || (globalDefault && enabledApplied),
           });
 
           if (persist) {
@@ -1179,9 +1239,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           }
           return record;
         });
+        const globalDefault = backgroundShared.normalizeGlobalDefault(
+          (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
+        );
         return {
           ok: true,
-          enabled: reconciled.enabled,
+          enabled: backgroundShared.getEffectiveSiteEnabled(reconciled, globalDefault),
           gainDb: reconciled.gainDb,
           excluded: reconciled.excluded,
           siteKey,
@@ -1242,6 +1305,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 chrome.runtime.onStartup.addListener(async () => {
   await syncContentScriptRegistration();
+  if (await readGlobalDefault()) await armGlobalDefaultTabs();
   try {
     await migrateActiveSitesOnce();
   } catch (e) {
@@ -1338,6 +1402,7 @@ async function reinjectHooksForEnabledSites() {
 chrome.runtime.onInstalled?.addListener?.((details) => {
   void (async () => {
     await syncContentScriptRegistration();
+    if (await readGlobalDefault()) await armGlobalDefaultTabs();
     if (details?.reason !== 'update') return;
     await reinjectHooksForEnabledSites();
   })();
@@ -1346,6 +1411,14 @@ chrome.runtime.onInstalled?.addListener?.((details) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   invalidateStorageSnapshot();
+  if (Object.prototype.hasOwnProperty.call(changes, backgroundShared.GLOBAL_DEFAULT_KEY)) {
+    const enabled = backgroundShared.normalizeGlobalDefault(
+      changes[backgroundShared.GLOBAL_DEFAULT_KEY].newValue,
+    );
+    scheduleRegistrationSync();
+    if (enabled) void armGlobalDefaultTabs();
+    else void clearGlobalDefaultPendingSessions();
+  }
   if (changes.siteToggles) {
     const newToggles = changes.siteToggles.newValue || {};
     const oldToggles = changes.siteToggles.oldValue || {};

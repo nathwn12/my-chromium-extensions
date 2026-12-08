@@ -492,6 +492,7 @@ async function main() {
     settings: { slow: 0.8, reverbIntensity: 0.5 },
   });
   await env.settle(2);
+  env.runTimers(50);
   check('bypass tears the graph down and restores the element unmuted', media.muted === false);
   media.muted = false;
   media.dispatchEvent(new Event('volumechange'));
@@ -533,6 +534,7 @@ async function main() {
     settings: { slow: 0.8, reverbIntensity: 0.5 },
   });
   await env.settle(2);
+  env.runTimers(50);
   check(
     'bypass restores autoplay-muted element audible',
     autoMuted.muted === false,
@@ -1331,11 +1333,19 @@ async function main() {
       backgroundText.indexOf('slowedReverbRehydrated') === -1,
     'session flag still gates import-time rehydrate'
   );
+  const Contract = globalThis.SlowedReverbShared;
+  const resolveContract = Contract && typeof Contract.resolveStatus === 'function'
+    ? Contract.resolveStatus
+    : () => ({ tone: 'MISSING' });
+  const waitingView = resolveContract(
+    { ok: true, eligible: true, bypass: false, attachedCount: 0, totalCount: 0 },
+    { slow: 1.1, reverbIntensity: 0.5 }
+  );
+  const offView = resolveContract({ ok: true, eligible: true, bypass: true, attachedCount: 0 });
   check(
     'waiting pill uses the waiting tone, off stays for bypass (static)',
-    popupText.indexOf("dataset.tone = 'waiting'") !== -1 &&
-      /power off\|off for[\s\S]{0,120}dataset\.tone = 'off'/.test(popupText),
-    'waiting pill still shares off grey'
+    waitingView.tone === 'waiting' && offView.tone === 'off',
+    'waiting/off tones do not follow the status contract'
   );
   check(
     'privacy policy is YouTube Music only (static)',
@@ -2118,7 +2128,7 @@ async function main() {
   );
   check(
     'M3 popup renders only friendly status copy (static)',
-    popupText.indexOf('friendlyStatus') !== -1 &&
+    popupText.indexOf('resolveStatus') !== -1 &&
       popupText.indexOf('Could not attach') === -1 &&
       popupText.indexOf('Status unavailable') === -1 &&
       popupText.indexOf('Runtime unavailable') === -1,

@@ -1,7 +1,7 @@
 {
   "name": "audio-normalizer",
   "private": true,
-  "version": "5.9.4",
+  "version": "5.9.11",
   "license": "MIT",
   "type": "commonjs",
   "devDependencies": {

@@ -11,6 +11,7 @@
   const MIN_GAIN_DB = -12;
   const MAX_GAIN_DB = 12;
   const GAIN_STEP_DB = 0.5;
+  const GLOBAL_DEFAULT_KEY = 'globalDefaultEnabled';
   const MULTI_LABEL_SUFFIXES = new Set([
     'co.uk', 'co.jp', 'com.au', 'com.br', 'com.mx', 'com.tr',
     'net.au', 'org.au', 'org.uk', 'ac.uk',
@@ -422,8 +423,27 @@
   }
 
 
+  function normalizeGlobalDefault(value) {
+    return value === true;
+  }
+
+  function hasSiteOverride(record) {
+    if (!record || typeof record !== 'object') return false;
+    return record.enabled === true || record.seen === true;
+  }
+
+  function getEffectiveSiteEnabled(record, globalDefaultEnabled) {
+    if (record && record.excluded === true) return false;
+    if (hasSiteOverride(record)) return record.enabled === true;
+    return normalizeGlobalDefault(globalDefaultEnabled);
+  }
+
   return {
     DEFAULT_GAIN_DB,
+    GLOBAL_DEFAULT_KEY,
+    normalizeGlobalDefault,
+    hasSiteOverride,
+    getEffectiveSiteEnabled,
     clampGainDb,
     extractHostname,
     getSiteKey,

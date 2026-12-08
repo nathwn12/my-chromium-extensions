@@ -103,16 +103,20 @@ test("enabled flags default true per source and only an explicit false disables"
   assert.equal(resolveEnabled(true), true);
 });
 
-test("display settings default to minimal with both buttons on, and partial or corrupt records cannot half-apply", () => {
-  assert.deepEqual(DEFAULT_SETTINGS, { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true });
+test("display settings default to detailed with both buttons off, and partial or corrupt records cannot half-apply", () => {
   for (const stored of [undefined, null, {}, "junk", 42, []]) {
     assert.deepEqual(resolveSettings(stored), DEFAULT_SETTINGS, String(stored));
   }
-  assert.deepEqual(resolveSettings({ listenButton: false }), {
-    clock: CLOCK_MINIMAL, listenButton: false, albumButton: true,
+  assert.deepEqual(resolveSettings({ clock: CLOCK_MINIMAL, listenButton: true }), {
+    clock: CLOCK_MINIMAL, listenButton: true, albumButton: false,
   });
-  assert.deepEqual(resolveSettings({ clock: CLOCK_DETAILED, albumButton: false }), {
-    clock: CLOCK_DETAILED, listenButton: true, albumButton: false,
+  assert.deepEqual(resolveSettings({ albumButton: true }), {
+    clock: CLOCK_DETAILED, listenButton: false, albumButton: true,
   });
   assert.deepEqual(resolveSettings({ clock: "nonsense", listenButton: "no", albumButton: 0 }), DEFAULT_SETTINGS);
+});
+
+test("shipped defaults give a fresh profile the detailed clock and no display buttons", () => {
+  assert.deepEqual(DEFAULT_SETTINGS, { clock: CLOCK_DETAILED, listenButton: false, albumButton: false });
+  assert.deepEqual(resolveSettings(null), { ...DEFAULT_SETTINGS });
 });

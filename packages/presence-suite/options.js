@@ -11,6 +11,9 @@
 import {
   CLOCK_DETAILED,
   CLOCK_MINIMAL,
+  DEBUG_KEY,
+  DEBUG_LOG_KEY,
+  DEBUG_LOG_VIEW,
   DEFAULT_CLIENT_IDS,
   ENABLED_KEY,
   SETTINGS_KEY,
@@ -19,6 +22,7 @@ import {
   STATUS_KEY,
   clientIdKey,
   clientIdToPersist,
+  mergeDebugLines,
   resolveClientId,
   resolveEnabled,
   resolveSettings,
@@ -30,6 +34,10 @@ const bridgeEl = el("bridgeState");
 const reasonEl = el("reason");
 const savedEl = el("presence-saved");
 const diagnosticsEl = el("diagnostics");
+const debugToggle = el("debug-timing");
+const debugStatusEl = el("debug-status");
+const debugCopy = el("debug-copy");
+const debugLogEl = el("debug-log");
 const toggles = new Map(SOURCES.map((source) => [source, el("enabled-" + source)]));
 const clientFields = new Map(SOURCES.map((source) => [source, el("clientId-" + source)]));
 const clockToggle = el("clock-detailed");
@@ -40,6 +48,9 @@ let status = {};
 let enabled = {};
 let clientIds = {};
 let settings = resolveSettings(null);
+let debugTiming = false;
+let browserDebugLines = [];
+let debugError = null;
 
 function ask(message) {
   return new Promise((resolve) => {
@@ -63,6 +74,52 @@ function describeActivity(activity) {
   return parts.length ? parts.join(" - ") : "Nothing playing";
 }
 
+function renderDebugStatus() {
+  if (!debugStatusEl) return;
+  const connected = status.bridgeState === "connected";
+  const error = debugError || (typeof status.detail === "string" && status.detail ? status.detail : null);
+  debugStatusEl.textContent = "Host " + (connected ? "connected" : "disconnected") + (error ? ". Last error: " + error : "");
+}
+
+async function requestDebugLog() {
+  const response = await ask({ t: "presence-debug-log", limit: DEBUG_LOG_VIEW });
+  if (!response || response.ok !== true) {
+    debugError = (response && response.error) || "no response from the native host";
+    if (debugLogEl) debugLogEl.value = "";
+    renderDebugStatus();
+    return;
+  }
+  debugError = null;
+  const lines = mergeDebugLines(browserDebugLines, response.lines, DEBUG_LOG_VIEW);
+  if (debugLogEl) {
+    debugLogEl.value = lines
+      .map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
+      .join("\n");
+  }
+  renderDebugStatus();
+}
+
+async function copyDebugLog() {
+  const text = debugLogEl ? debugLogEl.value : "";
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      savedEl.textContent = "Timing log copied.";
+      return;
+    }
+  } catch (_) {
+  }
+  try {
+    if (!debugLogEl) throw new Error("no log");
+    debugLogEl.focus();
+    debugLogEl.select();
+    if (!document.execCommand("copy")) throw new Error("copy failed");
+    savedEl.textContent = "Could not copy. Select the log and copy it manually.";
+  } catch (_) {
+    savedEl.textContent = "Could not copy. Select the log and copy it manually.";
+  }
+}
+
 function render() {
   const view = presentStatus(status);
   const anyOn = SOURCES.some((source) => enabled[source] !== false);
@@ -76,6 +133,8 @@ function render() {
   reasonEl.setAttribute("role", view.isError ? "alert" : "status");
   reasonEl.setAttribute("aria-live", view.isError ? "assertive" : "polite");
 
+  if (debugToggle) debugToggle.checked = debugTiming;
+  renderDebugStatus();
   if (clockToggle) clockToggle.checked = settings.clock === CLOCK_DETAILED;
   if (listenToggle) listenToggle.checked = settings.listenButton;
   if (albumToggle) albumToggle.checked = settings.albumButton;
@@ -129,13 +188,15 @@ function render() {
 async function load() {
   let stored = {};
   try {
-    const keys = [ENABLED_KEY, SETTINGS_KEY, STATUS_KEY, ...SOURCES.map((source) => clientIdKey(source))];
+    const keys = [ENABLED_KEY, SETTINGS_KEY, STATUS_KEY, DEBUG_KEY, DEBUG_LOG_KEY, ...SOURCES.map((source) => clientIdKey(source))];
     stored = (await chrome.storage.local.get(keys)) || {};
   } catch (_) {
     stored = {};
   }
   const map = stored[ENABLED_KEY];
   settings = resolveSettings(stored[SETTINGS_KEY]);
+  debugTiming = stored[DEBUG_KEY] === true;
+  browserDebugLines = Array.isArray(stored[DEBUG_LOG_KEY]) ? stored[DEBUG_LOG_KEY] : [];
   enabled = {};
   clientIds = {};
   for (const source of SOURCES) {
@@ -146,6 +207,7 @@ async function load() {
   const live = await ask({ t: "presence-get-status" });
   if (live) status = live;
   render();
+  void requestDebugLog();
 }
 
 for (const [source, toggle] of toggles) {
@@ -206,12 +268,27 @@ for (const [source, field] of clientFields) {
   });
 }
 
+if (debugToggle) {
+  debugToggle.addEventListener("change", async () => {
+    const next = debugToggle.checked;
+    try {
+      await chrome.storage.local.set({ [DEBUG_KEY]: next });
+      savedEl.textContent = next ? "Timing diagnostics enabled." : "Timing diagnostics disabled.";
+    } catch (_) {
+      debugToggle.checked = !next;
+      savedEl.textContent = "Could not save. Reload and try again.";
+    }
+  });
+}
+
+if (debugCopy) debugCopy.addEventListener("click", () => { void copyDebugLog(); });
+
 const refresh = el("refresh");
 if (refresh) refresh.addEventListener("click", () => { void load(); });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if (changes[ENABLED_KEY] || changes[SETTINGS_KEY] || changes[STATUS_KEY] || SOURCES.some((source) => changes[clientIdKey(source)])) void load();
+  if (changes[ENABLED_KEY] || changes[SETTINGS_KEY] || changes[STATUS_KEY] || changes[DEBUG_KEY] || changes[DEBUG_LOG_KEY] || SOURCES.some((source) => changes[clientIdKey(source)])) void load();
 });
 
 void load();

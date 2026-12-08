@@ -29,6 +29,33 @@ test('popup: no preset or Speech/Boost copy survives', () => {
   assert.doesNotMatch(html, /Speech|Boost/);
 });
 
+test('popup: dark accent matches settings and icon, and the sheet is linked', () => {
+  const css = readFileSync(new URL('../popup.css', pathToFileURL(__filename)), 'utf8');
+  const options = readFileSync(new URL('../options.html', pathToFileURL(__filename)), 'utf8');
+  const icon = readFileSync(new URL('../assets/icon.svg', pathToFileURL(__filename)), 'utf8');
+  assert.match(css, /--accent:\s*light-dark\([^,]+,\s*#F0A63C\)/, 'the dark accent is amber');
+  assert.match(options, /--accent:\s*#F0A63C/, 'settings uses the same amber');
+  assert.match(icon, /stroke="#F0A63C"/, 'the generated icon uses the same amber');
+  assert.match(html, /href="popup\.css"/, 'the popup loads its own accent sheet');
+});
+
+test('popup: mark carries the three-bar level meter glyph', () => {
+  const mark = (html.match(/<span class="mark"[\s\S]*?<\/span>/) || [])[0];
+  assert.ok(mark, 'the header has a mark tile');
+  assert.match(mark, /viewBox="0 0 20 20"/);
+  assert.match(mark, /M5 7 L5 13 M10 3 L10 17 M15 5\.5 L15 14\.5/);
+  assert.doesNotMatch(html, /icons\/icon24\.png/, 'the header no longer loads a PNG');
+});
+
+test('popup: icons exist at every manifest size', () => {
+  const root = new URL('../', pathToFileURL(__filename));
+  for (const size of [16, 24, 32, 48, 128]) {
+    const png = readFileSync(new URL('icons/icon' + size + '.png', root));
+    assert.equal(png.readUInt32BE(16), size, 'icon' + size + ' width');
+    assert.equal(png.readUInt32BE(20), size, 'icon' + size + ' height');
+  }
+});
+
 test('popup: Reset and the exclude control are the only two buttons', () => {
   const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) || [];
   assert.equal(buttons.length, 2, 'exactly two buttons in the popup');

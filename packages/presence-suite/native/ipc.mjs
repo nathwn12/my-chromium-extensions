@@ -14,6 +14,8 @@
  * resends the last activity for both transports through one code path.
  */
 
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import net from "node:net";
 
 export const OP = Object.freeze({ HANDSHAKE: 0, FRAME: 1, CLOSE: 2, PING: 3, PONG: 4 });
@@ -25,6 +27,124 @@ export const DISCORD_PIPES = Object.freeze(
 export const MAX_DISCORD_FRAME = 8 * 1024 * 1024;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 2000;
 export const DEFAULT_REPLY_TIMEOUT_MS = 5000;
+
+const localAppData = typeof process.env.LOCALAPPDATA === "string" && process.env.LOCALAPPDATA
+  ? process.env.LOCALAPPDATA
+  : path.join(process.env.USERPROFILE || "", "AppData", "Local");
+export const TIMING_DIR = path.join(localAppData, "presence_suite", "debug");
+export const TIMING_LOG = path.join(TIMING_DIR, "timing.jsonl");
+export const TIMING_LIMIT_BYTES = 2 * 1024 * 1024;
+
+const defaultFs = { existsSync, mkdirSync, statSync, appendFileSync, readFileSync };
+
+/** One opt-in timing log. No writes unless setEnabled(true) was called. */
+export function createTimingLog({
+  logPath = TIMING_LOG,
+  limitBytes = TIMING_LIMIT_BYTES,
+  now = () => Date.now(),
+  fs = defaultFs,
+} = {}) {
+  let enabled = false;
+  let origin = 0;
+  const sends = new Map();
+  const directory = path.dirname(logPath);
+
+  function write(entry) {
+    if (!enabled) return;
+    const line = JSON.stringify(entry) + "\n";
+    try {
+      if (!fs.existsSync(directory)) fs.mkdirSync(directory, { recursive: true });
+      if (fs.existsSync(logPath) && fs.statSync(logPath).size + Buffer.byteLength(line, "utf8") > limitBytes) return;
+      fs.appendFileSync(logPath, line, "utf8");
+    } catch {
+    }
+  }
+
+  function setEnabled(next) {
+    enabled = next === true;
+    if (!enabled) { origin = 0; sends.clear(); }
+  }
+
+  function receive(sentAt, nonce = null) {
+    if (!enabled) return;
+    const at = now();
+    origin = at;
+    const entry = { ts: at, hop: "host.receive", cmd: "SET_ACTIVITY", nonce };
+    const stamp = typeof sentAt === "number" ? sentAt : Number(sentAt);
+    if (sentAt !== null && sentAt !== undefined && Number.isFinite(stamp)) {
+      entry.transportMs = Math.max(0, at - stamp);
+    }
+    write(entry);
+  }
+
+  function send(nonce) {
+    if (!enabled) return;
+    const at = now();
+    sends.set(nonce, at);
+    write({ ts: at, hop: "ipc.send", cmd: "SET_ACTIVITY", nonce });
+  }
+
+  function ack(nonce) {
+    if (!enabled) return;
+    const at = now();
+    const start = sends.get(nonce) ?? origin;
+    sends.delete(nonce);
+    write({ ts: at, hop: "ipc.ack", cmd: "SET_ACTIVITY", nonce, ackMs: Math.max(0, at - start) });
+  }
+
+  function timeout(nonce) {
+    if (!enabled) return;
+    write({ ts: now(), hop: "ipc.timeout", cmd: "SET_ACTIVITY", nonce });
+  }
+
+  function error(nonce) {
+    if (!enabled) return;
+    write({ ts: now(), hop: "ipc.error", cmd: "SET_ACTIVITY", nonce });
+  }
+
+  function read(limit = 200) {
+    let text;
+    try {
+      if (!fs.existsSync(logPath)) return [];
+      text = fs.readFileSync(logPath, "utf8");
+    } catch {
+      return [];
+    }
+    const cap = Number.isInteger(limit) && limit > 0 ? limit : 200;
+    const lines = [];
+    for (const line of String(text).split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry && typeof entry === "object") lines.push(entry);
+      } catch {
+      }
+    }
+    return lines.slice(-cap);
+  }
+
+  return {
+    setEnabled,
+    receive,
+    send,
+    ack,
+    timeout,
+    error,
+    read,
+    get enabled() { return enabled; },
+    get logPath() { return logPath; },
+  };
+}
+
+export const noTiming = Object.freeze({
+  setEnabled() {},
+  receive() {},
+  send() {},
+  ack() {},
+  timeout() {},
+  error() {},
+  read: () => [],
+});
 
 const defaultTimers = {
   now: () => Date.now(),
@@ -115,6 +235,7 @@ export class DiscordIpcClient {
   #replyTimeoutMs;
   #timers;
   #onClose;
+  #timing;
 
   #socket = null;
   #decoder = null;
@@ -144,6 +265,7 @@ export class DiscordIpcClient {
     replyTimeoutMs = DEFAULT_REPLY_TIMEOUT_MS,
     timers = defaultTimers,
     onClose = null,
+    timing = noTiming,
   } = {}) {
     if (typeof clientId !== "string" || clientId.length === 0) {
       throw new TypeError("clientId is required");
@@ -167,6 +289,7 @@ export class DiscordIpcClient {
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#timers = timers;
     this.#onClose = typeof onClose === "function" ? onClose : null;
+    this.#timing = timing ?? noTiming;
   }
 
   get ready() {
@@ -430,10 +553,12 @@ export class DiscordIpcClient {
     return new Promise((resolve, reject) => {
       const timer = this.#timers.setTimeout(() => {
         if (!this.#pending.delete(nonce)) return;
+        this.#timing.timeout(nonce);
         reject(taggedError("hung", "discord ipc reply timed out"));
       }, this.#replyTimeoutMs);
       timer?.unref?.();
 
+      this.#timing.send(nonce);
       this.#pending.set(nonce, {
         resolve: (value) => {
           this.#timers.clearTimeout(timer);
@@ -450,15 +575,19 @@ export class DiscordIpcClient {
       try {
         this.#write(OP.FRAME, frame);
       } catch (error) {
+        this.#timing.error(nonce);
         this.#pending.get(nonce)?.reject(error);
       }
     });
   }
 
   #failPending(kind, message) {
-    const entries = [...this.#pending.values()];
+    const entries = [...this.#pending.entries()];
     this.#pending.clear();
-    for (const entry of entries) entry.reject(taggedError(kind, message));
+    for (const [nonce, entry] of entries) {
+      this.#timing.error(nonce);
+      entry.reject(taggedError(kind, message));
+    }
   }
 
   #onData(chunk) {
@@ -508,6 +637,7 @@ export class DiscordIpcClient {
     }
     const nonce = payload?.nonce;
     if (typeof nonce === "string" && this.#pending.has(nonce)) {
+      this.#timing.ack(nonce);
       this.#pending.get(nonce).resolve(payload);
     }
   }

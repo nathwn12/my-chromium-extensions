@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Slowed Reverb settings</title>
+  <link rel="stylesheet" href="ui-kit/tokens.css" />
+  <link rel="stylesheet" href="ui-kit/components.css" />
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="popup settings">
+    <div class="settings-header">
+      <a class="back" href="popup.html" aria-label="Back" title="Back">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M15 5l-7 7 7 7"/>
+        </svg>
+      </a>
+      <h1 class="settings-title">Settings</h1>
+    </div>
+
+    <section class="card">
+      <h2 class="source-name">About</h2>
+      <p class="detail">Slowed Reverb changes playback speed and reverb locally.</p>
+    </section>
+
+    <section class="card diagnostics">
+      <h2 class="source-name">Diagnostics</h2>
+      <label class="toggle" for="debug-toggle">
+        <input type="checkbox" id="debug-toggle" switch role="switch">
+        <span>Debug mode</span>
+      </label>
+      <p id="debug-status" class="detail" role="status" aria-live="polite"></p>
+      <button type="button" class="btn" id="debug-copy">Copy log</button>
+      <div class="field">
+        <textarea id="debug-log" rows="12" readonly spellcheck="false" aria-label="Debug log"></textarea>
+      </div>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

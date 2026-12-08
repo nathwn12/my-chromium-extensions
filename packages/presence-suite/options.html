@@ -10,12 +10,22 @@
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <main class="popup options">
-      <header>
-        <img src="icons/icon24.png" alt="" width="24" height="24" />
-        <h1>Presence Suite</h1>
-        <span id="bridgeState" class="pill" data-tone="waiting" role="status" aria-live="polite">Not connected</span>
-      </header>
+    <main class="popup settings">
+      <div class="settings-header">
+        <a class="back" href="popup.html" aria-label="Back" title="Back">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M15 5l-7 7 7 7"/>
+          </svg>
+        </a>
+        <h1 class="settings-title">Settings</h1>
+        <span id="bridgeState" class="pill" data-state="connected" role="status" aria-live="polite" aria-atomic="true">Connected</span>
+      </div>
+
+      <section class="card">
+        <h2 class="source-name">About</h2>
+        <p class="detail">Shows your playback in Discord. Local only.</p>
+      </section>
+
       <p id="reason" class="reason" role="status" aria-live="polite" hidden></p>
 
       <ul id="sources" class="sources">
@@ -50,32 +60,44 @@
       <p id="presence-saved" class="reason" role="status" aria-live="polite"></p>
 
       <section class="card display" data-group="youtube-music">
-        <h2>YouTube Music</h2>
+        <h2 class="source-name">YouTube Music</h2>
         <p class="detail">These display options apply to YouTube Music only.</p>
         <label class="toggle" for="clock-detailed">
-          <input id="clock-detailed" type="checkbox" switch role="switch" />
+          <input id="clock-detailed" type="checkbox" switch role="switch" checked />
           <span>Detailed clock (track length and position)</span>
         </label>
         <p class="detail">Off means a minimal clock: counts up from 0:00 and keeps counting on repeat. A pause under 30 seconds keeps the timer; after 30 seconds without playback it resets and the next song starts from 0:00.</p>
         <label class="toggle" for="button-listen">
-          <input id="button-listen" type="checkbox" switch role="switch" checked />
+          <input id="button-listen" type="checkbox" switch role="switch" />
           <span>Listen / watch button (open the track)</span>
         </label>
         <label class="toggle" for="button-album">
-          <input id="button-album" type="checkbox" switch role="switch" checked />
+          <input id="button-album" type="checkbox" switch role="switch" />
           <span>Album / artist button</span>
         </label>
       </section>
 
       <section class="card display" data-group="crunchy">
-        <h2>Crunchyroll</h2>
+        <h2 class="source-name">Crunchyroll</h2>
         <p class="detail">Crunchyroll always shows full details and has no display options.</p>
       </section>
 
       <section class="card diagnostics">
-        <h2>Diagnostics</h2>
-        <button id="refresh" class="btn" type="button">Refresh</button>
-        <textarea id="diagnostics" rows="12" readonly spellcheck="false"></textarea>
+        <h2 class="source-name">Diagnostics</h2>
+        <label class="toggle" for="debug-timing">
+          <input id="debug-timing" type="checkbox" switch role="switch" />
+          <span>Timing diagnostics</span>
+        </label>
+        <p id="debug-status" class="detail" role="status" aria-live="polite">Host disconnected</p>
+        <p class="detail">Shows the last 200 lines from the browser and host.</p>
+        <button type="button" class="btn" id="debug-copy">Copy log</button>
+        <div class="field">
+          <textarea id="debug-log" rows="12" readonly spellcheck="false" aria-label="Timing log"></textarea>
+        </div>
+        <button type="button" class="btn" id="refresh">Refresh</button>
+        <div class="field">
+          <textarea id="diagnostics" rows="12" readonly spellcheck="false" aria-label="Diagnostics snapshot"></textarea>
+        </div>
       </section>
     </main>
     <script type="module" src="options.js"></script>

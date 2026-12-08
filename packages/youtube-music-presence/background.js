@@ -296,9 +296,9 @@ export function rateBiasMs(state) {
  * when it is a finite number, else the moment the worker received it. This is
  * the anchor handed to `buildActivity`, so a rebuild never moves `start`.
  *
- * A stamp more than `SAMPLE_SKEW_MS` ahead of `fallback` is junk, not a
- * sample: returning it would hand `buildActivity` a future `now`, and Discord
- * would render a bar that starts in the future. That case takes `fallback`.
+ * A stamp ahead of `fallback` is junk, not a sample: returning it would hand
+ * `buildActivity` a future `now`, and Discord would render a bar that starts
+ * in the future. That case takes `fallback`, even inside `SAMPLE_SKEW_MS`.
  *
  * `fallback` MUST be a stored instant (the entry's receipt time), never a
  * clock read at call time. With `now()` as the fallback, a rejected stamp
@@ -311,6 +311,7 @@ export function sampleAt(entry, fallback = 0) {
   if (!entry || typeof entry !== "object") return fallback;
   const sampled = entry.state ? entry.state.at : undefined;
   if (typeof sampled === "number" && Number.isFinite(sampled)) {
+    if (sampled > fallback) return fallback;
     return sampled - fallback <= SAMPLE_SKEW_MS ? sampled : fallback;
   }
   const reported = entry.at;

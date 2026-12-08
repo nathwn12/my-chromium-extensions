@@ -1,4 +1,10 @@
-/* Presence Suite: identity accent only; tokens and components come from ui-kit. */
 :root {
-  --accent: light-dark(#3f5fa8, #8ea9e8);
+  --accent: #5B6CFF;
+}
+
+@media (forced-colors: no-preference) {
+  .toggle input:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
 }

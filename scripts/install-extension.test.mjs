@@ -63,12 +63,12 @@ test("the payload follows real imports, not only the manifest", () => {
     "audio-normalizer": [
       "background.js", "shared.js", "content-script.js", "page-hook.js",
       "audio/normalizer-worklet.js", "popup.html", "popup.css", "popup.js",
-      "icons/icon24.png", "icons/icon128.png",
+      "icons/icon128.png",
     ],
     "slowed-reverb": [
       "background.js", "shared.js", "player-actions.js", "content-script.js",
       "page-hook.js", "dattorro-worklet.js",
-      "popup.html", "popup.css", "popup.js", "icons/icon24.png",
+      "popup.html", "popup.css", "popup.js",
     ],
     "crunchy-presence": [
       "background.js", "config.js", "bridge-status.js", "extract.js", "content.js",

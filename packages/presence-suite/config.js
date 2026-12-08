@@ -51,15 +51,24 @@ export const TRANSPORT_KEY = "transport";
 /** One local record for YouTube Music's display choices; read and written whole. */
 export const SETTINGS_KEY = "displaySettings";
 
+/** local key for the opt-in timing diagnostics switch. */
+export const DEBUG_KEY = "debugTiming";
+/** local key holding the browser-side timing ring. */
+export const DEBUG_LOG_KEY = "debugTimingLog";
+/** cap on browser-side timing entries. */
+export const DEBUG_LOG_MAX = 500;
+/** default number of timing lines shown in options. */
+export const DEBUG_LOG_VIEW = 200;
+
 /** Minimal is one YouTube Music listening-session uptime clock; detailed tracks the song. */
 export const CLOCK_MINIMAL = "minimal";
 export const CLOCK_DETAILED = "detailed";
 
 /** Applied on a fresh install and to every missing or corrupt stored field. */
 export const DEFAULT_SETTINGS = Object.freeze({
-  clock: CLOCK_MINIMAL,
-  listenButton: true,
-  albumButton: true,
+  clock: CLOCK_DETAILED,
+  listenButton: false,
+  albumButton: false,
 });
 
 /** Source registry: activity type, display copy, trusted host, application ID. */
@@ -153,15 +162,41 @@ export function enabledMap(stored) {
 
 /**
  * Resolve one display record from one read. A partial record keeps the
- * defaults for its missing fields; a corrupt record keeps all of them. Only
- * the exact detailed value changes the clock, and only an explicit false
- * turns a button off, so junk never half-applies a display choice.
+ * defaults for its missing fields; a corrupt record keeps all of them. Every
+ * valid stored value wins over its default, so junk never half-applies a
+ * display choice.
  */
 export function resolveSettings(stored) {
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return { ...DEFAULT_SETTINGS };
+  const fallback = { ...DEFAULT_SETTINGS };
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return fallback;
   return {
-    clock: stored.clock === CLOCK_DETAILED ? CLOCK_DETAILED : CLOCK_MINIMAL,
-    listenButton: stored.listenButton === false ? false : true,
-    albumButton: stored.albumButton === false ? false : true,
+    clock: stored.clock === CLOCK_DETAILED || stored.clock === CLOCK_MINIMAL ? stored.clock : fallback.clock,
+    listenButton: typeof stored.listenButton === "boolean" ? stored.listenButton : fallback.listenButton,
+    albumButton: typeof stored.albumButton === "boolean" ? stored.albumButton : fallback.albumButton,
   };
+}
+
+/** Merge browser and host timing lines by timestamp, newest last. */
+export function mergeDebugLines(browser, host, limit = DEBUG_LOG_VIEW) {
+  const clean = (entry) => {
+    if (!entry || typeof entry !== "object") return null;
+    const ts = Number(entry.ts);
+    return Number.isFinite(ts) ? { ...entry, ts } : null;
+  };
+  const lines = [];
+  if (Array.isArray(browser)) {
+    for (const entry of browser) {
+      const line = clean(entry);
+      if (line) lines.push(line);
+    }
+  }
+  if (Array.isArray(host)) {
+    for (const entry of host) {
+      const line = clean(entry);
+      if (line) lines.push(line);
+    }
+  }
+  lines.sort((a, b) => a.ts - b.ts);
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : DEBUG_LOG_VIEW;
+  return lines.slice(-cap);
 }

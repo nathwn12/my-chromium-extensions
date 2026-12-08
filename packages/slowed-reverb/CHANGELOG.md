@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.12] - 2026-12-08
+
+- The settings page now loads its own sheet and uses the lava-pink accent instead of the kit default.
+
+## [1.4.11] - 2026-12-08
+
+- Adopt the lava-pink icon family: a decaying waveform mark, one shared icon generator and matching popup glyph.
+
+## [1.4.10] - 2026-12-08
+
+- Adopt the console signature in the popup and settings page: one green accent, kit classes, labelled rate and reverb volume, and the About card. Diagnostics stay on the settings page.
+
+## [1.4.9] - 2026-12-08
+
+- Add an off-by-default Debug mode on a dedicated settings page; it records a 500-entry diagnostics ring and copies the last 200 lines. The popup opens it with a settings cog.
+
+## [1.4.8] - 2026-12-08
+
+- Fix: teardown waits for the real 8 ms gain ramp plus a margin before it releases the route.
+- Fix: a cached first paint removes the `Starting` flash.
+
+## [1.4.7] - 2026-12-08
+
+- Fix: a wheel volume change at neutral settings keeps attached media unmuted instead of forcing mute.
+- Fix: a navigation no longer leaves the controller detached from the visible player.
+
 ## [1.4.6] - 2026-12-07
 
 - Fix: the A–B range survives collapse and expand, and a real song change still clears it.

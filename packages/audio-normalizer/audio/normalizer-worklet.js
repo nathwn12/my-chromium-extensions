@@ -1,6 +1,6 @@
 
 const LOUDNESS_OFFSET = -0.691;
-const TARGET_LUFS_DEFAULT = -20;
+const TARGET_LUFS_DEFAULT = -16;
 const ABS_GATE_LUFS = -70;
 const ABS_GATE_ENERGY = Math.pow(10, (ABS_GATE_LUFS + 0.691) / 10);
 const REL_GATE_FACTOR = Math.pow(10, -10 / 10);

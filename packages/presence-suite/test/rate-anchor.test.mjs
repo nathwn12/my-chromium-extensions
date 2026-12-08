@@ -90,13 +90,11 @@ test("sampleAt trusts a recent stamp but rejects a future one", () => {
   assert.equal(sampleAt(null, BASE), BASE);
 });
 
-test("at 1.5x the anchor is biased half an interval earlier", async () => {
+test("at 1.5x the outgoing start re-anchors on the player event", async () => {
   const activity = await frameAt(500, { playbackRate: 1.5, position: 10, duration: 200 });
-  const unbiased = Math.floor((BASE + 500) / 1000) - 10;
-  const biased = Math.floor((BASE + 500 - 625) / 1000) - 10;
-  assert.equal(activity.timestamps.start, biased, "the builder sees the biased sample");
-  assert.equal(biased - unbiased, -1, "625 ms earlier crosses one whole second here");
-  assert.equal(activity.timestamps.end, biased + 200, "the span stays the real duration");
+  const onEvent = Math.floor((BASE + 500) / 1000) - 10;
+  assert.equal(activity.timestamps.start, onEvent, "the builder strips the worker's bias");
+  assert.equal(activity.timestamps.end, onEvent + 133, "200 s at 1.5x lasts 133 wall seconds");
 });
 
 test("at 1x the outgoing frame is byte-identical and unbiased", async () => {
@@ -118,17 +116,15 @@ test("at 1x the outgoing frame is byte-identical and unbiased", async () => {
   });
 });
 
-test("at 0.75x the anchor is biased later", async () => {
+test("at 0.75x the outgoing start re-anchors on the player event", async () => {
   const activity = await frameAt(800, { playbackRate: 0.75, position: 10 });
-  const unbiased = Math.floor((BASE + 800) / 1000) - 10;
-  assert.equal(activity.timestamps.start, Math.floor((BASE + 1112.5) / 1000) - 10);
-  assert.ok(activity.timestamps.start > unbiased, "a slower rate starts later");
+  assert.equal(activity.timestamps.start, Math.floor((BASE + 800) / 1000) - 10);
 });
 
-test("the total span stays 207 seconds at 0.70x, 1x and 1.30x", async () => {
-  for (const rate of [0.7, 1, 1.3]) {
+test("the wall-clock span stretches with the playback rate", async () => {
+  for (const [rate, span] of [[0.7, 295], [1, 207], [1.3, 159]]) {
     const activity = await frameAt(123, { playbackRate: rate });
-    assert.equal(activity.timestamps.end - activity.timestamps.start, 207, "span at " + rate + "x");
+    assert.equal(activity.timestamps.end - activity.timestamps.start, span, "span at " + rate + "x");
   }
 });
 

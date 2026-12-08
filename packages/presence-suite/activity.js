@@ -24,17 +24,18 @@
  * them, else absent. The title is never the tooltip.
  *
  * Timestamps are integer SECONDS on the wire: `start = floor(anchor/1000) -
- * floor(clamp(position))`, `end = start + floor(duration)`. A sample already at
- * the end (floor(clamp(position)) >= floor(duration)) is the repeat boundary:
- * its pair would end at or before the sample instant, which Discord renders as
- * an elapsed-only card, so the start rolls over to `floor(anchor/1000)`. A pair
- * that would still be empty or expired is omitted, as is a total under one
- * whole second. The span is the real duration at every playback rate. Discord's
- * timer counts wall time and carries no playback rate, so the worker biases the
- * elapsed reference before it gets here; stretching `end` would instead change
- * the displayed length of the track. Nothing is stamped unless the tab is
- * playing with a finite position and a positive duration; `now` goes in as
- * milliseconds.
+ * floor(clamp(position))`, `end = start + floor(floor(duration) / rate)`. A sample
+ * already at the end is the repeat boundary: its pair would end at or before
+ * the sample instant, which Discord renders as an elapsed-only card, so the
+ * start rolls over to `floor(anchor/1000)`. A pair that would still be empty or
+ * expired is omitted, as is a total under one whole second. The span is the
+ * wall-clock time the track needs: `floor(floor(duration) / rate)`. Discord
+ * counts wall time and carries no rate field, so a slowed track ends later on
+ * the card. The builder removes the worker's rate bias from the anchor so
+ * `start` lands on the player event's own currentTime, and checks pair expiry
+ * against that same unbiased instant: a biased send cannot drop a near-the-end
+ * pair. Nothing is stamped unless the tab is playing with a finite position
+ * and a positive duration; `now` goes in as milliseconds.
  *
  * The anchor is a property of the SAMPLE, never of the send. `now` is the
  * sample reference: the instant the position was sampled, always a stored
@@ -81,19 +82,45 @@ export const SAMPLE_SKEW_MS = 5000;
  */
 export const RATE_EPSILON = 0.01;
 
+/** A longer item publishes an elapsed-only timer; a reconnect cannot replay a multi-hour end. */
+export const LONG_DURATION_NO_END_SECONDS = 1800;
+
+/**
+ * Half the worker's 2500 ms rate interval. The worker shifts a non-1x sample
+ * by this much before handing it here; the builder subtracts the same shift.
+ */
+const RATE_BIAS_LIMIT_MS = 1250;
+
+/**
+ * Mirror the worker's rate shift only to remove it. The stamp must sit at the
+ * player event's currentTime, not at a wall-clock estimate of mid-interval
+ * drift. A 1x sample has no shift and stays byte-identical.
+ */
+function sampledBiasMs(state) {
+  const rate = state.playbackRate;
+  if (typeof rate !== "number" || !Number.isFinite(rate) || Math.abs(rate - 1) <= RATE_EPSILON) return 0;
+  const limit = RATE_BIAS_LIMIT_MS;
+  const bias = Math.max(-limit, Math.min(limit, (1 - rate) * limit));
+  const position = Number(state.position);
+  if (!Number.isFinite(position)) return bias;
+  const played = Math.floor(Math.max(0, position)) * 1000;
+  return Math.max(-played, Math.min(played, bias));
+}
+
 /** Member-list line: 1 = State (the artist). See header UNVERIFIED note. */
 export const STATUS_DISPLAY_STATE = 1;
 
 /**
- * Collapse whitespace, drop empties and single chars, hard-cap the length.
+ * Collapse whitespace, drop empties and single chars, hard-cap the code points.
  * Discord requires details/state to be 2-128 characters, so a one-character
  * title is not showable and becomes null.
  */
 export function clampText(value, max = MAX_TEXT) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
+  const points = [...text];
   if (text.length < 2) return null;
-  return text.length > max ? text.slice(0, max) : text;
+  return points.length > max ? points.slice(0, max).join("") : text;
 }
 
 function httpsUrl(raw) {
@@ -163,11 +190,11 @@ function watchPageUrl(raw) {
  * ONE activity for the Music state, or null.
  *
  * Timestamps follow the contract exactly: `start = floor(anchor/1000) -
- * floor(clamp(position))`, `end = start + floor(duration)`. The span is the real
- * duration at 1x and at any other rate: Discord's timer counts wall time and
- * has no rate field, so a rate-scaled end would change how long the track reads
- * as (3:27 becomes 4:51 at 0.70x and 2:42 at 1.30x). A position already at the
- * end while playing is the repeat boundary: its pair would finish at or before
+ * floor(clamp(position))`, `end = start + floor(floor(duration) / rate)`. The span
+ * is the wall time the track needs at its playback rate: Discord counts wall
+ * time and has no rate field, so 3:27 at 0.70x reads about 4:55 and at 1.30x
+ * about 2:39. A position already at the end while playing is the repeat
+ * boundary: its pair would finish at or before
  * the sample instant, so the start rolls over to the anchor and the card keeps
  * a full span instead of an expired one. An empty or expired pair, or a total
  * below one whole second, is omitted rather than put on the wire. Position is
@@ -193,9 +220,8 @@ function watchPageUrl(raw) {
  *
  * Also accepts `(source, state, now, options)`; a leading source other than
  * `youtube-music` builds nothing. In the object form the second argument is
- * `now`, the sample reference and the third is `options`. The rate bias
- * lives in that anchor; there is no separate sample instant and no rate
- * arithmetic here.
+ * `now`, the sample reference and the third is `options`. The worker's rate
+ * bias is subtracted from that anchor; there is no separate sample instant.
  */
 export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, optionsArg) {
   let state;
@@ -217,8 +243,10 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
 
   const sampledAt =
     typeof state.at === "number" && Number.isFinite(state.at) ? state.at : null;
-  const anchor =
+  const sample =
     sampledAt !== null && sampledAt - now <= SAMPLE_SKEW_MS ? sampledAt : now;
+  /** Strip the worker's rate estimate; keep the player event's own instant. */
+  const anchor = sample - sampledBiasMs(state);
 
   const details = clampText(state.title);
   if (!details) return null;
@@ -276,8 +304,11 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
   const primaryUrl = trackUrl || watchPageUrl(state.pageUrl);
   const buttons = [];
   if (options.listenButton !== false && primaryUrl && label) buttons.push({ label, url: primaryUrl });
-  if (options.albumButton !== false && albumUrl) buttons.push({ label: "View album", url: albumUrl });
-  else if (options.albumButton !== false && artistUrl) buttons.push({ label: "View artist", url: artistUrl });
+  if (options.albumButton !== false && albumUrl) {
+    buttons.push({ label: clampText("View album", MAX_BUTTON_LABEL), url: albumUrl });
+  } else if (options.albumButton !== false && artistUrl) {
+    buttons.push({ label: clampText("View artist", MAX_BUTTON_LABEL), url: artistUrl });
+  }
   if (buttons.length) activity.buttons = buttons;
 
   const duration = Number(state.duration);
@@ -315,10 +346,15 @@ export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, option
         const start = atEnd
           ? Math.floor(anchor / 1000)
           : Math.floor(anchor / 1000) - Math.floor(clamped);
-        const end = start + seconds;
-        /** Never put an empty or already-expired pair on the wire. */
-        if (end > start && end > Math.floor(now / 1000)) {
-          activity.timestamps = { start, end };
+        const rate = state.playbackRate;
+        const scaled = typeof rate === "number" && Number.isFinite(rate) &&
+          rate > 0 && Math.abs(rate - 1) > RATE_EPSILON
+          ? Math.floor(seconds / rate)
+          : seconds;
+        const end = start + scaled;
+        /** Expiry uses the stripped anchor; a biased now drops a near-end pair. */
+        if (end > start && end > Math.floor(anchor / 1000)) {
+          activity.timestamps = duration > LONG_DURATION_NO_END_SECONDS ? { start } : { start, end };
         }
       }
     }

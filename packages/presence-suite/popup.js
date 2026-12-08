@@ -13,7 +13,7 @@ import {
   SOURCE_META,
   resolveEnabled,
 } from "./config.js";
-import { STATUS_KEY, presentStatus } from "./bridge-status.js";
+import { CONNECTING_COPY, STATUS_KEY, presentStatus } from "./bridge-status.js";
 
 const el = (id) => document.getElementById(id);
 const bridgeEl = el("bridge");
@@ -21,6 +21,21 @@ const reasonEl = el("reason");
 const toggles = new Map(
   SOURCES.map((source) => [source, el("enabled-" + source)])
 );
+
+const artEls = new Map();
+for (const source of SOURCES) {
+  const now = el(source + "-now");
+  if (!now || !now.parentElement) continue;
+  const art = document.createElement("img");
+  art.setAttribute("id", "art-" + source);
+  art.setAttribute("class", "source-art");
+  art.setAttribute("alt", "");
+  art.setAttribute("aria-hidden", "true");
+  art.setAttribute("style", "display:block;width:40px;height:40px;border-radius:6px;object-fit:cover;");
+  art.hidden = true;
+  now.parentElement.appendChild(art);
+  artEls.set(source, art);
+}
 
 /** One title/detail pair for a source's activity, or the empty state. */
 function describeActivity(activity) {
@@ -51,20 +66,37 @@ async function readStatus(fallback = {}) {
   return fallback || {};
 }
 
-function renderStatus(status, enabled) {
-  const view = presentStatus(status);
+/** One status contract: state, tone, label and reason. */
+function statusView(status, enabled) {
+  const raw = presentStatus(status);
   const anyOn = SOURCES.some((source) => enabled[source] !== false);
-  bridgeEl.textContent = anyOn ? view.label : "Off";
-  bridgeEl.dataset.state = anyOn ? view.state : "idle";
-  bridgeEl.dataset.tone = !anyOn
-    ? "off"
-    : view.isError
-      ? "error"
-      : view.state === "connected"
-        ? "connected"
-        : "waiting";
+  if (!anyOn) {
+    return { state: "off", tone: "off", label: "Off", reason: null, isError: false };
+  }
+  if (raw.isError) {
+    return { state: "error", tone: "error", label: "Error", reason: raw.reason, isError: true };
+  }
+  if (raw.state === "connected") {
+    return { state: "active", tone: "connected", label: "Active", reason: "Connected to Discord.", isError: false };
+  }
+  if (raw.state === "connecting") {
+    return { state: "starting", tone: "starting", label: "Starting", reason: raw.reason || CONNECTING_COPY, isError: false };
+  }
+  if (raw.state === "off") {
+    return { state: "off", tone: "off", label: "Off", reason: raw.reason, isError: false };
+  }
+  const label = /host/i.test(raw.reason || "") ? "Waiting for host" : "Waiting for Discord";
+  return { state: "waiting", tone: "waiting", label, reason: raw.reason, isError: false };
+}
 
-  const reason = anyOn ? view.reason : null;
+function renderStatus(status, enabled) {
+  const view = statusView(status, enabled);
+  bridgeEl.hidden = false;
+  bridgeEl.textContent = view.label;
+  bridgeEl.dataset.state = view.state;
+  bridgeEl.dataset.tone = view.tone;
+
+  const reason = view.reason;
   reasonEl.hidden = !reason;
   reasonEl.textContent = reason || "";
   reasonEl.setAttribute("role", view.isError ? "alert" : "status");
@@ -73,13 +105,25 @@ function renderStatus(status, enabled) {
   const activities = (status && status.activities) || {};
   for (const source of SOURCES) {
     const on = enabled[source] !== false;
+    const activity = on ? activities[source] : null;
     const { title, detail } = !on
       ? { title: SOURCE_META[source].name + " off", detail: "" }
-      : describeActivity(activities[source]);
+      : describeActivity(activity);
     const now = el(source + "-now");
     const line = el(source + "-detail");
     if (now) now.textContent = title;
     if (line) line.textContent = detail;
+    const art = artEls.get(source);
+    if (art) {
+      const image = activity && activity.assets && activity.assets.large_image;
+      if (typeof image === "string" && image) {
+        art.setAttribute("src", image);
+        art.hidden = false;
+      } else {
+        art.removeAttribute("src");
+        art.hidden = true;
+      }
+    }
     const toggle = toggles.get(source);
     if (toggle) toggle.checked = on;
   }
@@ -95,14 +139,18 @@ async function render() {
   const map = stored[ENABLED_KEY];
   const enabled = {};
   for (const source of SOURCES) enabled[source] = resolveEnabled(map, source);
-  const fallback = stored[STATUS_KEY] || {};
-  renderStatus(await readStatus(fallback), enabled);
+  const cached = stored[STATUS_KEY] || {};
+  renderStatus(cached, enabled);
+  renderStatus(await readStatus(cached), enabled);
 }
 
 for (const [source, toggle] of toggles) {
   if (!toggle) continue;
   toggle.addEventListener("change", async () => {
     const next = toggle.checked;
+    bridgeEl.textContent = next ? "Starting" : "Off";
+    bridgeEl.dataset.state = next ? "starting" : "off";
+    bridgeEl.dataset.tone = next ? "starting" : "off";
     try {
       const stored = (await chrome.storage.local.get([ENABLED_KEY])) || {};
       const map = { ...stored[ENABLED_KEY] };

@@ -38,6 +38,7 @@
   ];
   const POLL_MS = 1000;
   const ENABLED_KEY = "enabled";
+  const DEBUG_KEY = "debugTiming";
   const SOURCE = "youtube-music";
   const DRIFT_SECONDS = 2.5;
   const RATE_EPSILON = 0.01;
@@ -63,6 +64,7 @@
   let staleTimer = null;
   let pollTimer = null;
   let enabled = true;
+  let debugTiming = false;
 
   function href() {
     try {
@@ -72,7 +74,38 @@
     }
   }
 
+  function debugReport(result, cmd) {
+    if (!debugTiming) return;
+    try {
+      chrome.runtime.sendMessage({
+        t: "presence-debug-report",
+        entry: { ts: Date.now(), hop: "content.report", cmd, ok: result === "sent", result },
+      }, function () {
+        void chrome.runtime.lastError;
+      });
+    } catch (_) {
+    }
+  }
+
+  function watchDebug() {
+    try {
+      if (!chrome.storage || !chrome.storage.local) return;
+      chrome.storage.local.get([DEBUG_KEY], function (stored) {
+        debugTiming = Boolean(stored && stored[DEBUG_KEY] === true);
+      });
+      if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+        chrome.storage.onChanged.addListener(function (changes, area) {
+          if (area === "local" && changes && changes[DEBUG_KEY]) {
+            debugTiming = changes[DEBUG_KEY].newValue === true;
+          }
+        });
+      }
+    } catch (_) {
+    }
+  }
+
   function send(message) {
+    debugReport("sent", message && message.t);
     try {
       chrome.runtime.sendMessage(message, function () {
         void chrome.runtime.lastError;
@@ -264,6 +297,7 @@
   function gone() {
     if (!enabled) return;
     if (!reported) {
+      debugReport("no-track", "presence-gone");
       lastTitle = null;
       lastSample = null;
       lastCredibleDuration = null;
@@ -281,11 +315,13 @@
   function report(state) {
     if (!enabled) return;
     if (!showable(state)) {
+      debugReport("no-track", "presence-state");
       gone();
       return;
     }
     const source = sourceNow();
     if (!source) {
+      debugReport("no-track", "presence-state");
       gone();
       return;
     }
@@ -447,6 +483,7 @@
       };
     }
     reported = true;
+    if (pendingHold) debugReport("hold", "presence-state");
     send({ t: "presence-state", source: SOURCE, state: state });
   }
 
@@ -692,6 +729,7 @@
   });
 
   watchEnabled();
+  watchDebug();
   startPoll();
 
   if (document.readyState === "complete" || document.readyState === "interactive") {

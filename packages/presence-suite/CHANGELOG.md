@@ -4,6 +4,40 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.15] - 2026-12-08
+
+- Fix: a live source with a fresh sample owns the card and its art, while a stale restored entry loses inside the five-second sample skew.
+- The popup now shows each source's cover art from the published activity.
+
+## [1.4.14] - 2026-12-08
+
+- Adopt the shared icon family: a broadcast mark with a dot and two arcs, generated at every manifest size.
+
+## [1.4.13] - 2026-12-08
+
+- The popup and settings now use the shared console shell with one blurple accent, a signal mark and a footer caption.
+
+## [1.4.12] - 2026-12-08
+
+- The popup header now has a cogwheel settings button with the accessible name `Settings`, left of the product icon.
+
+## [1.4.11] - 2026-12-08
+
+- Added opt-in timing diagnostics: the options page toggles the log, shows a merged browser and host view, and copies it.
+
+## [1.4.10] - 2026-12-08
+
+- Shipped defaults now use the detailed clock and turn off the listen/watch and album/artist buttons.
+
+## [1.4.9] - 2026-12-08
+
+- Fix: a cached first paint removes the `Starting` flash.
+
+## [1.4.8] - 2026-12-08
+
+- Fix: the ad guard credits a changed total only with a small cached total, a moved playhead and a confirmed YouTube id.
+- Fix: a legitimate short track keeps its credited total when the playhead passes it.
+
 ## [1.4.7] - 2026-12-06
 
 - The release ZIP now has a root double-click Windows setup launcher that forwards arguments to the bundled setup script; packaged batch files are normalized to CRLF.

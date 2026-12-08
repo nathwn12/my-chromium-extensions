@@ -1,11 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   CLOCK_DETAILED,
   CLOCK_MINIMAL,
   DEFAULT_CLIENT_IDS,
+  DEBUG_KEY,
+  DEBUG_LOG_KEY,
   ENABLED_KEY,
   SETTINGS_KEY,
   SOURCE_CRUNCHY,
@@ -13,7 +16,7 @@ import {
   STATUS_KEY,
   clientIdKey,
 } from "../config.js";
-import { createChrome, fireEvent, mountSurface } from "./helpers/fake-ui.mjs";
+import { createChrome, createDocument, fireEvent, mountSurface, readSurface } from "./helpers/fake-ui.mjs";
 
 const dir = fileURLToPath(new URL("..", import.meta.url));
 const OVERRIDE = "123456789012345678";
@@ -48,6 +51,8 @@ test("options load fetches enabled, display settings, status and every client ID
       ENABLED_KEY,
       SETTINGS_KEY,
       STATUS_KEY,
+      DEBUG_KEY,
+      DEBUG_LOG_KEY,
       clientIdKey(SOURCE_CRUNCHY),
       clientIdKey(SOURCE_YOUTUBE_MUSIC),
     ]);
@@ -92,14 +97,14 @@ test("options shows Off and clears the host state for a switched-off source", as
   }
 });
 
-test("options paints minimal clock and both buttons on when settings are missing or corrupt", async () => {
+test("options paints detailed clock and both buttons off when settings are missing or corrupt", async () => {
   for (const stored of [undefined, "junk"]) {
     const chrome = createChrome(stored === undefined ? {} : { local: { [SETTINGS_KEY]: stored } });
     const ui = await mountSurface({ surface: "options", extensionDir: dir, chrome });
     try {
-      assert.equal(ui.doc.getElementById("clock-detailed").checked, false, String(stored));
-      assert.equal(ui.doc.getElementById("button-listen").checked, true, String(stored));
-      assert.equal(ui.doc.getElementById("button-album").checked, true, String(stored));
+      assert.equal(ui.doc.getElementById("clock-detailed").checked, true, String(stored));
+      assert.equal(ui.doc.getElementById("button-listen").checked, false, String(stored));
+      assert.equal(ui.doc.getElementById("button-album").checked, false, String(stored));
     } finally {
       ui.unmount();
     }
@@ -186,4 +191,47 @@ test("a saved toggle renders from the storage-change load, not a second explicit
   } finally {
     ui.unmount();
   }
+});
+
+test("options shell has a back arrow, Settings title and Connected pill", () => {
+  const html = readSurface(dir, "options", "html");
+  const css = readSurface(dir, "options", "css");
+  const kit = readSurface(dir, join("ui-kit", "components"), "css");
+  assert.equal((css.match(/--accent\s*:/g) || []).length, 1);
+  assert.match(css, /--accent:\s*#5B6CFF/);
+  assert.doesNotMatch(html, /<style\b/i);
+  const links = [...html.matchAll(/<link[^>]+href="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(links, ["ui-kit/tokens.css", "ui-kit/components.css", "options.css"]);
+  assert.match(html, /<main class="popup settings">/);
+  const header = html.match(/<div class="settings-header">[\s\S]*?<\/div>/)?.[0];
+  assert.ok(header);
+  assert.match(header, /class="back"[^>]*href="popup.html"/);
+  assert.match(header, /<h1 class="settings-title">Settings<\/h1>/);
+  assert.match(header, /id="bridgeState" class="pill"[^>]*>Connected</);
+  assert.match(kit, /\.settings\s*\{[^}]*max-width:\s*560px/);
+  assert.match(kit, /\.settings-title\s*\{[^}]*font-size:\s*15px/);
+});
+
+test("options starts with About and ends with the diagnostics card", () => {
+  const html = readSurface(dir, "options", "html");
+  const cards = [...html.matchAll(/<section class="card[^"]*"[\s\S]*?<\/section>/g)].map((match) => match[0]);
+  assert.ok(cards.length >= 4, "every section stays a card");
+  assert.match(cards[0], /<h2 class="source-name">About<\/h2>/);
+  assert.match(cards[0], /Shows your playback in Discord\. Local only\./);
+  const last = cards.at(-1);
+  assert.match(last, /class="card diagnostics"/);
+  for (const id of ["debug-timing", "debug-copy", "debug-log", "refresh", "diagnostics"])
+    assert.ok(last.includes('id="' + id + '"'), id);
+  assert.match(last, /200 lines/);
+  for (const id of [
+    "enabled-crunchy", "clientId-crunchy", "enabled-youtube-music", "clientId-youtube-music",
+    "clock-detailed", "button-listen", "button-album",
+  ]) assert.ok(html.includes('id="' + id + '"'), id);
+});
+
+test("shipped display defaults keep the detailed clock on and both buttons off", () => {
+  const doc = createDocument(readSurface(dir, "options", "html"));
+  assert.equal(doc.getElementById("clock-detailed").checked, true);
+  assert.equal(doc.getElementById("button-listen").checked, false);
+  assert.equal(doc.getElementById("button-album").checked, false);
 });
