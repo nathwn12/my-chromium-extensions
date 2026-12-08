@@ -7,12 +7,35 @@
   <title>Audio Normalizer</title>
   <link rel="stylesheet" href="ui-kit/tokens.css" />
   <link rel="stylesheet" href="ui-kit/components.css" />
-  <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="popup.css" />
+  <style>
+    .settings-cog {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      color: currentColor;
+      border-radius: var(--radius-sm);
+      text-decoration: none;
+    }
+
+    .settings-cog:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  </style>
 </head>
 <body>
   <main class="popup">
     <header>
-      <img src="icons/icon24.png" alt="" width="24" height="24">
+      <a id="settings-link" class="settings-cog" href="options.html" target="_blank" rel="noopener" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7zm7.4-3.5c0-.5-.05-1-.13-1.47l2.1-1.64-2-3.46-2.48 1a7.4 7.4 0 0 0-2.55-1.47L14.1 3h-4.2l-.34 2.46a7.4 7.4 0 0 0-2.55 1.47l-2.48-1-2 3.46 2.1 1.64a7.6 7.6 0 0 0 0 2.94l-2.1 1.64 2 3.46 2.48-1a7.4 7.4 0 0 0 2.55 1.47L9.9 21h4.2l.34-2.46a7.4 7.4 0 0 0 2.55-1.47l2.48 1 2-3.46-2.1-1.64c.08-.47.13-.97.13-1.47z"/></svg>
+      </a>
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" focusable="false">
+          <path d="M5 7 L5 13 M10 3 L10 17 M15 5.5 L15 14.5"/>
+        </svg>
+      </span>
       <h1>Audio Normalizer</h1>
       <span id="status-pill" class="pill" data-state="idle">Waiting</span>
     </header>

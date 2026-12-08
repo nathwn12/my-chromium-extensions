@@ -23,10 +23,11 @@ function read(doc, nav, loc) {
   return JSON.parse(JSON.stringify(api.read(doc, nav, loc)));
 }
 
-/** A whole-second instant: a non-1x rate bias cannot shift its floor. */
+/** Whole-second player event; the worker hands the builder this stamp +250 ms at 0.80x. */
 const SAMPLE_AT = 1_700_000_000_000;
+const BIASED_AT = SAMPLE_AT + 250;
 
-test("the progress bar is authoritative over a stale element and clock, rate from the element", () => {
+test("a stale ARIA clock cannot override an agreeing element and visible clock", () => {
   const bar = node("div", {
     attrs: { id: "progress-bar", "aria-valuenow": "35", "aria-valuemax": "213" }
   });
@@ -43,16 +44,16 @@ test("the progress bar is authoritative over a stale element and clock, rate fro
   const state = read(page.doc, page.navigator, page.location);
   const detail = `extracted position=${state.position} duration=${state.duration} playbackRate=${state.playbackRate} paused=${state.paused}`;
 
-  assert.equal(state.position, 35, detail);
-  assert.equal(state.duration, 213, detail);
+  assert.equal(state.position, 154, detail);
+  assert.equal(state.duration, 212, detail);
   assert.equal(state.playbackRate, 0.8, detail);
   assert.equal(state.paused, false, detail);
 
-  const frame = buildActivity({ ...state, at: SAMPLE_AT }, SAMPLE_AT);
-  const start = Math.floor(SAMPLE_AT / 1000) - 35;
+  const frame = buildActivity({ ...state, at: BIASED_AT }, BIASED_AT);
+  const start = Math.floor(SAMPLE_AT / 1000) - 154;
   assert.deepEqual(
     frame.timestamps,
-    { start, end: start + 213 },
+    { start, end: start + 227 },
     `worker frame ${JSON.stringify(frame.timestamps)}; ${detail}`
   );
 });

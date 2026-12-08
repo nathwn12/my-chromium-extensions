@@ -1,6 +1,11 @@
 (() => {
   const existing = globalThis.__slowedReverbAudioContent;
   const listenerDisposers = [];
+  const DEBUG_KEY = 'debugMode';
+  const DEBUG_LOG_KEY = 'debugLog';
+  const DEBUG_CAP = 500;
+  const DEBUG_VIEW = 200;
+  const DEBUG_WRITE_MS = 250;
 
   function runtimeAlive() {
     try {
@@ -60,6 +65,10 @@
     workletLastRetry: 0,
     lastNonzeroIntensity: 0,
     retired: false,
+    debugMode: false,
+    debugLog: [],
+    debugWriteTimer: null,
+    lastNavigationAt: 0,
   };
 
   globalThis.__slowedReverbAudioContent = {
@@ -78,6 +87,15 @@
     },
     __testIsRetired() {
       return state.retired;
+    },
+    __testDebugEntries() {
+      return state.debugLog.slice();
+    },
+    __testDebugLines() {
+      return formatDebugLines(state.debugLog);
+    },
+    __testDebugRecord(event, detail) {
+      debugRecord('test', event, detail);
     },
     retire() {
       if (state.retired) return;
@@ -99,7 +117,7 @@
       }
       for (const controller of [...state.media.values()]) {
         try {
-          teardownController(controller, true, state.context);
+          teardownController(controller, true, state.context, 'retire');
         } catch {
         }
       }
@@ -119,6 +137,8 @@
 
   async function bootstrap(ensureHooks) {
     mintPageHookToken();
+    void loadDebugMode();
+    ensureDebugListener();
     ensureGlobalListeners();
     ensureLifecycleListeners();
     ensureObserver();
@@ -131,6 +151,7 @@
       const runtime = await chrome.runtime.sendMessage({ type: 'GET_TAB_RUNTIME_STATE' });
       applyRuntimeState(runtime);
     } catch {
+      debugRecord('cs', 'error', 'runtime_unavailable');
       state.lastError = 'Runtime unavailable.';
       queueRecovery('bootstrap');
       syncAllMedia();
@@ -453,6 +474,7 @@
 
     ['yt-navigate-start', 'yt-navigate-finish', 'yt-page-data-updated', 'spfdone'].forEach((eventName) => {
       window.addEventListener(eventName, () => {
+        if (eventName === 'yt-navigate-start' || eventName === 'yt-navigate-finish') state.lastNavigationAt = Date.now();
         if (eventName === 'yt-navigate-start') state.lastActionsSongKey = null;
         revive(eventName);
       }, true);
@@ -617,6 +639,78 @@
     return state.settings.slow === 1 && state.settings.reverbIntensity === 0;
   }
 
+  function debugDetail(value) {
+    const text = typeof value === 'string' ? value : String(value);
+    return text.replace(/[\r\n\t]/g, ' ').slice(0, 60);
+  }
+
+  function debugRecord(src, event, detail) {
+    if (!state.debugMode || state.retired) return;
+    state.debugLog.push({ ts: Date.now(), src, event, detail: debugDetail(detail || '') });
+    if (state.debugLog.length > DEBUG_CAP) state.debugLog.splice(0, state.debugLog.length - DEBUG_CAP);
+    if (state.debugWriteTimer !== null) return;
+    state.debugWriteTimer = setTimeout(() => {
+      state.debugWriteTimer = null;
+      flushDebugLog();
+    }, DEBUG_WRITE_MS);
+  }
+
+  function flushDebugLog() {
+    if (!state.debugMode) return;
+    try {
+      void Promise.resolve(chrome.storage.local.set({ [DEBUG_LOG_KEY]: state.debugLog.slice(-DEBUG_CAP) })).catch(() => {});
+    } catch {
+    }
+  }
+
+  async function loadDebugMode() {
+    try {
+      const stored = await chrome.storage.local.get(DEBUG_KEY);
+      state.debugMode = Boolean(stored && stored[DEBUG_KEY]);
+    } catch {
+    }
+  }
+
+  function ensureDebugListener() {
+    try {
+      if (!chrome.storage || !chrome.storage.onChanged) return;
+      const handler = (changes, area) => {
+        if (area !== 'local' || !changes || !changes[DEBUG_KEY]) return;
+        state.debugMode = Boolean(changes[DEBUG_KEY].newValue);
+        if (!state.debugMode) {
+          if (state.debugWriteTimer !== null) clearTimeout(state.debugWriteTimer);
+          state.debugWriteTimer = null;
+          state.debugLog = [];
+        }
+      };
+      chrome.storage.onChanged.addListener(handler);
+      listenerDisposers.push(() => {
+        try { chrome.storage.onChanged.removeListener(handler); } catch {}
+      });
+    } catch {
+    }
+  }
+
+  function setMuted(controller, value) {
+    const media = controller && controller.media;
+    if (!media) return;
+    const before = media.muted;
+    media.muted = value;
+    if (before !== media.muted) debugRecord('cs', value ? 'media.mute' : 'media.unmute', '');
+  }
+
+  function formatDebugLines(entries) {
+    if (!Array.isArray(entries)) return [];
+    return entries.slice(-DEBUG_VIEW).map((entry) => {
+      const stamp = Number(entry && entry.ts);
+      const iso = Number.isFinite(stamp) ? new Date(stamp).toISOString() : '';
+      const src = typeof entry.src === 'string' ? entry.src : '';
+      const event = typeof entry.event === 'string' ? entry.event : '';
+      const detail = typeof entry.detail === 'string' ? entry.detail : '';
+      return [iso, src, event, detail].filter(Boolean).join(' ');
+    });
+  }
+
   function bumpGeneration(controller) {
     if (!controller) return;
     controller.generation = (controller.generation || 0) + 1;
@@ -637,6 +731,9 @@
   let lastPageMessageRecovery = 0;
 
   const VOLUME_REPLY_TIMEOUT_MS = 500;
+  const MASTER_RAMP_SECONDS = 0.008;
+  const TEARDOWN_RAMP_MARGIN_MS = 4;
+  const TEARDOWN_RAMP_WAIT_MS = Math.ceil(MASTER_RAMP_SECONDS * 1000) + TEARDOWN_RAMP_MARGIN_MS;
   let playerActions = null;
   let volumeRequestSeq = 0;
   let volumeRestoreSeeded = false;
@@ -768,7 +865,16 @@
         resolve({ volume: null, applied: false, source: 'none' });
       }, VOLUME_REPLY_TIMEOUT_MS);
       pendingVolumeRequests.set(id, { resolve, timer });
-      const message = { __slra: true, type: 'SLRA_SET_VOLUME', id, token, percent, keepMuted: true };
+      let keepAttachedMuted = false;
+      if (!settingsAreNeutral()) {
+        for (const controller of state.media.values()) {
+          if (controller.attached && !controller.failed) {
+            keepAttachedMuted = true;
+            break;
+          }
+        }
+      }
+      const message = { __slra: true, type: 'SLRA_SET_VOLUME', id, token, percent, keepMuted: keepAttachedMuted ? true : false };
       try {
         window.postMessage(message, '*');
       } catch {
@@ -788,13 +894,20 @@
     const value = Number(percent);
     if (!Number.isFinite(value)) return Promise.resolve({ ok: false, error: 'invalid_volume' });
     const clamped = Math.min(100, Math.max(0, Math.round(value)));
+    const delta = Math.round(value - Number(state.settings.volume || 0));
     state.settings = normalizeSettings({ ...state.settings, volume: clamped });
     try {
-      return chrome.runtime.sendMessage({
+      const reply = chrome.runtime.sendMessage({
         type: 'SET_SITE_SETTINGS',
         siteKey: extractHostname(location.href),
         settings: { volume: clamped },
       });
+      void Promise.resolve(reply).then((result) => {
+        debugRecord('cs', 'wheel.volume', 'delta=' + delta + '/result=' + (result && result.ok === true ? 'ok' : 'fail'));
+      }, () => {
+        debugRecord('cs', 'wheel.volume', 'delta=' + delta + '/result=fail');
+      });
+      return reply;
     } catch {
       return Promise.resolve({ ok: false, error: 'runtime_unavailable' });
     }
@@ -835,6 +948,7 @@
 
   function invalidateMediaLookup() {
     mediaLookup.media = null;
+    mediaLookup.lastFallbackAt = 0;
   }
 
   function trackedMediaWithoutLayout() {
@@ -1006,6 +1120,7 @@
             state.lastError = '';
             syncAllMedia();
           }).catch((workletError) => {
+            debugRecord('cs', 'error', 'worklet_failed');
             state.lastError = 'Worklet: ' + (workletError && workletError.message ? workletError.message : workletError);
           });
         }
@@ -1142,11 +1257,13 @@
       rateTimer: null,
       ratePending: false,
       lastRateCorrectionAt: 0,
+      attachCount: 0,
     };
 
     function applyRateCorrection() {
       controller.ratePending = false;
       controller.lastRateCorrectionAt = Date.now();
+      if (controller.teardownPending) return;
       if (shouldBeActiveForController(controller)) {
         const intended = intendedPlaybackState(controller, state.settings.slow, state.settings.lockPitch);
         const rateDiffers = media.playbackRate !== intended.intendedRate || media.defaultPlaybackRate !== intended.intendedRate || !pitchStateMatches(media, intended.intendedPitch);
@@ -1206,7 +1323,7 @@
     };
 
     controller.volumeHandler = () => {
-      if (controller.attached && controller.masterGain) {
+      if (controller.attached && controller.masterGain && !controller.teardownPending) {
         if (controller.sourceStale || controller.budgetBypassed) {
           rampToZero(controller.masterGain.gain);
         } else {
@@ -1226,6 +1343,7 @@
   }
 
   function markTapStale(controller) {
+    if (controller.teardownPending) return;
     if (!controller.attached) {
       resetMuteDampener(controller);
       return;
@@ -1235,7 +1353,7 @@
     bumpGeneration(controller);
     controller.sourceStale = true;
     controller.internalMuteWrite = true;
-    controller.media.muted = true;
+    setMuted(controller, true);
     queueMicrotask(() => {
       controller.internalMuteWrite = false;
     });
@@ -1271,6 +1389,20 @@
     if (!state.eligible || state.bypass || settingsAreNeutral()) {
       applyBypassState(controller);
       return;
+    }
+
+    if (!mediaVisible(controller.media)) {
+      let hasVisible = false;
+      for (const [media] of state.media.entries()) {
+        if (media !== controller.media && media.isConnected && mediaVisible(media)) {
+          hasVisible = true;
+          break;
+        }
+      }
+      if (hasVisible) {
+        applyBypassState(controller);
+        return;
+      }
     }
 
     if (controller.budgetBypassed) {
@@ -1329,7 +1461,7 @@
     if (attempt >= ATTACH_RETRY_MAX_ATTEMPTS) {
       controller.attachAttempts = 0;
       if (!controller.attached) {
-        teardownController(controller, false, state.context);
+        teardownController(controller, false, state.context, 'attach-retry');
         return;
       }
       controller.lastAttachReset = now;
@@ -1353,8 +1485,17 @@
     }
   }
 
+  function cancelPendingTeardown(controller) {
+    if (!controller || controller.teardownPending !== true) return;
+    controller.teardownPending = false;
+    if (controller.masterGain && !controller.sourceStale) {
+      rampGain(controller.masterGain.gain, controller.media.volume);
+    }
+  }
+
   function applyBypassState(controller) {
-    teardownController(controller, false, state.context);
+    if (controller && controller.teardownPending) return;
+    teardownController(controller, false, state.context, 'bypass');
   }
 
   function ensureSingleTap(controller) {
@@ -1375,6 +1516,8 @@
   }
 
   function ensureAttached(controller) {
+    const attachWasStale = controller.sourceStale;
+    cancelPendingTeardown(controller);
     if (controller.attached) return ensureSingleTap(controller);
     if (!isMediaReadyForAttach(controller.media)) return false;
 
@@ -1453,6 +1596,12 @@
       controller.dattorroNode = dattorroNode;
       controller.attached = true;
       controller.attachedSrc = controller.media.currentSrc;
+      const attachEvent = controller.attachCount > 0 ? 'reattach' : 'attach';
+      const attachReason = Date.now() - state.lastNavigationAt < 1000
+        ? 'navigation'
+        : (attachWasStale ? 'element-swap' : 'initial');
+      debugRecord('cs', attachEvent, attachReason);
+      controller.attachCount += 1;
       alignBeforeAudible(controller);
       resetMuteDampener(controller);
       controller.lastPostedParams = JSON.stringify(initialParams);
@@ -1475,7 +1624,8 @@
           }
         });
       }
-      controller.media.muted = false;
+      setMuted(controller, false);
+      debugRecord('cs', 'error', 'attach_failed');
       controller.failed = true;
       controller.attachError = 'Could not attach audio effect.';
       state.lastError = String(error && error.message ? error.message : error);
@@ -1568,7 +1718,8 @@
           }
         });
       }
-      controller.media.muted = false;
+      setMuted(controller, false);
+      debugRecord('cs', 'error', 'attach_failed');
       controller.failed = true;
       controller.attachError = 'Could not attach audio effect.';
       state.lastError = String(error && error.message ? error.message : error);
@@ -1596,7 +1747,7 @@
     }
     if (context.state === 'closed') {
       for (const controller of [...state.media.values()]) {
-        if (controller.attached) teardownController(controller, false, null);
+        if (controller.attached) teardownController(controller, false, null, 'context-closed');
       }
       state.context = null;
       state.workletLoaded = false;
@@ -1655,6 +1806,7 @@
       state.workletRetryCount = 0;
       syncAllMedia();
     } catch (e) {
+      debugRecord('cs', 'error', 'worklet_failed');
       state.lastError = 'Worklet: ' + (e.message || e);
       if (!state.workletLoaded && context.state === 'running') {
         try {
@@ -1728,11 +1880,14 @@
 
   function rampGain(param, value, tau = 0.015) {
     if (!param || !state.context) return;
+    const target = Math.round(Number(value) * 1000) / 1000;
+    debugRecord('cs', 'gain.ramp', target + '/' + Math.round(tau * 1000) + 'ms');
     param.setTargetAtTime(value, state.context.currentTime, tau);
   }
 
   function rampToZero(param) {
     if (!param || !state.context) return;
+    debugRecord('cs', 'gain.ramp', '0/' + Math.round(MASTER_RAMP_SECONDS * 1000) + 'ms');
     const now = state.context.currentTime;
     try {
       param.cancelAndHoldAtTime(now);
@@ -1740,7 +1895,11 @@
       param.cancelScheduledValues(now);
       param.setValueAtTime(param.value, now);
     }
-    param.linearRampToValueAtTime(0, now + 0.008);
+    if (typeof param.linearRampToValueAtTime === 'function') {
+      param.linearRampToValueAtTime(0, now + MASTER_RAMP_SECONDS);
+    } else {
+      param.setValueAtTime(0, now);
+    }
   }
 
   function updateWetChain(controller) {
@@ -1807,17 +1966,14 @@
 
   function settleAttachedVolume() {
     for (const controller of state.media.values()) {
-      if (!controller.attached || !controller.media) continue;
+      if (!controller.attached || !controller.media || controller.teardownPending) continue;
       const media = controller.media;
       if (media.muted === false) {
         controller.internalMuteWrite = true;
-        try {
-          media.muted = true;
-        } finally {
-          queueMicrotask(() => {
-            controller.internalMuteWrite = false;
-          });
-        }
+        setMuted(controller, true);
+        queueMicrotask(() => {
+          controller.internalMuteWrite = false;
+        });
         controller.budgetBypassed = false;
         controller.budgetBypassedUntil = 0;
       }
@@ -1828,7 +1984,8 @@
   }
 
   function enforceElementMute(controller) {
-    if (!isAudible(controller)) return;
+    if (!state.eligible || state.bypass || settingsAreNeutral()) return;
+    if (!isAudible(controller) || controller.teardownPending) return;
     const media = controller.media;
     if (!media || media.muted === true) return;
     if (controller.internalMuteWrite) return;
@@ -1846,8 +2003,8 @@
     }
     controller.internalMuteWrite = true;
 
+    setMuted(controller, true);
     try {
-      media.muted = true;
       if (controller.masterGain && !controller.sourceStale) {
         rampGain(controller.masterGain.gain, media.volume);
       }
@@ -1875,6 +2032,7 @@
     const { neutral, intendedRate, intendedPitch } = intendedPlaybackState(controller, rate, lockPitch);
     if (media.playbackRate === intendedRate && media.defaultPlaybackRate === intendedRate && pitchStateMatches(media, intendedPitch)) return true;
 
+    const fromRate = media.playbackRate;
     controller.internalRateWrite = true;
 
     try {
@@ -1891,6 +2049,9 @@
       queueMicrotask(() => {
         controller.internalRateWrite = false;
       });
+    }
+    if (typeof debugRecord === 'function' && media.playbackRate !== fromRate) {
+      debugRecord('cs', 'rate.change', fromRate + '->' + media.playbackRate);
     }
     return media.playbackRate === intendedRate && media.defaultPlaybackRate === intendedRate && pitchStateMatches(media, intendedPitch);
   }
@@ -1926,7 +2087,7 @@
     if (intendedMuted) {
       enforceElementMute(controller);
     } else {
-      media.muted = false;
+      setMuted(controller, false);
     }
   }
 
@@ -1967,7 +2128,8 @@
         }
       });
     }
-    if (controller.media) controller.media.muted = false;
+    if (controller.media) setMuted(controller, false);
+    debugRecord('cs', 'error', 'processor_failed');
     controller.attached = false;
     controller.attachedSrc = '';
     controller.sourceStale = false;
@@ -1985,12 +2147,15 @@
     scheduleAttachRetry(controller, 0);
   }
 
-  function teardownController(controller, removeCompletely, context) {
+  function teardownController(controller, removeCompletely, context, reason = 'other') {
     if (!controller) return;
+    const deferred = Boolean(controller.attached && !removeCompletely && context && context.state !== 'closed');
+    debugRecord('cs', 'teardown', reason + (deferred ? '/deferred' : '/now'));
+    if (deferred) debugRecord('cs', 'detach', reason + '/deferred');
     cancelAttachRetry(controller);
     bumpGeneration(controller);
 
-    if (controller.attached) {
+    const finish = () => {
       disconnectNode(controller.source);
       disconnectNode(controller.dryGain);
       disconnectNode(controller.reverbCompGain);
@@ -2007,18 +2172,31 @@
         });
       }
       restoreMediaPlaybackState(controller);
-    }
+      controller.attached = false;
+      controller.attachedSrc = '';
+      controller.sourceStale = false;
+      controller.lastPostedParams = null;
+      controller.stream = null;
+      controller.source = null;
+      controller.dryGain = null;
+      controller.reverbCompGain = null;
+      controller.masterGain = null;
+      controller.dattorroNode = null;
+      controller.teardownPending = false;
+    };
 
-    controller.attached = false;
-    controller.attachedSrc = '';
-    controller.sourceStale = false;
-    controller.lastPostedParams = null;
-    controller.stream = null;
-    controller.source = null;
-    controller.dryGain = null;
-    controller.reverbCompGain = null;
-    controller.masterGain = null;
-    controller.dattorroNode = null;
+    if (deferred) {
+      debugRecord('cs', 'teardown.wait', 'ms=' + TEARDOWN_RAMP_WAIT_MS);
+      const teardownGeneration = controller.generation;
+      if (controller.masterGain) rampToZero(controller.masterGain.gain);
+      controller.teardownPending = true;
+      setTimeout(() => {
+        if (!controller.teardownPending || teardownGeneration !== controller.generation) return;
+        finish();
+      }, TEARDOWN_RAMP_WAIT_MS);
+    } else {
+      finish();
+    }
 
     if (removeCompletely && state.media.size <= 1) {
       clearSafetyPoll();
@@ -2066,17 +2244,22 @@
     }
     resetMuteDampener(controller);
     controller.internalRateWrite = true;
+    const fromRate = media.playbackRate;
 
     try {
       applyPitchState(media, controller.originalPitch);
       media.playbackRate = controller.originalRate;
       media.defaultPlaybackRate = controller.originalRate;
       media.muted = false;
+      debugRecord('cs', 'media.unmute', '');
     } catch {
     } finally {
       queueMicrotask(() => {
         controller.internalRateWrite = false;
       });
+    }
+    if (media.playbackRate !== fromRate) {
+      debugRecord('cs', 'rate.change', fromRate + '->' + media.playbackRate);
     }
   }
 

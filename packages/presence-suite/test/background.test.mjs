@@ -7,12 +7,12 @@ import {
   isPongOverdue,
   pickBestYoutubeTab,
 } from "../background.js";
-import { CLOCK_DETAILED, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY, TOTALS_KEY } from "../config.js";
+import { CLOCK_DETAILED, CLOCK_MINIMAL, HOST_NAME, LISTEN_SESSION_KEY, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC, TABS_KEY, TOTALS_KEY } from "../config.js";
 
 function fakeChrome() {
   const listeners = { message: [], alarm: [], removed: [], changed: [], port: [] };
   const writes = [];
-  const state = { local: {}, session: {} };
+  const state = { local: { [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true } }, session: {} };
   const alarms = [];
   const connected = [];
 
@@ -279,7 +279,7 @@ test("minimal clock keeps one anchor across a loop, pause and song change while 
   assert.equal(anchorMs(), BASE, "an identity change does not touch the stored anchor");
 });
 
-test("stored settings win, corrupt falls back to minimal, and a storage change switches live", async () => {
+test("stored settings win, corrupt falls back to shipped defaults, and a storage change switches live", async () => {
   const chrome = fakeChrome();
   chrome.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED, listenButton: false, albumButton: true };
   const worker = createWorker({ chrome: chrome.api, now: () => BASE });
@@ -293,8 +293,8 @@ test("stored settings win, corrupt falls back to minimal, and a storage change s
   ], "the stored listen-button switch is respected");
 
   worker.handleStorageChange({ [SETTINGS_KEY]: { newValue: "junk" } }, "local");
-  assert.deepEqual(activity().timestamps, { start: SEC }, "a corrupt record falls back to minimal");
-  assert.deepEqual(activity().buttons.map((button) => button.label), ["Listen on YouTube Music", "View album"]);
+  assert.deepEqual(activity().timestamps, { start: SEC - 10, end: SEC + 90 }, "a corrupt record falls back to the detailed-clock default");
+  assert.equal(activity().buttons, undefined, "the corrupt record falls back to buttons off");
 
   worker.handleStorageChange({
     [SETTINGS_KEY]: { newValue: { clock: CLOCK_DETAILED, listenButton: true, albumButton: false } },

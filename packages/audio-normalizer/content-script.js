@@ -9,7 +9,14 @@
   const PENDING_ATTR = 'data-tab-normalizer-pending';
   const NAV_CHANNEL = 'tab-normalizer-v5';
   const NAV_SIGNAL = 'tn-spa-navigation';
+  const DEBUG_SIGNAL = 'tn-debug-event';
+  const DEBUG_MODE_KEY = 'debugMode';
+  const DEBUG_LOG_KEY = 'debugLog';
+  const DEBUG_RING_CAP = 500;
   const SPA_FALLBACK_MS = 2000;
+
+  let debugMode = false;
+  let debugWriteChain = Promise.resolve();
 
   const contentShared = globalThis.TabNormalizerShared;
 
@@ -309,8 +316,19 @@
     if (storageSignalArmed) return;
     if (!state.siteKey) refreshLocationState();
     storageSignalArmed = true;
+    const onDebugMessage = (event) => {
+      const data = event && event.data;
+      if (!data || data.channel !== NAV_CHANNEL || data.type !== DEBUG_SIGNAL) return;
+      void appendDebugEvent(data.event);
+    };
+    window.addEventListener('message', onDebugMessage);
+    listenerRemovers.push(() => window.removeEventListener('message', onDebugMessage));
     const onStorageChanged = (changes, area) => {
       if (area !== 'local') return;
+      if (Object.prototype.hasOwnProperty.call(changes, DEBUG_MODE_KEY)) {
+        debugMode = Boolean(changes[DEBUG_MODE_KEY].newValue);
+        if (state.bootstrapped) void postToPage('SET_DEBUG', { debug: debugMode });
+      }
       const excludedKey = excludedKeyForThisFrame(changes);
       if (excludedKey) {
         rememberExclusion(excludedKey, true);
@@ -333,6 +351,20 @@
    * @param {Record<string, { oldValue?: unknown, newValue?: unknown }>} changes
    * @returns {string}
    */
+  async function appendDebugEvent(event) {
+    if (!debugMode || !event || typeof event !== 'object') return;
+    const entry = { t: Date.now(), ...event };
+    debugWriteChain = debugWriteChain.then(async () => {
+      if (!debugMode) return;
+      const stored = await chrome.storage.local.get(DEBUG_LOG_KEY);
+      const ring = Array.isArray(stored[DEBUG_LOG_KEY]) ? stored[DEBUG_LOG_KEY].slice() : [];
+      ring.push(entry);
+      if (ring.length > DEBUG_RING_CAP) ring.splice(0, ring.length - DEBUG_RING_CAP);
+      await chrome.storage.local.set({ [DEBUG_LOG_KEY]: ring });
+    }).catch(() => {});
+    await debugWriteChain;
+  }
+
   function excludedKeyForThisFrame(changes) {
     if (!state.siteKey) return '';
     for (const [key, change] of Object.entries(changes || {})) {
@@ -417,13 +449,20 @@
       .map((key) => contentShared.siteStorageKey(key))
       .filter(Boolean);
     /** @type {string[]} */
-    const keys = ['activeSites', 'siteSettings', 'siteToggles'];
+    const keys = ['activeSites', 'siteSettings', 'siteToggles', contentShared.GLOBAL_DEFAULT_KEY, DEBUG_MODE_KEY];
     if (perKey) keys.push(perKey);
     if (wwwKey && wwwKey !== perKey) keys.push(wwwKey);
     for (const key of ancestorKeys) {
       if (key !== perKey) keys.push(key);
     }
     const stored = await chrome.storage.local.get(keys);
+    debugMode = Boolean(stored[DEBUG_MODE_KEY]);
+    const globalDefault = contentShared.normalizeGlobalDefault(stored[contentShared.GLOBAL_DEFAULT_KEY]);
+    const withGlobalDefault = (base, known) => {
+      if (base.excluded) return base;
+      const enabled = contentShared.getEffectiveSiteEnabled(known ? base : null, globalDefault);
+      return { ...base, enabled, known: Boolean(known) || enabled, seen: base.seen };
+    };
 
     const ancestorExcluded = ancestorKeys.some((key) => {
       const value = stored[key];
@@ -445,13 +484,13 @@
     if (perValue && typeof perValue === 'object') {
       const rec = contentShared.normalizeSiteRecord(perValue);
       rememberExclusion(state.siteKey, rec.excluded);
-      return withExcluded(rec, true);
+      return withGlobalDefault(withExcluded(rec, true), true);
     }
     const wwwValue = wwwKey && wwwKey !== perKey ? stored[wwwKey] : undefined;
     if (wwwValue && typeof wwwValue === 'object') {
       const rec = contentShared.normalizeSiteRecord(wwwValue);
       rememberExclusion(state.siteKey, rec.excluded);
-      return withExcluded(rec, true);
+      return withGlobalDefault(withExcluded(rec, true), true);
     }
     const legacyPerKey = contentShared.legacySiteStorageKey(state.siteKey);
     if (legacyPerKey && legacyPerKey !== perKey) {
@@ -463,17 +502,20 @@
       if (legacyValue && typeof legacyValue === 'object') {
         const rec = contentShared.normalizeSiteRecord(legacyValue);
         rememberExclusion(state.siteKey, rec.excluded);
-        return withExcluded(rec, true);
+        return withGlobalDefault(withExcluded(rec, true), true);
       }
     }
     const migrated = contentShared.migrateLegacyToRecord(
       stored.siteSettings, stored.activeSites, stored.siteToggles, state.siteKey,
     );
     if (migrated) {
-      return withExcluded(migrated, true);
+      return withGlobalDefault(withExcluded(migrated, true), true);
     }
     const config = contentShared.getSiteConfig(stored.siteSettings, stored.activeSites, state.siteKey);
-    return withExcluded({ enabled: config.enabled, gainDb: config.gainDb, excluded: false }, false);
+    return withGlobalDefault(
+      withExcluded({ enabled: config.enabled, gainDb: config.gainDb, excluded: false }, false),
+      false,
+    );
   }
 
   class StorageReadTimeout extends Error {
@@ -1017,7 +1059,7 @@
       });
   }
 
-  const CONTROL_ACTIONS = { START: 'start', STOP: 'stop', SET_GAIN: 'setGain' };
+  const CONTROL_ACTIONS = { START: 'start', STOP: 'stop', SET_GAIN: 'setGain', SET_DEBUG: 'setDebug' };
 
   // Concurrent CONTROL_HOOK requests can resolve out of order: a delayed reply
   // for an older request must not reapply over a newer confirmed receipt.
@@ -1029,7 +1071,9 @@
   function postToPage(type, payload) {
     const action = CONTROL_ACTIONS[type];
     if (!action) return Promise.resolve(null);
-    return sendHookControl(action, payload);
+    const next = { ...(payload || {}) };
+    if (type === 'START') next.debug = debugMode;
+    return sendHookControl(action, next);
   }
 
   async function sendHookControl(action, payload) {

@@ -98,6 +98,36 @@
     return 'Waiting for media';
   }
 
+  function shortReason(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return text ? text.slice(0, 80) : '';
+  }
+
+  function resolveStatus(live, settings) {
+    if (!live || typeof live !== 'object') {
+      return { state: 'off', tone: 'off', label: 'Unsupported', reason: 'Waiting for tab.' };
+    }
+    if (live.error) {
+      return { state: 'error', tone: 'error', label: 'Error', reason: shortReason(live.error) || 'Something went wrong.' };
+    }
+    if (live.bypass) {
+      return { state: 'off', tone: 'off', label: 'Off', reason: 'Effect off for this tab.' };
+    }
+    if (live.eligible === false) {
+      return { state: 'off', tone: 'off', label: 'Unsupported', reason: 'Waiting for a supported tab.' };
+    }
+    if (live.neutral === true || isNeutral(settings)) {
+      return { state: 'active', tone: 'connected', label: 'Active', reason: 'Active' };
+    }
+    if (Number(live.attachedCount) > 0) {
+      return { state: 'active', tone: 'connected', label: 'Active', reason: 'Active' };
+    }
+    if (Number(live.totalCount) > 0) {
+      return { state: 'starting', tone: 'starting', label: 'Connecting', reason: 'Attaching to media.' };
+    }
+    return { state: 'waiting', tone: 'waiting', label: 'Waiting for media', reason: 'Waiting for media to play.' };
+  }
+
   function storageGet(keys) {
     return chrome.storage.local.get(keys);
   }
@@ -124,6 +154,7 @@
     formatPercent,
     formatRate,
     friendlyStatus,
+    resolveStatus,
     getDefaultSettings,
     isNeutral,
     isSupportedHost,

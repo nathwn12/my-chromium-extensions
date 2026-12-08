@@ -13,7 +13,7 @@ import {
   SOURCE_META,
   resolveEnabled,
 } from "./config.js";
-import { STATUS_KEY, presentStatus } from "./bridge-status.js";
+import { CONNECTING_COPY, STATUS_KEY, presentStatus } from "./bridge-status.js";
 
 const el = (id) => document.getElementById(id);
 const bridgeEl = el("bridge");
@@ -51,20 +51,37 @@ async function readStatus(fallback = {}) {
   return fallback || {};
 }
 
-function renderStatus(status, enabled) {
-  const view = presentStatus(status);
+/** One status contract: state, tone, label and reason. */
+function statusView(status, enabled) {
+  const raw = presentStatus(status);
   const anyOn = SOURCES.some((source) => enabled[source] !== false);
-  bridgeEl.textContent = anyOn ? view.label : "Off";
-  bridgeEl.dataset.state = anyOn ? view.state : "idle";
-  bridgeEl.dataset.tone = !anyOn
-    ? "off"
-    : view.isError
-      ? "error"
-      : view.state === "connected"
-        ? "connected"
-        : "waiting";
+  if (!anyOn) {
+    return { state: "off", tone: "off", label: "Off", reason: null, isError: false };
+  }
+  if (raw.isError) {
+    return { state: "error", tone: "error", label: "Error", reason: raw.reason, isError: true };
+  }
+  if (raw.state === "connected") {
+    return { state: "active", tone: "connected", label: "Active", reason: "Connected to Discord.", isError: false };
+  }
+  if (raw.state === "connecting") {
+    return { state: "starting", tone: "starting", label: "Starting", reason: raw.reason || CONNECTING_COPY, isError: false };
+  }
+  if (raw.state === "off") {
+    return { state: "off", tone: "off", label: "Off", reason: raw.reason, isError: false };
+  }
+  const label = /host/i.test(raw.reason || "") ? "Waiting for host" : "Waiting for Discord";
+  return { state: "waiting", tone: "waiting", label, reason: raw.reason, isError: false };
+}
 
-  const reason = anyOn ? view.reason : null;
+function renderStatus(status, enabled) {
+  const view = statusView(status, enabled);
+  bridgeEl.hidden = false;
+  bridgeEl.textContent = view.label;
+  bridgeEl.dataset.state = view.state;
+  bridgeEl.dataset.tone = view.tone;
+
+  const reason = view.reason;
   reasonEl.hidden = !reason;
   reasonEl.textContent = reason || "";
   reasonEl.setAttribute("role", view.isError ? "alert" : "status");
@@ -95,14 +112,18 @@ async function render() {
   const map = stored[ENABLED_KEY];
   const enabled = {};
   for (const source of SOURCES) enabled[source] = resolveEnabled(map, source);
-  const fallback = stored[STATUS_KEY] || {};
-  renderStatus(await readStatus(fallback), enabled);
+  const cached = stored[STATUS_KEY] || {};
+  renderStatus(cached, enabled);
+  renderStatus(await readStatus(cached), enabled);
 }
 
 for (const [source, toggle] of toggles) {
   if (!toggle) continue;
   toggle.addEventListener("change", async () => {
     const next = toggle.checked;
+    bridgeEl.textContent = next ? "Starting" : "Off";
+    bridgeEl.dataset.state = next ? "starting" : "off";
+    bridgeEl.dataset.tone = next ? "starting" : "off";
     try {
       const stored = (await chrome.storage.local.get([ENABLED_KEY])) || {};
       const map = { ...stored[ENABLED_KEY] };

@@ -169,3 +169,39 @@ test("a stale read without a measured playhead gains no timestamps and changes n
   fx.flushTimers();
   assert.equal(spanOf(fx.activity()), 1088, "the remembered total is still the outgoing total");
 });
+
+test("an ad total of 6 cannot poison the following 274 s track at position 50", async () => {
+  const fx = fakeChrome({});
+  await fx.start();
+
+  fx.feed({ duration: 6, position: 0 });
+  assert.equal(spanOf(fx.activity()), 6, "the ad sample is timed on its own");
+  assert.equal(fx.state.local[TOTALS_KEY][KEY].total, 6, "the ad total poisons the cache");
+
+  fx.feed({ duration: 274, position: 50 });
+  fx.clock.t += 1010;
+  fx.flushTimers();
+  const activity = fx.activity();
+  assert.equal(spanOf(activity), 274, "the real track total wins over the ad");
+  assert.equal(
+    activity.timestamps.start,
+    Math.floor(BASE / 1000) - 50,
+    "the start stays aligned to the measured position"
+  );
+});
+
+test("a legitimate short track keeps its credited total when the head passes it", async () => {
+  const fx = fakeChrome({
+    [KEY]: { total: 30, at: BASE - 1000, plays: 1, title: "Song Name", channel: "An Artist" },
+  });
+  await fx.start();
+
+  fx.feed({ duration: null, position: 10 });
+  assert.equal(spanOf(fx.activity()), 30, "the credited short track is timed");
+
+  fx.feed({ duration: 274, position: 50 });
+  fx.clock.t += 1010;
+  fx.flushTimers();
+  assert.equal(spanOf(fx.activity()), 30, "a mid-play changed total stays unowned");
+  assert.equal(fx.state.local[TOTALS_KEY][KEY].total, 30, "the credited total stays in the cache");
+});

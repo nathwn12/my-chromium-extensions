@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Audio Normalizer Settings</title>
+  <link rel="stylesheet" href="ui-kit/tokens.css" />
+  <link rel="stylesheet" href="ui-kit/components.css" />
+  <style>
+    :root { --accent: #F0A63C; }
+
+    .card h2 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .diagnostics .field textarea {
+      min-height: 220px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <main class="options">
+    <header>
+      <a class="back" href="popup.html" aria-label="Back" title="Back">&#8592;</a>
+      <h1 class="settings-title">Settings</h1>
+    </header>
+    <section class="card">
+      <h2>About</h2>
+      <p class="detail">Audio is normalized locally. Site choices stay in this browser.</p>
+    </section>
+    <section class="card diagnostics">
+      <h2>Diagnostics</h2>
+      <p class="detail">Debug mode is off by default. It records the last 500 events.</p>
+      <label class="toggle" for="debug-toggle">
+        <input type="checkbox" id="debug-toggle" role="switch">
+        <span>Debug mode</span>
+      </label>
+      <button type="button" id="copy-log" class="btn">Copy log</button>
+      <div class="field">
+        <textarea id="debug-log" readonly aria-label="Debug log" spellcheck="false"></textarea>
+      </div>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

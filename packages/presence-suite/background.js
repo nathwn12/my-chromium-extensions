@@ -20,6 +20,10 @@ import {
   CLOCK_MINIMAL,
   DEFAULT_CLIENT_ID,
   DEFAULT_TRANSPORT,
+  DEBUG_KEY,
+  DEBUG_LOG_KEY,
+  DEBUG_LOG_MAX,
+  DEBUG_LOG_VIEW,
   clientIdKey,
   clientIdToPersist,
   ENABLED_KEY,
@@ -84,6 +88,7 @@ export const LISTEN_PERSIST_INTERVAL_MS = 5000;
  * content script's FRESH_POSITION_SECONDS hold-gate evidence.
  */
 export const FRESH_POSITION_SECONDS = 2;
+export const MIN_HANDOVER_TOTAL_SECONDS = 10;
 /**
  * Cap on remembered totals; least recently remembered entries go first.
  * ~80 bytes per entry x 1000 = ~80 KB against chrome.storage.local's 10 MB
@@ -300,6 +305,7 @@ export function createWorker({
   const tabs = new Map(SOURCES.map((source) => [source, new Map()]));
   const enabled = enabledMap(null);
   let settings = resolveSettings(null);
+  let debugTiming = false;
   let clientIds = {};
   /**
    * storage.local[LISTEN_SESSION_KEY] is the authority for the minimal clock.
@@ -321,6 +327,9 @@ export function createWorker({
   let port = null;
   let disconnectHandler = null;
   let sequence = 0;
+  let debugSeq = 0;
+  const debugRequests = new Map();
+  let debugWrites = Promise.resolve();
   let limiter = null;
   let bridgeState = BRIDGE.IDLE;
   let availability = AVAILABILITY.UNKNOWN;
@@ -388,6 +397,59 @@ export function createWorker({
       if (api.storage?.local) writes.push(api.storage.local.set({ [STATUS_KEY]: payload }));
     } catch (_) {}
     for (const write of writes) if (write && typeof write.catch === "function") write.catch(() => {});
+  }
+
+  function finiteStamp(value) {
+    if (value === null || value === undefined || value === "") return undefined;
+    const stamp = Number(value);
+    return Number.isFinite(stamp) ? stamp : undefined;
+  }
+
+  function appendDebug(entry) {
+    if (!debugTiming || !api.storage?.local) return;
+    if (!entry || typeof entry !== "object" || !Number.isFinite(Number(entry.ts))) return;
+    debugWrites = debugWrites.then(async () => {
+      if (!debugTiming) return;
+      let stored = null;
+      try { stored = await api.storage.local.get(DEBUG_LOG_KEY); } catch { return; }
+      const raw = stored ? stored[DEBUG_LOG_KEY] : null;
+      const lines = Array.isArray(raw) ? raw.slice(-(DEBUG_LOG_MAX - 1)) : [];
+      lines.push(entry);
+      try { await api.storage.local.set({ [DEBUG_LOG_KEY]: lines }); } catch {}
+    }).catch(() => {});
+  }
+
+  function receiveDebug(message) {
+    if (!debugTiming || !message || typeof message !== "object") return;
+    const entry = { ts: now(), hop: "background.receive", cmd: message.t };
+    const stamp = finiteStamp(message.state ? message.state.at : undefined);
+    if (stamp !== undefined) entry.sentAt = stamp;
+    appendDebug(entry);
+  }
+
+  function requestDebugLog(message, sendResponse) {
+    const reply = (value) => { if (typeof sendResponse === "function") sendResponse(value); };
+    if (!port) { reply({ ok: false, error: "Native host unavailable" }); return true; }
+    const id = "debug:" + (++debugSeq);
+    const limit = Number.isInteger(message.limit)
+      ? Math.min(DEBUG_LOG_VIEW, Math.max(1, message.limit))
+      : DEBUG_LOG_VIEW;
+    const timer = schedule(() => {
+      const pending = debugRequests.get(id);
+      if (!pending) return;
+      debugRequests.delete(id);
+      pending.reply({ ok: false, error: "Native host did not answer" });
+    }, 2000);
+    debugRequests.set(id, { reply, timer });
+    if (!post({ t: "debug-log", id, limit })) {
+      const pending = debugRequests.get(id);
+      debugRequests.delete(id);
+      if (pending) {
+        cancel(pending.timer);
+        pending.reply({ ok: false, error: "Native host unavailable" });
+      }
+    }
+    return true;
   }
 
   function setBridge(state, nextDetail = null, extra = {}) {
@@ -500,6 +562,11 @@ export function createWorker({
     try { dying.onMessage.removeListener(onNativeMessage); } catch (_) {}
     try { dying.onDisconnect.removeListener(handler); } catch (_) {}
     try { dying.disconnect(); } catch (_) {}
+    for (const [id, pending] of debugRequests) {
+      cancel(pending.timer);
+      pending.reply({ ok: false, error: "Native host unavailable" });
+      debugRequests.delete(id);
+    }
   }
 
   function post(message) {
@@ -535,6 +602,19 @@ export function createWorker({
 
   function onNativeMessage(message) {
     if (!message || typeof message !== "object") return;
+    if (message.t === "debug-log") {
+      const pending = debugRequests.get(message.id);
+      if (!pending) return;
+      debugRequests.delete(message.id);
+      cancel(pending.timer);
+      if (message.ok) {
+        pending.reply({ ok: true, lines: Array.isArray(message.lines) ? message.lines : [] });
+      } else {
+        const error = typeof message.error === "string" && message.error ? message.error : "Host log unavailable";
+        pending.reply({ ok: false, error });
+      }
+      return;
+    }
     if (message.t === "status") {
       if (message.sources && typeof message.sources === "object") hostSources = message.sources;
       const next = bridgeStatusOf(
@@ -621,7 +701,9 @@ export function createWorker({
       limiter = createCoalescingLimiter({
         send: (payload) => {
           const id = payload.source + ":" + (++sequence);
-          post({ t: "activity", source: payload.source, id, activity: payload.activity });
+          const sentAt = now();
+          post({ t: "activity", source: payload.source, id, activity: payload.activity, sentAt, debug: debugTiming });
+          if (debugTiming) appendDebug({ ts: sentAt, hop: "background.hostSend", cmd: "SET_ACTIVITY", nonce: id, sentAt });
         },
         now,
         schedule,
@@ -957,14 +1039,20 @@ export function createWorker({
     if (!(Number.isFinite(live) && live > 0)) return true;
     if (!(Number.isFinite(cachedTotal) && cachedTotal > 0)) return true;
     if (Math.abs(cachedTotal - live) <= 0.5) return true;
+    const raw = state.position;
+    const position = Number(raw);
+    const measured = raw !== null && raw !== undefined && raw !== "" && Number.isFinite(position);
+    if (
+      source === SOURCE_YOUTUBE_MUSIC &&
+      measured && cachedTotal < MIN_HANDOVER_TOTAL_SECONDS &&
+      position > cachedTotal + 0.5 && live >= position &&
+      Boolean(confirmedYoutubeId(state))
+    ) return true;
     if (lastTimed.get(source) === key) return false;
     const coherent = source === SOURCE_YOUTUBE_MUSIC
       ? Boolean(confirmedYoutubeId(state))
       : Boolean(key);
     if (!coherent) return false;
-    const raw = state.position;
-    const position = Number(raw);
-    const measured = raw !== null && raw !== undefined && raw !== "" && Number.isFinite(position);
     return measured && position >= 0 && position <= FRESH_POSITION_SECONDS;
   }
 
@@ -1386,6 +1474,10 @@ export function createWorker({
         persist();
       }
     }
+    if (changes[DEBUG_KEY]) {
+      debugTiming = changes[DEBUG_KEY].newValue === true;
+      if (port) post({ t: "debug", debug: debugTiming });
+    }
     let idsChanged = false;
     for (const source of SOURCES) {
       const key = clientIdKey(source);
@@ -1402,14 +1494,21 @@ export function createWorker({
     if (!message || typeof message !== "object") return false;
     switch (message.t) {
       case "presence-state":
+        receiveDebug(message);
         handleState(message, sender);
         return false;
       case "presence-gone":
+        receiveDebug(message);
         handleGone(message, sender);
         return false;
       case "presence-get-status":
         if (typeof sendResponse === "function") sendResponse(status());
         return false;
+      case "presence-debug-report":
+        if (debugTiming && message.entry && typeof message.entry === "object") appendDebug(message.entry);
+        return false;
+      case "presence-debug-log":
+        return requestDebugLog(message, sendResponse);
       default:
         return false;
     }
@@ -1427,13 +1526,14 @@ export function createWorker({
   async function loadConfig() {
     let stored = null;
     try {
-      stored = await api.storage.local.get([ENABLED_KEY, SETTINGS_KEY, ...SOURCES.map((source) => clientIdKey(source))]);
+      stored = await api.storage.local.get([ENABLED_KEY, SETTINGS_KEY, DEBUG_KEY, ...SOURCES.map((source) => clientIdKey(source))]);
     } catch (_) {
       stored = null;
     }
     const map = stored && stored[ENABLED_KEY];
     for (const source of SOURCES) enabled[source] = resolveEnabled(map, source);
     settings = resolveSettings(stored && stored[SETTINGS_KEY]);
+    debugTiming = Boolean(stored && stored[DEBUG_KEY] === true);
     clientIds = storedClientIds(stored);
   }
 
@@ -1520,7 +1620,7 @@ export function createWorker({
  */
 export function wire(worker, api) {
   api.runtime.onMessage.addListener((message, sender, sendResponse) =>
-    worker.handleMessage(message, sender, sendResponse)
+    worker.handleMessage(message, sender, sendResponse) === true
   );
   if (api.tabs?.onRemoved) api.tabs.onRemoved.addListener((tabId) => worker.handleTabRemoved(tabId));
   if (api.tabs?.onActivated) {

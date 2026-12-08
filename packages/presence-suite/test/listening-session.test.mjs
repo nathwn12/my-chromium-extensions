@@ -15,6 +15,7 @@ import {
 } from "../background.js";
 import {
   CLOCK_DETAILED,
+  CLOCK_MINIMAL,
   LISTEN_SESSION_KEY,
   SETTINGS_KEY,
   SOURCE_CRUNCHY,
@@ -26,10 +27,12 @@ const BASE = 1_700_000_000_000;
 const SEC = Math.floor(BASE / 1000);
 const WATCH = "https://music.youtube.com/watch?v=abc12345678";
 const OTHER = "https://music.youtube.com/watch?v=bbbbbbbbbbb";
+const MINIMAL_SETTINGS = { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true };
+const DETAILED_SETTINGS = { clock: CLOCK_DETAILED, listenButton: true, albumButton: true };
 
 function fakeChrome(t = BASE) {
   const clock = { t };
-  const state = { local: {}, session: {} };
+  const state = { local: { [SETTINGS_KEY]: { ...MINIMAL_SETTINGS } }, session: {} };
   const writes = [];
   const installed = [];
   const timers = [];
@@ -609,7 +612,7 @@ test("eight samples inside the interval write once; transitions write at once", 
 
 test("detailed mode posts a byte-identical pair regardless of the listening session", async () => {
   const fx = fakeChrome();
-  fx.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+  fx.state.local[SETTINGS_KEY] = DETAILED_SETTINGS;
   fx.state.local[LISTEN_SESSION_KEY] = {
     anchorMs: BASE - 100_000, lastSeenMs: BASE - 100_000, pausedAtMs: null,
   };
@@ -644,7 +647,7 @@ test("detailed mode posts a byte-identical pair regardless of the listening sess
   // one byte of the detailed card: its clock comes from the per-track total.
   for (const anchor of [null, { anchorMs: BASE, lastSeenMs: BASE, pausedAtMs: null }]) {
     const plain = fakeChrome();
-    plain.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+    plain.state.local[SETTINGS_KEY] = DETAILED_SETTINGS;
     if (anchor) plain.state.local[LISTEN_SESSION_KEY] = anchor;
     const plainWorker = await workerAt(plain);
     sendMusic(plainWorker, fixture);
@@ -656,7 +659,7 @@ test("detailed mode posts a byte-identical pair regardless of the listening sess
 });
 test("an extension update event leaves the listening anchor and mode setting untouched", async () => {
   const fx = fakeChrome();
-  fx.state.local[SETTINGS_KEY] = { clock: CLOCK_DETAILED };
+  fx.state.local[SETTINGS_KEY] = DETAILED_SETTINGS;
   fx.state.local[LISTEN_SESSION_KEY] = {
     anchorMs: BASE, lastSeenMs: BASE, pausedAtMs: null,
   };
@@ -676,7 +679,7 @@ test("an extension update event leaves the listening anchor and mode setting unt
   assert.equal(updates, 1, "the update event reached the registered listeners");
   assert.equal(afterStart.anchorMs, BASE, "the started worker owns the anchor");
   assert.deepEqual(stored(fx), afterStart, "an update never rewrites or clears the anchor");
-  assert.deepEqual(fx.state.local[SETTINGS_KEY], { clock: CLOCK_DETAILED }, "the mode setting survives");
+  assert.deepEqual(fx.state.local[SETTINGS_KEY], DETAILED_SETTINGS, "the mode setting survives");
   assert.equal(keyWrites(), before, "no install handler wrote either key");
 });
 

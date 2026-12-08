@@ -463,7 +463,7 @@ test("rapid skips publish at most eight times per 20 s, newest wins", async () =
   assert.equal(flushed.at(-1).activity.status_display_type, 1);
 });
 
-test("at 1.5x the anchor is biased half an interval earlier", async () => {
+test("at 1.5x the outgoing start re-anchors on the player event", async () => {
   const { chrome, clock, port } = await boot();
   connect(port);
   clock.advance(500);
@@ -473,10 +473,8 @@ test("at 1.5x the anchor is biased half an interval earlier", async () => {
   assert.equal(rateBiasMs({ playbackRate: 1.5 }), -625, "half of 2500 ms, negated for a faster rate");
   const frame = activities(port).at(-1);
   const unbiased = Math.floor(sample / 1000) - 10;
-  const biased = Math.floor((sample - 625) / 1000) - 10;
-  assert.equal(frame.activity.timestamps.start, biased, "the builder sees sample - 625 ms");
-  assert.equal(biased - unbiased, -1, "625 ms earlier crosses one whole second here");
-  assert.equal(frame.activity.timestamps.end, biased + 200, "the span stays the real duration");
+  assert.equal(frame.activity.timestamps.start, unbiased, "the builder strips the worker's bias");
+  assert.equal(frame.activity.timestamps.end, unbiased + 137, "the end covers the wall time left at 1.50x");
 });
 
 test("at 1x the anchor carries no bias", async () => {
@@ -496,7 +494,7 @@ test("at 1x the anchor carries no bias", async () => {
   );
 });
 
-test("at 0.75x the anchor is biased later", async () => {
+test("at 0.75x the outgoing start re-anchors on the player event", async () => {
   const { chrome, clock, port } = await boot();
   connect(port);
   clock.advance(800);
@@ -505,10 +503,8 @@ test("at 0.75x the anchor is biased later", async () => {
   const sample = BASE + 800;
   assert.equal(rateBiasMs({ playbackRate: 0.75 }), 312.5, "a slower rate biases forward");
   const unbiased = Math.floor(sample / 1000) - 10;
-  const biased = Math.floor((sample + 312.5) / 1000) - 10;
   const frame = activities(port).at(-1);
-  assert.equal(frame.activity.timestamps.start, biased);
-  assert.ok(frame.activity.timestamps.start > unbiased, "a slower rate starts later");
+  assert.equal(frame.activity.timestamps.start, unbiased, "the builder strips the worker's bias");
 });
 
 test("at 1x the worker's whole outgoing frame is byte-identical", async () => {
@@ -541,22 +537,22 @@ test("at a non-1x rate the end keeps the real duration and the start stays biase
   const start = Math.floor((BASE + 123 + 375) / 1000) - 10;
   const frame = activities(port).at(-1).activity;
   assert.equal(frame.timestamps.start, start, "elapsed stays biased toward the truth");
-  assert.equal(frame.timestamps.end, start + 200, "3:20 stays 3:20 at 0.70x");
+  assert.equal(frame.timestamps.end, start + 282, "the end covers the wall time left at 0.70x");
 });
 
-test("the total span stays 3:27 at 0.70x, 1x and 1.30x", async () => {
-  for (const rate of [0.7, 1, 1.3]) {
+test("the end tracks the real track end at 0.70x, 1x and 1.30x", async () => {
+  for (const [rate, span] of [[0.7, 292], [1, 207], [1.3, 162]]) {
     const { chrome, clock, port } = await boot();
     connect(port);
     clock.advance(123);
     sendState(chrome, 1, musicState({ duration: 207, position: 10, playbackRate: rate }));
     const { start, end } = activities(port).at(-1).activity.timestamps;
-    assert.equal(end - start, 207, `duration must read 3:27 at ${rate}x, not a rate-scaled remainder`);
+    assert.equal(end - start, span, `the wall span must match the track end at ${rate}x`);
   }
 });
 
-test("elapsed follows the media position while playback advances at 0.70x, 1x and 1.30x", async () => {
-  for (const [rate, bias] of [[0.7, 375], [1, 0], [1.3, -375]]) {
+test("elapsed and the remaining wall span follow playback at 0.70x, 1x and 1.30x", async () => {
+  for (const [rate, span] of [[0.7, 290], [1, 207], [1.3, 163]]) {
     const { chrome, clock, port } = await boot();
     connect(port);
     clock.advance(123);
@@ -568,27 +564,27 @@ test("elapsed follows the media position while playback advances at 0.70x, 1x an
 
     const sample = BASE + 123 + wallGap;
     const { start, end } = activities(port).at(-1).activity.timestamps;
-    assert.equal(end - start, 207, `span stays 3:27 while ${rate}x playback advances`);
+    assert.equal(end - start, span, `the wall span follows playback at ${rate}x`);
     assert.equal(
-      Math.floor((sample + bias) / 1000) - start,
+      Math.floor(sample / 1000) - start,
       Math.floor(position),
       `elapsed tracks the real position at ${rate}x`
     );
   }
 });
 
-test("a seek re-anchors elapsed at non-1x without stretching the span", async () => {
+test("a seek re-anchors elapsed at non-1x and follows the remaining wall span", async () => {
   const { chrome, clock, port } = await boot();
   connect(port);
   clock.advance(123);
   sendState(chrome, 1, musicState({ duration: 207, position: 10, playbackRate: 1.3 }));
   const before = activities(port).at(-1).activity.timestamps;
-  assert.equal(before.end - before.start, 207);
+  assert.equal(before.end - before.start, 162);
 
   clock.advance(2600);
   sendState(chrome, 1, musicState({ duration: 207, position: 150, playbackRate: 1.3 }));
   const after = activities(port).at(-1).activity.timestamps;
-  assert.equal(after.end - after.start, 207, "a seek does not change the total");
+  assert.equal(after.end - after.start, 194, "a seek keeps the remaining wall span");
   const sample = BASE + 123 + 2600;
   assert.equal(Math.floor((sample - 375) / 1000) - after.start, 150, "elapsed jumps to the seeked position");
   assert.ok(after.start < before.start, "a forward seek moves start earlier");
@@ -609,12 +605,12 @@ test("pause drops the timer and play restores the 3:27 span", async () => {
   clock.advance(2600);
   sendState(chrome, 1, musicState({ duration: 207, position: 12, playbackRate: 0.7 }));
   const resumed = activities(port).at(-1).activity.timestamps;
-  assert.equal(resumed.end - resumed.start, 207, "resuming keeps 3:27");
+  assert.equal(resumed.end - resumed.start, 291, "resuming keeps the remaining wall span");
   const sample = BASE + 123 + 5200;
   assert.equal(Math.floor((sample + 375) / 1000) - resumed.start, 12, "resuming re-anchors to the live position");
 });
 
-test("a rate change mid-track keeps 3:27 and flips the bias with the rate", async () => {
+test("a rate change mid-track re-anchors elapsed and follows the remaining wall span", async () => {
   const { chrome, clock, port } = await boot();
   connect(port);
   clock.advance(123);
@@ -626,25 +622,25 @@ test("a rate change mid-track keeps 3:27 and flips the bias with the rate", asyn
   clock.advance(3000);
   sendState(chrome, 1, musicState({ duration: 207, position: 53.9, playbackRate: 1.3 }));
   const fast = activities(port).at(-1).activity.timestamps;
-  assert.equal(fast.end - fast.start, 207, "1.30x does not change the total");
-  assert.ok(fast.start < Math.floor((BASE + 3123) / 1000) - 53, "a faster rate biases elapsed ahead");
+  assert.equal(fast.end - fast.start, 171, "1.30x shortens the remaining wall span");
+  assert.equal(fast.start, Math.floor((BASE + 3123) / 1000) - 53, "a faster rate re-anchors on the event");
 
   clock.advance(2800);
   sendState(chrome, 1, musicState({ duration: 207, position: 56, playbackRate: 0.7 }));
   const slow = activities(port).at(-1).activity.timestamps;
-  assert.equal(slow.end - slow.start, 207, "0.70x does not change the total");
-  assert.ok(slow.start > Math.floor((BASE + 5923) / 1000) - 56, "a slower rate biases elapsed behind");
+  assert.equal(slow.end - slow.start, 272, "0.70x lengthens the remaining wall span");
+  assert.equal(slow.start, Math.floor((BASE + 5923) / 1000) - 56, "a slower rate re-anchors on the event");
 });
 
 test("a track at position zero reads 0:00 at every rate", async () => {
-  for (const rate of [0.7, 1, 1.3]) {
+  for (const [rate, span] of [[0.7, 296], [1, 207], [1.3, 160]]) {
     const { chrome, clock, port } = await boot();
     connect(port);
     clock.advance(123);
     sendState(chrome, 1, musicState({ duration: 207, position: 0, playbackRate: rate }));
     const sample = BASE + 123;
     const { start, end } = activities(port).at(-1).activity.timestamps;
-    assert.equal(end - start, 207);
+    assert.equal(end - start, span, `the full wall span at ${rate}x`);
     assert.equal(Math.floor(sample / 1000) - start, 0, `elapsed starts at zero at ${rate}x`);
   }
 });
@@ -714,8 +710,8 @@ test("a track change at 1.5x still publishes at once", async () => {
   assert.equal(frames.at(-1).activity.details, "Next Song");
   assert.equal(
     frames.at(-1).activity.timestamps.start,
-    Math.floor((BASE + 1500 - 625) / 1000) - 10,
-    "the urgent send carries the same bias"
+    Math.floor((BASE + 1500) / 1000) - 10,
+    "the urgent send re-anchors on the player event"
   );
 });
 
@@ -1204,6 +1200,20 @@ test("a future-dated sample falls back to the stored instant, not to the clock",
   );
 });
 
+test("a worker sample stamped 3 s ahead never publishes a future start", async () => {
+  const { chrome, clock, port } = await boot();
+  connect(port);
+  clock.advance(123);
+  sendState(chrome, 1, musicState({ position: 40, at: BASE + 123 + 3000 }));
+  const frames = activities(port);
+  assert.equal(frames.length, 1);
+  assert.equal(
+    frames[0].activity.timestamps.start,
+    Math.floor((BASE + 123) / 1000) - 40,
+    "a future stamp inside the 5 s window must not move the start ahead"
+  );
+});
+
 test("the same sample rebuilt 45 s later is byte-identical", async () => {
   const { chrome, clock, worker, port } = await boot();
   connect(port);
@@ -1224,6 +1234,14 @@ test("sampleAt refuses a sample instant from the future", () => {
   assert.equal(sampleAt({ state: { at: BASE - 1000 }, at: BASE }, BASE), BASE - 1000);
   assert.equal(sampleAt({ state: {}, at: BASE }, BASE), BASE);
   assert.equal(sampleAt({ state: {} }, BASE), BASE);
+});
+
+test("sampleAt rejects a future stamp inside the 5 s skew window", () => {
+  assert.equal(sampleAt({ state: { at: BASE + 1 }, at: BASE }, BASE), BASE);
+  assert.equal(sampleAt({ state: { at: BASE + 3000 }, at: BASE }, BASE), BASE);
+  assert.equal(sampleAt({ state: { at: BASE + 5000 }, at: BASE }, BASE), BASE);
+  assert.equal(sampleAt({ state: { at: BASE - 5000 }, at: BASE }, BASE), BASE - 5000);
+  assert.equal(sampleAt({ state: { at: BASE - 60_000 }, at: BASE }, BASE), BASE - 60_000);
 });
 
 test("sampleAt takes the state's own stamp, else the report time", () => {

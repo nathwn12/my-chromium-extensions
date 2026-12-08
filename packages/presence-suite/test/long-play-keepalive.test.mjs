@@ -14,7 +14,9 @@ import {
   wire,
 } from "../background.js";
 import {
+  CLOCK_MINIMAL,
   LISTEN_SESSION_KEY,
+  SETTINGS_KEY,
   SOURCE_YOUTUBE_MUSIC,
   TABS_KEY,
 } from "../config.js";
@@ -25,7 +27,7 @@ const WATCH = "https://music.youtube.com/watch?v=abcdefghijk";
 
 function fakeChrome(t = BASE, { session = {}, local = {}, audibleTabs = [] } = {}) {
   const clock = { t };
-  const state = { local: { ...local }, session: { ...session } };
+  const state = { local: { [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true }, ...local }, session: { ...session } };
   const listeners = { message: [], alarm: [] };
   const port = {
     posts: [],

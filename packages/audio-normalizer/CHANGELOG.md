@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.10] - 2026-12-08
+
+- Adopt the shared icon family: a three-bar level meter mark rendered as inline SVG in the popup.
+
+## [5.9.9] - 2026-12-08
+
+- Fix: the settings page links the vendored kit and keeps only page CSS.
+
+## [5.9.8] - 2026-12-08
+
+- Add: an off-by-default debug log on the settings page, with a cog in the popup.
+
+## [5.9.7] - 2026-12-08
+
+- Fix: a site that blocks the worklet module now falls back to bypass once and stops retrying.
+- Fix: the audio context is created and resumed only after a user gesture.
+- Fix: a closed context no longer receives node connects or resumes.
+
+## [5.9.6] - 2026-12-08
+
+- Fix: a bypass ramps the worklet trim to 0 dB and keeps the route warm for 30 ms.
+- Fix: a normal bypass no longer closes the audio context.
+
+## [5.9.5] - 2026-12-08
+
+### Fixed
+
+- Reloading an enabled tab no longer leaves its media muted.
+
+### Changed
+
+- Host registration now uses the global default for all sites.
+- The DSP loudness target is now -16 LUFS.
+
 ## [5.9.4] - 2026-12-06
 
 ## [5.9.3] - 2026-12-05

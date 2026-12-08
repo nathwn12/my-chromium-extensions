@@ -113,6 +113,15 @@ One command bumps every version source for one or more packages — `manifest.js
 
 `workflow_dispatch` is the only entry point; a hand-pushed tag starts nothing. `release.yml` creates the versioned tag at a verified main SHA with a green root-gate, publishes the release, reads it back and moves the stable `<package>` pointer last, refusing a backwards move. Bare version tags from the single-extension era stay as history. Download the zip asset from the release, unzip it anywhere and install the folder containing `manifest.json` as an unpacked extension — there is no store install.
 
+## Retired
+
+These packages are kept for history and existing installs. They are not active extensions:
+
+- [Crunchy Presence](packages/crunchy-presence/README.md) - superseded by Presence Suite.
+- [YouTube Music Presence](packages/youtube-music-presence/README.md) - superseded by Presence Suite.
+
+The support packages `ui-kit` and `native-core` are shared libraries, not extensions.
+
 ## Status
 
 **Experimental** - pre-release; interfaces may change.

@@ -27,6 +27,7 @@
     "ratechange"
   ];
   const URL_POLL_MS = 1000;
+  const DEBUG_KEY = "debugTiming";
   const SPA_SETTLE_MS = 300;
   const KEEPALIVE_MS = 30000;
   // A non-1x playhead drifts from the worker's send-time anchor between
@@ -43,6 +44,7 @@
   let pollTimer = null;
   let enabled = false;
   let enabledKnown = false;
+  let debugTiming = false;
   let bootReported = false;
   try {
     chrome.storage?.local?.get?.(["enabled"], (stored) => {
@@ -62,6 +64,8 @@
     });
   } catch {
   }
+
+  watchDebug();
 
   function startPoll() {
     if (!enabledKnown || !enabled || pollTimer !== null) return;
@@ -88,7 +92,33 @@
     startPoll();
   }
 
+  function debugReport(result, cmd) {
+    if (!debugTiming) return;
+    try {
+      chrome.runtime.sendMessage({
+        t: "presence-debug-report",
+        entry: { ts: Date.now(), hop: "content.report", cmd, ok: result === "sent", result },
+      }, () => void chrome.runtime.lastError);
+    } catch {
+    }
+  }
+
+  function watchDebug() {
+    try {
+      chrome.storage?.local?.get?.([DEBUG_KEY], (stored) => {
+        debugTiming = Boolean(stored && stored[DEBUG_KEY] === true);
+      });
+      chrome.storage?.onChanged?.addListener?.((changes, area) => {
+        if (area === "local" && changes && changes[DEBUG_KEY]) {
+          debugTiming = changes[DEBUG_KEY].newValue === true;
+        }
+      });
+    } catch {
+    }
+  }
+
   function send(message) {
+    debugReport("sent", message && message.t);
     try {
       chrome.runtime.sendMessage(message, () => void chrome.runtime.lastError);
     } catch {
@@ -130,6 +160,7 @@
     if (!enabled || settleTimer !== null) return;
     const state = extract();
     if (!informative(state)) {
+      debugReport("no-track", "presence-state");
       if (lastInformative) {
         lastInformative = false;
         lastVideo = null;

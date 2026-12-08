@@ -8,10 +8,12 @@
   const WORKLET_SUFFIX = '/audio/normalizer-worklet.js';
   const NAV_CHANNEL = 'tab-normalizer-v5';
   const NAV_SIGNAL = 'tn-spa-navigation';
+  const DEBUG_SIGNAL = 'tn-debug-event';
   const RECOVERY_BURST_MS = 250;
   const RECOVERY_BURST_COUNT = 6;
   const HOOK_GUARD_TIMEOUT_MS = 1500;
   const RESUME_TIMEOUT_MS = 400;
+  const BYPASS_RAMP_MS = 30;
   const INTERRUPTED_ERROR = 'Audio context interrupted. Resume playback to restore audio.';
   /** @type {Array<{ target: any, type: string, fn: any, options: any, keepOnStop?: boolean }>} */
   let trackedListeners = [];
@@ -123,8 +125,69 @@
    * @param {number} [ms]
    * @returns {Promise<void>}
    */
+  function hasPageGesture() {
+    try {
+      const activation = globalThis.navigator && globalThis.navigator.userActivation;
+      if (!activation) return true;
+      if (activation.isActive || activation.hasBeenActive) return true;
+    } catch {
+      return true;
+    }
+    return userGestureSeen;
+  }
+  function disarmGestureListeners() {
+    if (!gestureListenersArmed) return;
+    gestureListenersArmed = false;
+    for (const type of ['pointerdown', 'click', 'touchstart', 'keydown']) {
+      untrackListener(document, type, onPageGesture, undefined);
+    }
+  }
+  function onPageGesture() {
+    userGestureSeen = true;
+    disarmGestureListeners();
+    const waiters = gestureWaiters;
+    gestureWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+  function armGestureListeners() {
+    if (gestureListenersArmed || userGestureSeen || hasPageGesture()) return;
+    gestureListenersArmed = true;
+    for (const type of ['pointerdown', 'click', 'touchstart', 'keydown']) {
+      trackListener(document, type, onPageGesture, undefined, false);
+    }
+  }
+  function waitForPageGesture() {
+    if (hasPageGesture()) return Promise.resolve();
+    const startedAt = Date.now();
+    armGestureListeners();
+    return new Promise((resolve) => {
+      gestureWaiters.push(() => {
+        emitDebug({ type: 'gesture.wait', ms: Date.now() - startedAt });
+        resolve();
+      });
+    });
+  }
+  function releaseGestureWaiters() {
+    const waiters = gestureWaiters;
+    gestureWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+  function clearGestureResumeListeners() {
+    for (const entry of gestureResumeListeners) {
+      try { document.removeEventListener(entry.type, entry.fn); } catch {}
+    }
+    gestureResumeListeners = [];
+  }
+  function resumeContextOnGesture(context) {
+    if (!context || context.state === 'closed' || !hasPageGesture()) return;
+    void resumeWithTimeout(context, RESUME_TIMEOUT_MS);
+  }
+  function canWireSession(session) {
+    return !!session && !!session.context && session.context.state !== 'closed';
+  }
   function resumeWithTimeout(context, ms = RESUME_TIMEOUT_MS) {
-    if (!context || typeof context.resume !== 'function') return Promise.resolve();
+    if (!context || context.state === 'closed' || !hasPageGesture()
+      || typeof context.resume !== 'function') return Promise.resolve();
     const timeoutMs = Number.isFinite(ms) ? ms : RESUME_TIMEOUT_MS;
     return Promise.race([
       Promise.resolve()
@@ -142,6 +205,7 @@
       try {
         if (session.mediaElements.size === 0) continue;
         if (session.context.state === 'suspended'
+          && hasPageGesture()
           && typeof session.context.resume === 'function') {
           void resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
         }
@@ -252,6 +316,14 @@
   let recoveryBurstTimer = null;
   let recoveryBurstRemaining = 0;
   let recoveryBurstRunning = false;
+  let userGestureSeen = false;
+  let gestureListenersArmed = false;
+  /** @type {Array<() => void>} */
+  let gestureWaiters = [];
+  /** @type {Array<{ type: string, fn: any }>} */
+  let gestureResumeListeners = [];
+  let workletModuleUnavailable = false;
+  let workletFailureReported = false;
 
   const elementProgramGenerations = new WeakMap();
   const elementSources = new WeakMap();
@@ -272,6 +344,7 @@
     gainDb: 0,
     lastError: '',
     stopped: false,
+    debugMode: false,
   };
 
   if (globalThis.__tabNormalizerFrameGate?.excluded === true) {
@@ -285,6 +358,27 @@
   } catch {}
 
 
+  function emitDebug(event) {
+    if (!state.debugMode) return;
+    try {
+      window.postMessage({ channel: NAV_CHANNEL, type: DEBUG_SIGNAL, event }, '*');
+    } catch {}
+  }
+
+  function debugErrorCode(message) {
+    const text = String(message || '');
+    if (/Invalid worklet URL/i.test(text)) return 'WORKLET_URL';
+    if (/Worklet unavailable/i.test(text)) return 'WORKLET_OFFLINE';
+    if (/processor error/i.test(text)) return 'PROCESSOR';
+    if (/AudioWorkletNode creation failed/i.test(text)) return 'WORKLET_NODE';
+    if (/closed/i.test(text)) return 'CONTEXT_CLOSED';
+    if (/interrupted/i.test(text)) return 'CONTEXT_INTERRUPTED';
+    if (/suspended/i.test(text)) return 'CONTEXT_SUSPENDED';
+    if (/Attach media failed/i.test(text)) return 'ATTACH';
+    if (/Bootstrap failed/i.test(text)) return 'BOOTSTRAP';
+    return 'ERROR';
+  }
+
   function tnDispatch(action, payload) {
     if (action === 'start') {
       start(payload || null);
@@ -292,6 +386,10 @@
     }
     if (action === 'setGain') {
       setGain(payload && payload.gainDb);
+      return status();
+    }
+    if (action === 'setDebug') {
+      state.debugMode = Boolean(payload && payload.debug);
       return status();
     }
     if (action === 'status') return status();
@@ -438,6 +536,7 @@
     state.stopped = false;
     if (nextState && typeof nextState === 'object') {
       state.gainDb = normalizeGainDb(nextState.gainDb);
+      state.debugMode = Boolean(nextState.debug);
     }
     const resolvedUrl = ensureWorkletUrl(
       nextState && typeof nextState === 'object' ? nextState.workletUrl : null,
@@ -449,6 +548,7 @@
     state.active = true;
     state.gainDb = normalizeGainDb(state.gainDb);
     state.lastError = '';
+    armGestureListeners();
     bindLifecycleListeners();
 
     if (!mediaSessions.has(document) && !mediaSessionPromise) {
@@ -470,7 +570,7 @@
       console.error('[hook] bootstrap failed:', e);
       setError(`Bootstrap failed: ${e.message || e}`);
     }
-    attachExistingMediaElements();
+    attachExistingMediaElements(true);
     rewatchAttachedMediaElements();
     routeSessions();
     updateSessionGains();
@@ -494,6 +594,9 @@
     if (!state.active) return;
     state.active = false;
     state.stopped = true;
+    disarmGestureListeners();
+    releaseGestureWaiters();
+    clearGestureResumeListeners();
     activeProgramElements.clear();
     pendingProgramSwitch = false;
     if (programSwitchTimer) {
@@ -699,6 +802,7 @@
     AudioNode.prototype.__tnConnect = true;
 
     AudioNode.prototype.connect = function (dest, out = undefined, inp = undefined) {
+      if (this.context && this.context.state === 'closed') return dest;
       if (!state.internalWiring && state.active && this.context && dest === this.context.destination) {
         const s = ensureContextSession(this.context);
         if (s) return originalConnect.call(this, s.inputNode, out, inp);
@@ -893,9 +997,9 @@
     } catch {}
   }
 
-  function attachExistingMediaElements() {
+  function attachExistingMediaElements(quiet = false) {
     for (const media of document.querySelectorAll('audio, video')) {
-      void attachMediaElement(media);
+      void attachMediaElement(media, quiet);
     }
     scanShadowRoots();
   }
@@ -940,6 +1044,10 @@
   async function createMediaSession() {
     /** @type {AudioContext|undefined} */
     let context;
+    if (!hasPageGesture()) {
+      await waitForPageGesture();
+      if (!state.active || state.stopped) return /** @type {*} */ (null);
+    }
     state.creatingContext = true;
     try {
       context = new AudioContext({ latencyHint: 'interactive' });
@@ -951,37 +1059,19 @@
 
     if (!context) return /** @type {*} */ (null);
 
-    console.log('[hook] AudioContext created, state:', context.state, 'sampleRate:', context.sampleRate);
-
-    const resumeOnInteraction = async () => {
-      try {
-        await context.resume();
-        console.log('[hook] AudioContext resumed on user interaction');
-      } catch {}
-      if (context.state === 'running') {
-        document.removeEventListener('click', resumeOnInteraction);
-        document.removeEventListener('touchstart', resumeOnInteraction);
-        document.removeEventListener('keydown', resumeOnInteraction);
-        document.removeEventListener('pointerdown', resumeOnInteraction);
-      }
-    };
-    document.addEventListener('click', resumeOnInteraction);
-    document.addEventListener('touchstart', resumeOnInteraction);
-    document.addEventListener('keydown', resumeOnInteraction);
-    document.addEventListener('pointerdown', resumeOnInteraction);
-    ensureAttachedResumeListeners();
-
-    await resumeWithTimeout(context, RESUME_TIMEOUT_MS);
-
-    if (context.state === 'running') {
-      document.removeEventListener('click', resumeOnInteraction);
-      document.removeEventListener('touchstart', resumeOnInteraction);
-      document.removeEventListener('keydown', resumeOnInteraction);
-      document.removeEventListener('pointerdown', resumeOnInteraction);
-    }
-
-    const session = createSession(context, 'media');
-    mediaSessions.set(document, session);
+    console.log('[hook] AudioContext created, state:', context.state, 'sampleRate:', context.sampleRate);    clearGestureResumeListeners();    const resumeOnGesture = () => {
+      clearGestureResumeListeners();
+      resumeContextOnGesture(context);
+    };    document.addEventListener('click', resumeOnGesture);    document.addEventListener('touchstart', resumeOnGesture);    document.addEventListener('keydown', resumeOnGesture);    document.addEventListener('pointerdown', resumeOnGesture);
+    gestureResumeListeners = [
+      { type: 'click', fn: resumeOnGesture },
+      { type: 'touchstart', fn: resumeOnGesture },
+      { type: 'keydown', fn: resumeOnGesture },
+      { type: 'pointerdown', fn: resumeOnGesture },
+    ];    ensureAttachedResumeListeners();    if (hasPageGesture() && context.state !== 'closed') {
+      await resumeWithTimeout(context, RESUME_TIMEOUT_MS);
+    }    if (context.state === 'running') {
+      clearGestureResumeListeners();    }    const session = createSession(context, 'media');    mediaSessions.set(document, session);
     sessions.add(session);
 
     if (state.active && session.readyResolved && !session.workletNode) {
@@ -1005,6 +1095,7 @@
     trackListener(context, 'statechange', () => {
       if (!sessions.has(session) || session.context !== context) return;
       if (!state.active) return;
+      emitDebug({ type: 'context.state', state: String(context.state) });
       if (context.state === 'closed') {
         setError('Audio context closed. Reconnecting…');
         teardownSession(session);
@@ -1037,12 +1128,14 @@
     const inputNode = context.createGain();
     const outputNode = context.createGain();
 
-    state.internalWiring = true;
-    try {
-      originalConnect.call(inputNode, outputNode);
-      originalConnect.call(outputNode, context.destination);
-    } finally {
-      state.internalWiring = false;
+    if (context.state !== 'closed') {
+      state.internalWiring = true;
+      try {
+        originalConnect.call(inputNode, outputNode);
+        originalConnect.call(outputNode, context.destination);
+      } finally {
+        state.internalWiring = false;
+      }
     }
 
     const session = {
@@ -1050,6 +1143,7 @@
       inputNode,
       outputNode,
       workletNode: null,
+      workletFailed: false,
       readyResolved: false,
       ready: null,
       sources: new Set(),
@@ -1064,25 +1158,50 @@
 
     watchSessionContext(session);
 
-    session.ready = context.audioWorklet
-      .addModule(WORKLET_URL || '')
-      .then(async () => {
-        console.log('[hook] worklet module loaded for context:', context.state);
-        if (context.state === 'closed') {
-          console.log('[hook] skipping worklet for closed context');
-          return;
-        }
-        await resumeWithTimeout(context, RESUME_TIMEOUT_MS);
-        session.readyResolved = true;
-        if (!state.active || session.workletNode) return;
-        attachWorklet(session);
-      })
-      .catch((e) => {
-        console.error('[hook] worklet module load failed:', e.message || e);
-        setError(`Worklet module load failed: ${e.message || e}`);
-      });
+    session.ready = Promise.resolve();
+    if (workletModuleUnavailable) {
+      session.workletFailed = true;
+      session.readyResolved = true;
+    } else {
+      session.ready = Promise.resolve()
+        .then(() => {
+          if (context.state === 'closed') return null;
+          return context.audioWorklet.addModule(WORKLET_URL || '');
+        })
+        .then(async (loaded) => {
+          if (loaded === null) return;
+          if (context.state === 'closed') {
+            session.workletFailed = true;
+            session.readyResolved = true;
+            return;
+          }
+          emitDebug({ type: 'worklet.load' });
+          if (hasPageGesture()) await resumeWithTimeout(context, RESUME_TIMEOUT_MS);
+          session.readyResolved = true;
+          if (!state.active || session.workletNode || session.workletFailed) return;
+          attachWorklet(session);
+        })
+        .catch((e) => {
+          recordWorkletFailure(session, e);
+        });
+    }
 
     return session;
+  }
+
+  function recordWorkletFailure(session, e) {
+    emitDebug({ type: 'worklet.fail' });
+    workletModuleUnavailable = true;
+    if (session) {
+      session.workletFailed = true;
+      session.readyResolved = true;
+    }
+    if (!workletFailureReported) {
+      workletFailureReported = true;
+      console.warn('[hook] worklet module unavailable; using bypass mode:', e && (e.message || e));
+      setError('Worklet unavailable. Audio passes through unprocessed.');
+    }
+    if (session && state.active && canWireSession(session)) bypassSession(session);
   }
 
   function routeSessions() {
@@ -1096,7 +1215,8 @@
   }
 
   function attachWorklet(session) {
-    if (!session || session.workletNode || !session.readyResolved || !state.active) return;
+    if (!session || session.workletNode || !session.readyResolved || !state.active
+      || session.workletFailed || workletModuleUnavailable || !canWireSession(session)) return;
 
     try {
       const workletNode = new AudioWorkletNode(session.context, 'loudness-normalizer', {
@@ -1108,10 +1228,16 @@
 
       workletNode.onprocessorerror = (e) => {
         console.error('[hook] worklet processor error:', e);
+        emitDebug({ type: 'worklet.fail' });
         try { session.inputNode.disconnect(workletNode); } catch {}
         try { workletNode.disconnect(session.outputNode); } catch {}
         try { session.inputNode.disconnect(session.outputNode); } catch {}
-        try { session.inputNode.connect(session.outputNode); } catch {}
+        if (canWireSession(session)) {
+          try { session.inputNode.connect(session.outputNode); } catch {}
+        } else {
+          teardownSession(session);
+          return;
+        }
         session.workletNode = null;
         session.processorFailures = (session.processorFailures || 0) + 1;
         setError('Audio processor error. Retrying…');
@@ -1137,6 +1263,7 @@
       reportStatus('HOOK_STATUS');
     } catch (e) {
       console.error('[hook] AudioWorkletNode creation failed:', e.message || e);
+      emitDebug({ type: 'worklet.fail' });
       console.log('[hook] audio will pass through unprocessed (bypass mode)');
       setError(`AudioWorkletNode creation failed: ${e.message || e}`);
     }
@@ -1144,6 +1271,10 @@
 
   function routeSession(session, workletNode) {
     if (!session || !workletNode) return;
+    if (!canWireSession(session)) {
+      teardownSession(session);
+      return;
+    }
 
     try { session.inputNode.disconnect(session.outputNode); } catch {}
     try { session.inputNode.disconnect(workletNode); } catch {}
@@ -1157,29 +1288,54 @@
       return;
     }
     session.workletNode = workletNode;
+    emitDebug({ type: 'route.select', route: 'worklet' });
+    emitDebug({ type: 'bypass.off' });
   }
 
   function bypassSession(session) {
-    if (!session) return;
+    if (!session || session.bypassRamping) return;
 
+    const workletNode = session.workletNode;
+    if (workletNode) {
+      session.bypassRamping = true;
+      try {
+        workletNode.port.postMessage({ type: 'set-gain-db', gainDb: 0 });
+      } catch {}
+      setTimeout(() => {
+        session.bypassRamping = false;
+        cutBypassRoute(session, workletNode);
+      }, BYPASS_RAMP_MS);
+      return;
+    }
+
+    cutBypassRoute(session, null);
+  }
+
+  function cutBypassRoute(session, workletNode) {
+    emitDebug({ type: 'route.select', route: 'bypass' });
+    emitDebug({ type: 'bypass.on' });
     try {
-      if (session.workletNode) {
-        session.inputNode.disconnect(session.workletNode);
-        session.workletNode.disconnect(session.outputNode);
+      if (workletNode) {
+        session.inputNode.disconnect(workletNode);
+        workletNode.disconnect(session.outputNode);
       }
     } catch {}
 
     try { session.inputNode.disconnect(session.outputNode); } catch {}
 
-    try {
-      session.inputNode.connect(session.outputNode);
-    } catch {}
-    try {
-      if (session.context.state === 'suspended'
-        && typeof session.context.resume === 'function') {
-        void resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
-      }
-    } catch {}
+    if (canWireSession(session)) {
+      try {
+        session.inputNode.connect(session.outputNode);
+      } catch {}
+      try {
+        if (state.active && session.context.state === 'suspended'
+          && typeof session.context.resume === 'function') {
+          void resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
+        }
+      } catch {}
+    } else {
+      teardownSession(session);
+    }
   }
 
   function updateSessionGains() {
@@ -1196,6 +1352,7 @@
 
   function updateSessionGain(session) {
     if (!session?.workletNode) return;
+    emitDebug({ type: 'trim.apply', db: state.gainDb });
     try {
       session.workletNode.port.postMessage({ type: 'set-gain-db', gainDb: state.gainDb });
     } catch {}
@@ -1362,7 +1519,7 @@
   }
 
   /** @param {any} mediaElement */
-  function armHookGuard(mediaElement) {
+  function armHookGuard(mediaElement, quiet = false) {
     if (mediaElement.__tnGuarding) return;
     guardedMediaElements.add(mediaElement);
     // A cached source means this element is already captured into WebAudio: muting it
@@ -1371,7 +1528,10 @@
     // Keep the guard/timer for reentrancy, but do not touch muted or its saved value.
     if (!mediaElement.__tnSource) {
       mediaElement.__tnGuardPrevMuted = mediaElement.muted;
-      mediaElement.muted = true;
+      if (!quiet) {
+        mediaElement.muted = true;
+        mediaElement.__tnGuardMuted = true;
+      }
     }
     mediaElement.__tnGuarding = true;
     mediaElement.__tnGuardTimer = trackTimeout(() => restoreHookGuard(mediaElement), HOOK_GUARD_TIMEOUT_MS);
@@ -1384,11 +1544,14 @@
       untrackTimeout(mediaElement.__tnGuardTimer);
       mediaElement.__tnGuardTimer = null;
     }
-    if (mediaElement.muted === true && mediaElement.__tnGuardPrevMuted !== undefined) {
+    if (mediaElement.__tnGuardMuted === true
+      && mediaElement.muted === true
+      && mediaElement.__tnGuardPrevMuted !== undefined) {
       mediaElement.muted = mediaElement.__tnGuardPrevMuted;
     }
     delete mediaElement.__tnGuarding;
     delete mediaElement.__tnGuardPrevMuted;
+    delete mediaElement.__tnGuardMuted;
     delete mediaElement.__tnGuardTimer;
     guardedMediaElements.delete(mediaElement);
   }
@@ -1462,7 +1625,7 @@
   }
 
   /** @param {any} mediaElement */
-  async function attachMediaElement(mediaElement) {
+  async function attachMediaElement(mediaElement, quiet = false) {
     if (!state.active || !isMediaElement(mediaElement) || mediaElement.__tnAttached) return;
     const cachedEntry = elementSources.get(mediaElement);
     const cachedSource = cachedEntry && cachedEntry.source
@@ -1471,11 +1634,11 @@
     if (cachedSource) {
       watchProgramBoundaries(mediaElement);
       if (/** @type {any} */ (mediaElement).__tnGuarding) return;
-      armHookGuard(mediaElement);
+      armHookGuard(mediaElement, quiet);
       try {
         const session = await ensureMediaSession();
-        await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
-        if (!state.active) {
+        if (session && canWireSession(session)) await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
+        if (!state.active || !session) {
           restoreHookGuard(mediaElement);
           return;
         }
@@ -1485,7 +1648,11 @@
           if (s && s.context && s.context.state !== 'closed' && s.inputNode) owner = s;
         } catch {}
         const target = (owner && owner.inputNode) || (session && session.inputNode);
-        try { if (target) cachedSource.connect(target); } catch {}
+        if (target && (!target.context || target.context.state !== 'closed')) {
+          try { cachedSource.connect(target); } catch {}
+        } else {
+          teardownSession(session);
+        }
         try {
           if (owner) {
             owner.sources.add(cachedSource);
@@ -1507,12 +1674,12 @@
     if (mediaElement.__tnWebAudio) return;
     watchProgramBoundaries(mediaElement);
     if (/** @type {any} */ (mediaElement).__tnGuarding) return;
-    armHookGuard(mediaElement);
+    armHookGuard(mediaElement, quiet);
 
     try {
       const session = await ensureMediaSession();
-      await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
-      if (!state.active) {
+      if (session && canWireSession(session)) await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
+      if (!state.active || !session) {
         restoreHookGuard(mediaElement);
         return;
       }
@@ -1534,7 +1701,14 @@
         } finally {
           state.internalWiring = false;
         }
-        try { source.connect(session.inputNode); } catch {}
+        if (canWireSession(session)) {
+          try { source.connect(session.inputNode); } catch {}
+        } else {
+          try { source.disconnect(); } catch {}
+          teardownSession(session);
+          restoreHookGuard(mediaElement);
+          return;
+        }
         try {
           /** @type {any} */ (mediaElement).__tnSource = source;
           elementSources.set(mediaElement, { source, session });
@@ -1571,7 +1745,7 @@
         continue;
       }
 
-      await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
+      if (canWireSession(session)) await resumeWithTimeout(session.context, RESUME_TIMEOUT_MS);
       if (session.context.state === 'running') {
         session.suspensionRecoveryPending = false;
       }
@@ -1581,7 +1755,7 @@
       }
     }
 
-    attachExistingMediaElements();
+    attachExistingMediaElements(true);
     routeSessions();
     reportStatus('HOOK_STATUS');
   }
@@ -1665,6 +1839,7 @@
 
   function setError(message) {
     state.lastError = String(message || 'Unknown normalizer error.');
+    emitDebug({ type: 'error', code: debugErrorCode(state.lastError) });
     reportStatus('HOOK_ERROR');
   }
 

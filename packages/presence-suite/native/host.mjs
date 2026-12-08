@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { DEFAULT_CLIENT_ID, SOURCE_META, resolveClientId } from "../config.js";
 import { ArRpcClient } from "./arrpc.mjs";
-import { DiscordIpcClient } from "./ipc.mjs";
+import { DiscordIpcClient, createTimingLog } from "./ipc.mjs";
 import { createDecoder, encodeMessage } from "./native-framing.mjs";
 
 export const HOST_VERSION = 1;
@@ -102,6 +102,7 @@ export function createHost({
   clientOptions = {},
   ipcOptions = {},
   clientId = DEFAULT_CLIENT_ID,
+  timing = createTimingLog(),
 } = {}) {
   let closed = false;
   let currentClientId = clientId;
@@ -194,6 +195,7 @@ export function createHost({
       clientId: entry.clientId ?? currentClientId,
       source,
       logger,
+      timing,
       onClose: (info) => onClientClose(source, entry, client, info),
     };
     client = transport === TRANSPORT.ARRPC
@@ -450,7 +452,22 @@ export function createHost({
     publish(null, null, "connecting");
   }
 
+  function handleDebugLog(message) {
+    const id = typeof message.id === "string" ? message.id : null;
+    try {
+      const limit = Number.isInteger(message.limit) ? message.limit : 200;
+      safeSend({ t: "debug-log", id, ok: true, lines: timing.read(limit) });
+    } catch (error) {
+      safeSend({ t: "debug-log", id, ok: false, error: String((error && error.message) || error) });
+    }
+    return Promise.resolve();
+  }
+
   function handleActivity(message) {
+    timing.setEnabled(message.debug === true);
+    if (message.debug === true) {
+      timing.receive(message.sentAt, typeof message.id === "string" ? message.id : null);
+    }
     const source = typeof message.source === "string" ? message.source : "";
     const id = typeof message.id === "string" ? message.id : "";
     const entry = sources.get(source);
@@ -491,6 +508,11 @@ export function createHost({
           return Promise.resolve();
         case "activity":
           return handleActivity(message);
+        case "debug":
+          timing.setEnabled(message.debug === true);
+          return Promise.resolve();
+        case "debug-log":
+          return handleDebugLog(message);
         case "ping":
           safeSend({ t: "pong" });
           return Promise.resolve();

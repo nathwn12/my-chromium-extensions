@@ -26,6 +26,15 @@ test("youtube activity: title and state hard-cap at 128 chars; short titles are 
   assert.equal(buildYoutube({ title: "A" }, NOW), null);
 });
 
+// Mutation: slice by UTF-16 code unit and leave a lone surrogate at the cap.
+test("youtube clamp truncates on code points, never splitting an emoji", () => {
+  const song = "A".repeat(126) + "😀😀";
+  assert.equal(clampYoutube(song), song, "128 code points stay intact");
+  const activity = buildYoutube({ title: "A".repeat(127) + "😀" }, NOW);
+  assert.equal(activity.details, "A".repeat(127) + "😀");
+  assert.equal(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(activity.details), true);
+});
+
 // Mutation: replace Math.floor(duration) with a rate-scaled duration for seconds.
 test("youtube activity: start/end maths at position 0 and mid-episode keep the real duration", () => {
   const base = { title: "Song", channel: "Artist", paused: false, duration: 240, at: NOW };
@@ -285,4 +294,50 @@ test("crunchy activity: artwork tooltip names the series, missing fields are omi
   assert.equal("assets" in bare, false, "no artwork means no assets");
   assert.equal("buttons" in bare, false, "no urls means no buttons");
   assert.equal("timestamps" in bare, false, "no finite position/duration means no timer");
+});
+
+test("youtube long tracks over 30 minutes publish elapsed time with no end", () => {
+  const activity = buildYoutube({
+    title: "Song",
+    channel: "Artist",
+    paused: false,
+    duration: 1801,
+    position: 900,
+    at: NOW,
+  }, NOW);
+  assert.deepEqual(activity.timestamps, { start: SEC - 900 });
+  assert.equal("end" in activity.timestamps, false);
+});
+
+test("youtube a slowed track re-anchors elapsed on the player event instant", () => {
+  const eventAt = NOW + 800;
+  const bias = 375;
+  const activity = buildYoutube({
+    title: "Song",
+    channel: "Artist",
+    paused: false,
+    duration: 207,
+    position: 10,
+    playbackRate: 0.7,
+    at: eventAt + bias,
+  }, eventAt + bias, { clock: CLOCK_DETAILED });
+  assert.equal(Math.floor(eventAt / 1000) - activity.timestamps.start, 10);
+  assert.equal(activity.timestamps.end - activity.timestamps.start, 295, "207 s at 0.7x lasts 295 wall seconds");
+});
+
+// Mutation: gate the pair against the biased now instead of the stripped anchor.
+test("youtube a slow rate near the end keeps its pair past the biased whole second", () => {
+  const eventAt = NOW + 800;
+  const biasedNow = eventAt + 500; // 0.6x uses the worker's +500 ms bias.
+  const activity = buildYoutube({
+    title: "Song",
+    channel: "Artist",
+    paused: false,
+    duration: 207,
+    position: 206.7,
+    playbackRate: 0.6,
+    at: biasedNow,
+  }, biasedNow, { clock: CLOCK_DETAILED });
+  assert.ok(activity.timestamps, "the pair survives the biased second boundary");
+  assert.equal(activity.timestamps.start, SEC - 206, "elapsed is still the player event's");
 });

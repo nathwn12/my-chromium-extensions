@@ -24,24 +24,30 @@
  * them, else absent. The title is never the tooltip.
  *
  * Timestamps are integer SECONDS on the wire: `start = floor(anchor/1000) -
- * floor(clamp(position))`, `end = start + floor(duration)`. A sample already at
- * the end (floor(clamp(position)) >= floor(duration)) is the repeat boundary:
- * its pair would end at or before the sample instant, which Discord renders as
- * an elapsed-only card, so the start rolls over to `floor(anchor/1000)`. A pair
- * that would still be empty or expired is omitted, as is a total under one
- * whole second. The span is the real duration at every playback rate. Discord's
- * timer counts wall time and carries no playback rate, so the worker biases the
- * elapsed reference before it gets here; stretching `end` would instead change
- * the displayed length of the track. Nothing is stamped unless the tab is
+ * floor(clamp(position))`, and `end = start + floor(clamp(position)) +
+ * ceil((duration - clamp(position)) / rate)` while the sample is inside the
+ * track. A rate within RATE_EPSILON of 1 uses rate 1, so a 1x frame keeps its
+ * whole-second span. At the repeat boundary (`floor(clamp(position)) >=
+ * floor(duration)`) the start rolls over to `floor(anchor/1000)` and the span
+ * is one whole loop at the current rate. An empty pair is omitted, as is a
+ * total under one whole second. A sample still inside the track keeps its pair
+ * even when a late rebuild sees `end <= nowSec`.
+ *
+ * Discord counts timer seconds in wall time and carries no playback rate, so
+ * this builder removes the worker's rate bias and anchors the stamp on the
+ * player event's own currentTime. Without the rate in `end`, the wall clock
+ * would reach it early and Discord would show a growing negative countdown;
+ * dividing the remaining content by the rate makes `end` land with the real
+ * track end. Nothing is stamped unless the tab is
  * playing with a finite position and a positive duration; `now` goes in as
  * milliseconds.
  *
  * The anchor is a property of the SAMPLE, never of the send. `now` is the
  * sample reference: the instant the position was sampled, always a stored
  * value on the caller's side — never a clock read taken at build time. A
- * finite `state.at` (the content script's own stamp) is used whenever it is
- * not more than 5 seconds ahead of that reference; otherwise — no stamp, a
- * junk stamp, or a stamp far in the future — the passed `now` is used.
+ * finite `state.at` (the content script's own stamp) is used only when it is
+ * at or before that reference. A future stamp is clamped to `now`, so the card
+ * never starts in the future; a junk stamp also falls back to `now`.
  * Discord renders elapsed time as `clientNow - start`, so anchoring to the
  * send instead would push `start` later by exactly the staleness: the bar
  * would lose the time since the last sample on every rebuild and snap back on
@@ -50,8 +56,8 @@
  * skip the resend.
  *
  * This function cannot enforce that contract: a caller that passes `Date.now()`
- * as `now` makes the "not more than 5 s ahead" guard relative to the rebuild
- * clock, so a rejected stamp falls back to a limit that moves every tick. The
+ * as `now` makes the future-stamp guard relative to the rebuild clock, so a
+ * rejected stamp falls back to a limit that moves every tick. The
  * worker therefore passes an instant it has stored (see `sampleAt` in
  * background.js); there is deliberately no second clock in here to paper over
  * a caller who does not.
@@ -72,7 +78,7 @@ import { SOURCE_META, SOURCE_YOUTUBE_MUSIC, sourceForUrl } from "./config.js";
 const MAX_TEXT = 128;
 const MAX_BUTTON_LABEL = 32;
 const MAX_BUTTON_URL = 512;
-/** A sample stamp this far ahead of `now` is still trusted, as clock skew. */
+/** A sample stamp this far ahead of the worker fallback is junk, not a sample. */
 export const SAMPLE_SKEW_MS = 5000;
 /**
  * A rate this close to 1 is 1x. Single owner: background.js imports this, and
@@ -82,6 +88,37 @@ export const SAMPLE_SKEW_MS = 5000;
 export const RATE_EPSILON = 0.01;
 /** A longer item publishes an elapsed-only timer; a reconnect cannot replay a multi-hour end. */
 export const LONG_DURATION_NO_END_SECONDS = 1800;
+
+/**
+ * Half the worker's 2500 ms rate interval. The worker shifts a non-1x sample
+ * by this much before handing it here; the builder subtracts the same shift.
+ */
+const RATE_BIAS_LIMIT_MS = 1250;
+
+/**
+ * Mirror the worker's rate shift only to remove it. The stamp must sit at the
+ * player event's currentTime, not at a wall-clock estimate of mid-interval
+ * drift. A 1x sample has no shift and stays byte-identical.
+ */
+function sampledBiasMs(state) {
+  const rate = state.playbackRate;
+  if (typeof rate !== "number" || !Number.isFinite(rate) || Math.abs(rate - 1) <= RATE_EPSILON) return 0;
+  const limit = RATE_BIAS_LIMIT_MS;
+  const bias = Math.max(-limit, Math.min(limit, (1 - rate) * limit));
+  const position = Number(state.position);
+  if (!Number.isFinite(position)) return bias;
+  const played = Math.floor(Math.max(0, position)) * 1000;
+  return Math.max(-played, Math.min(played, bias));
+}
+
+/**
+ * Wall seconds from `start` to the real end of the track. Content left at the
+ * sample divides by the playback rate because Discord counts wall seconds.
+ */
+function wallSpanSeconds(duration, clamped, atEnd, rate) {
+  if (atEnd) return Math.max(1, Math.ceil(duration / rate));
+  return Math.floor(clamped) + Math.ceil((duration - clamped) / rate);
+}
 
 /** Member-list line: 1 = State (the artist). See header UNVERIFIED note. */
 export const STATUS_DISPLAY_STATE = 1;
@@ -95,7 +132,9 @@ export function clampText(value, max = MAX_TEXT) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
   if (text.length < 2) return null;
-  return text.length > max ? text.slice(0, max) : text;
+  if (text.length <= max) return text;
+  const points = Array.from(text);
+  return points.length > max ? points.slice(0, max).join("") : text;
 }
 
 function httpsUrl(raw) {
@@ -185,27 +224,32 @@ function watchPageUrl(raw) {
  *
  * Also accepts `(source, state, now)`; a leading source other than
  * `youtube-music` builds nothing. In the object form the second argument is
- * `now`, the sample reference. The rate bias lives in that anchor; there is no
- * separate sample instant and no rate arithmetic here.
+ * `now`, the sample reference. The worker's rate bias is subtracted from that
+ * anchor; there is no separate sample instant.
  */
-export function buildActivity(sourceOrState, stateOrNow, nowArg) {
+export function buildActivity(sourceOrState, stateOrNow, nowArgOrOptions, optionsArg) {
   let state;
   let now;
+  let options;
   if (typeof sourceOrState === "string") {
     if (sourceOrState !== SOURCE_YOUTUBE_MUSIC) return null;
     state = stateOrNow;
-    now = typeof nowArg === "number" ? nowArg : Date.now();
+    now = typeof nowArgOrOptions === "number" ? nowArgOrOptions : Date.now();
+    options = optionsArg;
   } else {
     state = sourceOrState;
     now = typeof stateOrNow === "number" ? stateOrNow : Date.now();
+    options = nowArgOrOptions;
   }
+  if (!options || typeof options !== "object") options = {};
   const meta = SOURCE_META[SOURCE_YOUTUBE_MUSIC];
   if (!state || typeof state !== "object") return null;
 
   const sampledAt =
     typeof state.at === "number" && Number.isFinite(state.at) ? state.at : null;
-  const anchor =
-    sampledAt !== null && sampledAt - now <= SAMPLE_SKEW_MS ? sampledAt : now;
+  const sample = sampledAt !== null && sampledAt <= now ? sampledAt : now;
+  /** Strip the worker's rate estimate; keep the player event's own instant. */
+  const anchor = sample - sampledBiasMs(state);
 
   const details = clampText(state.title);
   if (!details) return null;
@@ -256,9 +300,12 @@ export function buildActivity(sourceOrState, stateOrNow, nowArg) {
   const label = clampText(meta.buttonLabel, MAX_BUTTON_LABEL);
   const primaryUrl = trackUrl || watchPageUrl(state.pageUrl);
   const buttons = [];
-  if (primaryUrl && label) buttons.push({ label, url: primaryUrl });
-  if (albumUrl) buttons.push({ label: "View album", url: albumUrl });
-  else if (artistUrl) buttons.push({ label: "View artist", url: artistUrl });
+  if (options.listenButton !== false && primaryUrl && label) buttons.push({ label, url: primaryUrl });
+  if (options.albumButton !== false && albumUrl) {
+    buttons.push({ label: clampText("View album", MAX_BUTTON_LABEL), url: albumUrl });
+  } else if (options.albumButton !== false && artistUrl) {
+    buttons.push({ label: clampText("View artist", MAX_BUTTON_LABEL), url: artistUrl });
+  }
   if (buttons.length) activity.buttons = buttons;
 
   const duration = Number(state.duration);
@@ -272,6 +319,11 @@ export function buildActivity(sourceOrState, stateOrNow, nowArg) {
   ) {
     const seconds = Math.floor(duration);
     if (seconds >= 1) {
+      const rawRate = Number(state.playbackRate);
+      const rate =
+        Number.isFinite(rawRate) && rawRate > 0 && Math.abs(rawRate - 1) > RATE_EPSILON
+          ? rawRate
+          : 1;
       const clamped = Math.min(Math.max(position, 0), duration);
       /**
        * floor(clamped) >= floor(duration) is the repeat boundary: Discord's
@@ -283,9 +335,9 @@ export function buildActivity(sourceOrState, stateOrNow, nowArg) {
       const start = atEnd
         ? Math.floor(anchor / 1000)
         : Math.floor(anchor / 1000) - Math.floor(clamped);
-      const end = start + seconds;
-      /** Never put an empty or already-expired pair on the wire. */
-      if (end > start && end > Math.floor(now / 1000)) {
+      const end = start + wallSpanSeconds(duration, clamped, atEnd, rate);
+      /** A live sample keeps its pair even when a late rebuild sees the end passed. */
+      if (end > start && (!atEnd || end > Math.floor(now / 1000))) {
         activity.timestamps = duration > LONG_DURATION_NO_END_SECONDS ? { start } : { start, end };
       }
     }
