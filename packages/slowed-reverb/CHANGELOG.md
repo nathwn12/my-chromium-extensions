@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.13] - 2026-12-09
+
+- Serialize per-tab state through a FIFO queue; popup recovers from stale state by bounded polling.
+
 ## [1.4.12] - 2026-12-08
 
 - The settings page now loads its own sheet and uses the lava-pink accent instead of the kit default.

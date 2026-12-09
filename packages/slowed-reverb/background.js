@@ -16,10 +16,10 @@ const {
   upsertSaved,
 } = self.SlowedReverbPlayerActions;
 
-const TAB_BYPASS_KEY = 'tabBypassById';
 const SITE_SETTINGS_KEY = 'siteSettings';
 const SITE_TOGGLES_KEY = 'siteToggles';
 const TAB_SESSION_KEY = 'tabSessionById';
+const TAB_SESSION_DELETED_KEY = 'tabSessionDeletedIds';
 const PLAYER_ACTIONS_KEY = 'playerActions';
 const DEV_IMPORT_PATH = '.dev/section-import.json';
 const DEV_IMPORT_KEY = 'devSectionImport';
@@ -27,6 +27,88 @@ const DEV_IMPORT_SUMMARY_KEY = 'devSectionImportSummary';
 
 const tabBypassById = new Map();
 const tabSessionById = new Map();
+const tabSessionDeletedIds = new Set();
+const TAB_SESSION_DELETED_CAP = 100;
+
+/**
+ * One ordered queue per tab. Every read and write of a tab's state runs here,
+ * one operation at a time and in submission order, so a read that resumes late
+ * can never land after a newer write. Shared containers keep their own chain.
+ */
+const tabOpQueues = new Map();
+
+function tabQueueKey(tabId) {
+  return tabId == null ? '' : String(tabId);
+}
+
+function runTabOp(tabId, task) {
+  const key = tabQueueKey(tabId);
+  const previous = tabOpQueues.get(key) || Promise.resolve();
+  const run = previous.then(task);
+  const tail = run.then(() => {}, () => {});
+  tabOpQueues.set(key, tail);
+  tail.then(() => {
+    if (tabOpQueues.get(key) === tail) tabOpQueues.delete(key);
+  });
+  return run;
+}
+
+/** The tab state version: bumped by every mutation that runs inside the queue. */
+const tabStateVersionById = new Map();
+
+function getTabStateVersion(tabId) {
+  return tabStateVersionById.get(tabQueueKey(tabId)) || 0;
+}
+
+function bumpTabStateVersion(tabId) {
+  const key = tabQueueKey(tabId);
+  tabStateVersionById.set(key, (tabStateVersionById.get(key) || 0) + 1);
+}
+
+const siteStateVersionBySite = new Map();
+
+function getSiteStateVersion(siteKey) {
+  return siteKey ? (siteStateVersionBySite.get(siteKey) || 0) : 0;
+}
+
+function bumpSiteStateVersion(siteKey) {
+  if (!siteKey) return;
+  siteStateVersionBySite.set(siteKey, getSiteStateVersion(siteKey) + 1);
+}
+
+const TAB_BUILD_SEQUENCE_KEY = 'tabBuildSequenceFloor';
+let buildSequenceFloor = 0;
+let buildSequenceCounter = 0;
+
+function noteBuildSequenceFloor(stored) {
+  const value = Number(stored && stored[TAB_BUILD_SEQUENCE_KEY]);
+  if (Number.isFinite(value)) buildSequenceFloor = Math.max(buildSequenceFloor, value);
+  buildSequenceFloor = Math.max(buildSequenceFloor, Date.now() * 1000);
+}
+
+async function nextTabStateBuildSequence() {
+  buildSequenceCounter += 1;
+  buildSequenceFloor = Math.max(buildSequenceFloor + 1, Date.now() * 1000 + buildSequenceCounter);
+  try {
+    await chrome.storage.session.set({ [TAB_BUILD_SEQUENCE_KEY]: buildSequenceFloor });
+  } catch {
+  }
+  return buildSequenceFloor;
+}
+
+let tabSessionPersistChain = Promise.resolve();
+
+function isTabSessionDeleted(tabId) {
+  return tabSessionDeletedIds.has(tabId) || tabSessionDeletedIds.has(String(tabId));
+}
+
+function rememberDeletedTabIds(ids) {
+  if (!Array.isArray(ids)) return;
+  for (const id of ids) {
+    if (id == null || tabSessionById.has(id)) continue;
+    tabSessionDeletedIds.add(id);
+  }
+}
 
 let playerSectionSaveChain = Promise.resolve();
 let settingsWriteChain = Promise.resolve();
@@ -319,7 +401,7 @@ async function injectMainWorldHook(tabId) {
   }
 }
 
-async function getTabBypass(tabId, siteKey) {
+async function getTabBypassInQueue(tabId, siteKey) {
   if (siteKey) {
     try {
       const stored = await chrome.storage.local.get({ [SITE_TOGGLES_KEY]: {} });
@@ -328,36 +410,36 @@ async function getTabBypass(tabId, siteKey) {
     } catch {
     }
   }
-  if (tabBypassById.has(tabId)) {
-    if (tabBypassById.get(tabId) === siteKey) return true;
+  return tabBypassById.get(tabId) === siteKey;
+}
+
+async function setTabBypassInQueue(tabId, bypass) {
+  let tab = null;
+  try {
+    tab = await getEligibleTab(tabId);
+  } catch {
+  }
+  if (!isEligibleTab(tab)) return { error: 'unsupported' };
+  const siteKey = extractHostname(tab.url);
+  await serializeSettingsWrite(async () => {
+    const toggles = await readWritableContainer(SITE_TOGGLES_KEY);
+    const enabled = !bypass;
+    await chrome.storage.local.set({ [SITE_TOGGLES_KEY]: { ...toggles, [siteKey]: enabled } });
+  });
+  if (bypass) {
+    tabBypassById.set(tabId, siteKey);
+  } else {
     tabBypassById.delete(tabId);
   }
-  return false;
+  bumpTabStateVersion(tabId);
+  bumpSiteStateVersion(siteKey);
+  return {};
 }
 
-async function setTabBypass(tabId, bypass) {
-  return serializeSettingsWrite(async () => {
-    let tab = null;
-    try {
-      tab = await getEligibleTab(tabId);
-    } catch {
-    }
-    if (!isEligibleTab(tab)) return { error: 'unsupported' };
-    const siteKey = extractHostname(tab.url);
-    const toggles = await readWritableContainer(SITE_TOGGLES_KEY);
-    await chrome.storage.local.set({ [SITE_TOGGLES_KEY]: { ...toggles, [siteKey]: !bypass } });
-    if (bypass) {
-      tabBypassById.set(tabId, siteKey);
-    } else {
-      tabBypassById.delete(tabId);
-    }
-    return {};
-  });
-}
-
-async function clearTabBypass(tabId) {
+function clearTabBypassInQueue(tabId) {
   if (!tabBypassById.has(tabId)) return;
   tabBypassById.delete(tabId);
+  bumpTabStateVersion(tabId);
 }
 
 async function getStoredSiteSettings() {
@@ -397,72 +479,263 @@ async function setStoredSiteSettings(siteKey, patch) {
     const current = all[siteKey];
     const settings = normalizeSettings({ ...(current || {}), ...patch });
     await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { ...all, [siteKey]: settings } });
+    bumpSiteStateVersion(siteKey);
     return settings;
   });
 }
 
-async function getTabSession(tabId) {
-  return tabSessionById.get(tabId) || null;
-}
-
-async function setTabSession(tabId, settings) {
-  tabSessionById.set(tabId, normalizeSettings(settings));
-}
-
-async function clearTabSession(tabId) {
-  tabSessionById.delete(tabId);
-}
-
-async function resolveSettingsForTab(tabId) {
-  const tab = await getEligibleTab(tabId);
-  const eligible = isEligibleTab(tab);
-  const siteKey = tab ? extractHostname(tab.url) : '';
-  const session = await getTabSession(tabId);
-
-  if (session && !siteKey) {
-    return { eligible, siteKey, settings: normalizeSettings(session) };
+async function readPersistedTabSessions() {
+  try {
+    if (typeof chrome.storage?.session?.get !== 'function') return {};
+    const stored = await chrome.storage.session.get({ [TAB_SESSION_KEY]: {}, [TAB_SESSION_DELETED_KEY]: [], [TAB_BUILD_SEQUENCE_KEY]: 0 });
+    noteBuildSequenceFloor(stored);
+    rememberDeletedTabIds(stored ? stored[TAB_SESSION_DELETED_KEY] : null);
+    const raw = stored ? stored[TAB_SESSION_KEY] : null;
+    return isPlainObject(raw) ? raw : {};
+  } catch {
+    return {};
   }
+}
 
+async function pruneTabSessionDeletedIds(deletedByKey) {
+  let retained = [...deletedByKey.values()];
+  let liveIds = null;
+  try {
+    if (chrome.tabs && typeof chrome.tabs.query === 'function') {
+      const tabs = await chrome.tabs.query({});
+      if (Array.isArray(tabs)) {
+        liveIds = new Set();
+        for (const tab of tabs) {
+          if (tab && tab.id != null) {
+            liveIds.add(tab.id);
+            liveIds.add(String(tab.id));
+          }
+        }
+      }
+    }
+  } catch {
+    liveIds = null;
+  }
+  if (liveIds) {
+    retained = retained.filter((tabId) => liveIds.has(tabId) || liveIds.has(String(tabId)));
+  }
+  if (retained.length > TAB_SESSION_DELETED_CAP) {
+    retained = retained.slice(-TAB_SESSION_DELETED_CAP);
+  }
+  return retained;
+}
+
+async function pruneStaleTabSessionTombstones() {
+  await readPersistedTabSessions();
+  await queuePersistTabSessions();
+}
+
+async function persistTabSessions() {
+  try {
+    if (typeof chrome.storage?.session?.get !== 'function' || typeof chrome.storage?.session?.set !== 'function') return;
+    const stored = await chrome.storage.session.get({ [TAB_SESSION_KEY]: {}, [TAB_SESSION_DELETED_KEY]: [], [TAB_BUILD_SEQUENCE_KEY]: 0 });
+    noteBuildSequenceFloor(stored);
+    rememberDeletedTabIds(stored ? stored[TAB_SESSION_DELETED_KEY] : null);
+    const raw = stored ? stored[TAB_SESSION_KEY] : null;
+    const deletedByKey = new Map();
+    for (const tabId of tabSessionDeletedIds) {
+      if (!deletedByKey.has(String(tabId))) deletedByKey.set(String(tabId), tabId);
+    }
+    const retainedDeletedIds = await pruneTabSessionDeletedIds(deletedByKey);
+    const merged = { ...(isPlainObject(raw) ? raw : {}) };
+    for (const [tabId, settings] of tabSessionById) {
+      merged[String(tabId)] = settings;
+    }
+    for (const tabId of tabSessionDeletedIds) delete merged[String(tabId)];
+    for (const tabId of retainedDeletedIds) delete merged[String(tabId)];
+    await chrome.storage.session.set({
+      [TAB_SESSION_KEY]: merged,
+      [TAB_SESSION_DELETED_KEY]: retainedDeletedIds,
+      [TAB_BUILD_SEQUENCE_KEY]: buildSequenceFloor,
+    });
+  } catch {
+  }
+}
+
+function queuePersistTabSessions() {
+  const run = tabSessionPersistChain.catch(() => {}).then(() => persistTabSessions());
+  tabSessionPersistChain = run.catch(() => {});
+  return run;
+}
+
+async function getTabSessionInQueue(tabId) {
+  if (tabId == null) return null;
+  if (tabSessionById.has(tabId)) return tabSessionById.get(tabId);
+  const persisted = await readPersistedTabSessions();
+  if (isTabSessionDeleted(tabId)) return null;
+  const hit = persisted[String(tabId)];
+  if (!hit) return null;
+  const settings = normalizeSettings(hit);
+  tabSessionById.set(tabId, settings);
+  return settings;
+}
+
+async function setTabSessionInQueue(tabId, settings) {
+  if (tabId == null || Number.isNaN(Number(tabId))) return;
+  tabSessionDeletedIds.delete(tabId);
+  tabSessionDeletedIds.delete(String(tabId));
+  tabSessionById.set(tabId, normalizeSettings(settings));
+  bumpTabStateVersion(tabId);
+  await queuePersistTabSessions();
+}
+
+function capDeletedTabIds() {
+  while (tabSessionDeletedIds.size > TAB_SESSION_DELETED_CAP) {
+    tabSessionDeletedIds.delete(tabSessionDeletedIds.values().next().value);
+  }
+}
+
+async function clearTabSessionInQueue(tabId) {
+  tabSessionById.delete(tabId);
+  tabSessionDeletedIds.add(tabId);
+  capDeletedTabIds();
+  bumpTabStateVersion(tabId);
+  await queuePersistTabSessions();
+}
+
+async function resolveSettingsInQueue(tabId, scope) {
+  const { eligible, siteKey } = scope;
+  const session = await getTabSessionInQueue(tabId);
+  if (session && !siteKey) return normalizeSettings(session);
   if (eligible && siteKey) {
     const all = await getStoredSiteSettings();
     const stored = all[siteKey];
-    if (stored) {
-      return { eligible, siteKey, settings: normalizeSettings(stored) };
-    }
+    if (stored) return normalizeSettings(stored);
   }
-
-  return { eligible, siteKey, settings: normalizeSettings(null) };
+  if (session) return normalizeSettings(session);
+  return normalizeSettings(null);
 }
 
-async function buildTabState(tabId) {
-  const tab = await getEligibleTab(tabId);
-  const eligible = isEligibleTab(tab);
-  const siteKeyForBypass = tab ? extractHostname(tab.url) : '';
-  const bypass = eligible ? await getTabBypass(tabId, siteKeyForBypass) : false;
-  const { siteKey, settings } = await resolveSettingsForTab(tabId);
+const TAB_POPUP_BUILD_ATTEMPTS = 2;
+const TAB_RUNTIME_BUILD_ATTEMPTS = 3;
+const TAB_PUSH_BUILD_ATTEMPTS = 3;
 
-  return {
-    ok: true,
-    eligible,
-    bypass,
-    settings,
-    siteKey,
+const pendingTabPushByKey = new Map();
+const correctionEntryByKey = new Map();
+
+/**
+ * Reads one consistent tab payload inside the tab queue. Each attempt stamps
+ * the tab version and the one site version, reads, then re-validates the
+ * stamp and the current site at emit time. A mismatch discards the payload:
+ * the bounded loop rebuilds, and an exhausted call returns matched:false so
+ * the caller queues exactly one follow-up instead of sending stale.
+ */
+async function buildTabStateInQueue(tabId, maxAttempts = TAB_PUSH_BUILD_ATTEMPTS) {
+  let lastPayload = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const tab = await getEligibleTab(tabId);
+    const eligible = isEligibleTab(tab);
+    const siteKey = tab ? extractHostname(tab.url) : '';
+    const stampVersion = getTabStateVersion(tabId);
+    const stampSiteVersion = getSiteStateVersion(siteKey);
+    const bypass = eligible ? await getTabBypassInQueue(tabId, siteKey) : false;
+    const settings = await resolveSettingsInQueue(tabId, { eligible, siteKey });
+    const buildSequence = await nextTabStateBuildSequence();
+    const payload = {
+      ok: true,
+      eligible,
+      bypass,
+      settings,
+      siteKey,
+      buildSequence,
+      stateVersion: stampVersion,
+    };
+    lastPayload = payload;
+    if (getTabStateVersion(tabId) !== stampVersion) continue;
+    if (getSiteStateVersion(siteKey) !== stampSiteVersion) continue;
+    const currentTab = await getEligibleTab(tabId);
+    const currentSiteKey = currentTab ? extractHostname(currentTab.url) : '';
+    if (currentSiteKey !== siteKey) continue;
+    return { payload, matched: true };
+  }
+  return { payload: lastPayload, matched: false };
+}
+
+/**
+ * The single follow-up path. A stale build asks for one correction; while a
+ * correction runs, further requests only mark it to run once more. Every
+ * waiter resolves with the last result, so stale is never terminal and no
+ * awaiter hangs.
+ */
+function schedulePushCorrection(tabId) {
+  const key = tabQueueKey(tabId);
+  const existing = correctionEntryByKey.get(key);
+  if (existing) {
+    existing.more = true;
+    return existing.promise;
+  }
+  let settleEntry;
+  const promise = new Promise((resolve) => { settleEntry = resolve; });
+  const entry = { promise, settle: settleEntry, more: false };
+  correctionEntryByKey.set(key, entry);
+
+  const step = () => {
+    entry.more = false;
+    runTabOp(tabId, () => pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS }))
+      .then((result) => {
+        if (entry.more) {
+          step();
+          return;
+        }
+        correctionEntryByKey.delete(key);
+        entry.settle(result);
+      }, () => {
+        correctionEntryByKey.delete(key);
+        entry.settle({ ok: false });
+      });
   };
+  step();
+  return promise;
 }
 
-async function pushTabState(tabId) {
+/** Coalesce event-driven pushes that are still waiting in the queue. */
+function requestTabPush(tabId) {
+  const key = tabQueueKey(tabId);
+  const existing = pendingTabPushByKey.get(key);
+  if (existing) return existing;
+  const tracked = runTabOp(tabId, () => {
+    pendingTabPushByKey.delete(key);
+    return pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS });
+  }).catch(() => null);
+  pendingTabPushByKey.set(key, tracked);
+  return tracked;
+}
+
+function pushTabState(tabId) {
+  return runTabOp(tabId, () => pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS }));
+}
+
+async function sendTabState(tabId, payload) {
+  await chrome.tabs.sendMessage(tabId, {
+    type: 'APPLY_TAB_STATE',
+    bypass: payload.bypass,
+    settings: payload.settings,
+    siteKey: payload.siteKey,
+    buildSequence: payload.buildSequence,
+    stateVersion: payload.stateVersion,
+  });
+}
+
+async function pushTabStateInQueue(tabId, options = {}) {
+  const maxAttempts = options.maxAttempts || TAB_PUSH_BUILD_ATTEMPTS;
   const tab = await getEligibleTab(tabId);
   if (!isEligibleTab(tab)) return { ok: false, error: 'unsupported' };
 
-  const payload = await buildTabState(tabId);
+  const built = await buildTabStateInQueue(tabId, maxAttempts);
+  if (!built.payload) return { ok: false, error: 'stale', queued: true };
+  if (!built.matched) {
+    schedulePushCorrection(tabId);
+    return { ...built.payload, ok: true, queued: true };
+  }
 
   try {
-    await chrome.tabs.sendMessage(tabId, {
-      type: 'APPLY_TAB_STATE',
-      bypass: payload.bypass,
-      settings: payload.settings,
-    });
-    return { ok: true };
+    await sendTabState(tabId, built.payload);
+    return { ok: true, payload: built.payload, buildSequence: built.payload.buildSequence };
   } catch {
     try {
       await chrome.scripting.executeScript({
@@ -473,13 +746,15 @@ async function pushTabState(tabId) {
       await injectMainWorldHook(tabId);
       return { ok: false, error: 'unreachable' };
     }
+    const rebuilt = await buildTabStateInQueue(tabId, maxAttempts);
+    if (!rebuilt.payload) return { ok: false, error: 'stale', queued: true };
+    if (!rebuilt.matched) {
+      schedulePushCorrection(tabId);
+      return { ...rebuilt.payload, ok: true, queued: true };
+    }
     try {
-      await chrome.tabs.sendMessage(tabId, {
-        type: 'APPLY_TAB_STATE',
-        bypass: payload.bypass,
-        settings: payload.settings,
-      });
-      return { ok: true };
+      await sendTabState(tabId, rebuilt.payload);
+      return { ok: true, payload: rebuilt.payload, buildSequence: rebuilt.payload.buildSequence };
     } catch {
       await injectMainWorldHook(tabId);
       return { ok: false, error: 'unreachable' };
@@ -506,38 +781,47 @@ async function rehydrateAllTabs() {
   await Promise.all(workers);
 }
 
-const pendingUpdates = new Map();
-
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (!tabId || (changeInfo.status !== 'complete' && typeof changeInfo.url !== 'string')) {
-    return;
-  }
-
-  if (pendingUpdates.has(tabId)) return;
-  pendingUpdates.set(tabId, true);
-
-  pushTabState(tabId).finally(() => {
-    pendingUpdates.delete(tabId);
-  });
+  if (!tabId || (changeInfo.status !== 'complete' && typeof changeInfo.url !== 'string')) return;
+  void requestTabPush(tabId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  Promise.all([
-    clearTabBypass(tabId),
-    clearTabSession(tabId),
-  ]).catch(() => {});
+  void runTabOp(tabId, async () => {
+    clearTabBypassInQueue(tabId);
+    await clearTabSessionInQueue(tabId);
+  }).catch(() => {});
 });
 
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
-  if (tabBypassById.has(removedTabId)) {
-    tabBypassById.set(addedTabId, tabBypassById.get(removedTabId));
+  const snapshot = runTabOp(removedTabId, async () => {
+    let session = tabSessionById.get(removedTabId) || null;
+    if (!session && !isTabSessionDeleted(removedTabId)) {
+      const persisted = await readPersistedTabSessions();
+      if (!isTabSessionDeleted(removedTabId) && persisted[String(removedTabId)]) {
+        session = normalizeSettings(persisted[String(removedTabId)]);
+      }
+    }
+    const bypassSiteKey = tabBypassById.get(removedTabId);
     tabBypassById.delete(removedTabId);
-  }
-  if (tabSessionById.has(removedTabId)) {
-    tabSessionById.set(addedTabId, tabSessionById.get(removedTabId));
     tabSessionById.delete(removedTabId);
-  }
-  pushTabState(addedTabId).catch(() => {});
+    tabSessionDeletedIds.add(removedTabId);
+    capDeletedTabIds();
+    bumpTabStateVersion(removedTabId);
+    await queuePersistTabSessions();
+    return { session, bypassSiteKey };
+  });
+  void runTabOp(addedTabId, async () => {
+    const { session, bypassSiteKey } = await snapshot;
+    const untouched = getTabStateVersion(addedTabId) === 0;
+    if (bypassSiteKey !== undefined && untouched && !tabBypassById.has(addedTabId)) {
+      tabBypassById.set(addedTabId, bypassSiteKey);
+      bumpTabStateVersion(addedTabId);
+    }
+    if (session && untouched && !tabSessionById.has(addedTabId) && !isTabSessionDeleted(addedTabId)) {
+      await setTabSessionInQueue(addedTabId, session);
+    }
+  }).then(() => requestTabPush(addedTabId)).catch(() => {});
 });
 
 let rehydratePromise = null;
@@ -553,6 +837,14 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.runtime.onInstalled.addListener(() => {
   void scheduleRehydrate();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void pruneStaleTabSessionTombstones().catch(() => {});
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void pruneStaleTabSessionTombstones().catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -576,77 +868,146 @@ try {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message?.type) return false;
 
-  void (async () => {
-    switch (message.type) {
-      case 'GET_POPUP_STATE': {
-        const tabId = Number(message.tabId);
+  const reply = (work) => {
+    work.then(sendResponse, (error) => {
+      sendResponse({ ok: false, error: String(error && error.message ? error.message : error) });
+    });
+  };
+
+  switch (message.type) {
+    case 'GET_POPUP_STATE': {
+      const tabId = Number(message.tabId);
+      reply(runTabOp(tabId, async () => {
         await injectMainWorldHook(tabId);
-        return buildTabState(message.tabId);
-      }
-      case 'GET_TAB_RUNTIME_STATE': {
-        return buildTabState(sender.tab?.id || message.tabId);
-      }
-      case 'SET_SITE_SETTINGS': {
-        const tabId = Number(message.tabId ?? sender.tab?.id);
-        const patch = message.settings && typeof message.settings === 'object' ? message.settings : {};
+        const built = await buildTabStateInQueue(tabId, TAB_POPUP_BUILD_ATTEMPTS);
+        if (built.matched) return built.payload;
+        schedulePushCorrection(tabId);
+        return { ok: false, error: 'stale', queued: true };
+      }));
+      return true;
+    }
+    case 'GET_TAB_RUNTIME_STATE': {
+      const runtimeTabId = sender.tab?.id || message.tabId;
+      reply(runTabOp(runtimeTabId, async () => {
+        const built = await buildTabStateInQueue(runtimeTabId, TAB_RUNTIME_BUILD_ATTEMPTS);
+        if (built.matched) return built.payload;
+        schedulePushCorrection(runtimeTabId);
+        return { ok: false, error: 'stale', queued: true };
+      }));
+      return true;
+    }
+    case 'SET_SITE_SETTINGS': {
+      const tabId = Number(message.tabId ?? sender.tab?.id);
+      const patch = message.settings && typeof message.settings === 'object' ? message.settings : {};
+      reply(runTabOp(tabId, async () => {
         const settings = message.siteKey
           ? await setStoredSiteSettings(message.siteKey, patch)
           : normalizeSettings(patch);
-        await setTabSession(tabId, settings);
-
-        const push = await pushTabState(tabId);
+        await setTabSessionInQueue(tabId, settings);
+        const push = await pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS });
         return { ok: true, settings, pushed: push.ok };
-      }
-      case 'SET_TAB_BYPASS': {
-        const tabId = Number(message.tabId);
-        if (!Number.isInteger(tabId) || tabId < 0) throw new Error('Missing tabId.');
-        const result = await setTabBypass(tabId, Boolean(message.bypass));
-        if (result.error) return { ok: false, error: result.error };
-        const push = await pushTabState(tabId);
-        const state = await buildTabState(tabId);
-        return { ...state, pushed: push.ok, pushError: push.error || '' };
-      }
-      case 'SAVE_PLAYER_SECTION': {
-        const sections = await queuePlayerSectionSave(message.entry);
-        return { ok: true, sections };
-      }
-      case 'ENSURE_TAB_HOOKS': {
-        const tabId = Number(message.tabId || sender.tab?.id);
-        if (!Number.isInteger(tabId) || tabId < 0) throw new Error('Missing tabId.');
-        await injectMainWorldHook(tabId);
-        return pushTabState(tabId);
-      }
-      default:
-        return { ok: false, error: 'unknown_message' };
+      }));
+      return true;
     }
-  })()
-    .then(sendResponse)
-    .catch((error) => {
-      sendResponse({ ok: false, error: String(error && error.message ? error.message : error) });
-    });
-
-  return true;
+    case 'SET_TAB_BYPASS': {
+      const tabId = Number(message.tabId);
+      if (!Number.isInteger(tabId) || tabId < 0) {
+        reply(Promise.reject(new Error('Missing tabId.')));
+        return true;
+      }
+      reply(runTabOp(tabId, async () => {
+        const result = await setTabBypassInQueue(tabId, Boolean(message.bypass));
+        if (result.error) return { ok: false, error: result.error };
+        const push = await pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS });
+        if (!push.payload && push.error === 'unsupported') schedulePushCorrection(tabId);
+        const state = push.payload || { ok: false, error: 'stale', queued: true };
+        return { ...state, pushed: push.ok, pushError: push.error || '' };
+      }));
+      return true;
+    }
+    case 'IMPORT_PLAYER_SECTIONS': {
+      const entries = Array.isArray(message.entries) ? message.entries : null;
+      if (!entries || entries.length === 0 || entries.length > 1000) {
+        sendResponse({ ok: false, error: 'invalid_entries' });
+        return false;
+      }
+      reply(importPlayerSections(entries));
+      return true;
+    }
+    case 'SAVE_PLAYER_SECTION': {
+      reply(queuePlayerSectionSave(message.entry).then((sections) => ({ ok: true, sections })));
+      return true;
+    }
+    case 'ENSURE_TAB_HOOKS': {
+      const tabId = Number(message.tabId || sender.tab?.id);
+      if (!Number.isInteger(tabId) || tabId < 0) {
+        reply(Promise.reject(new Error('Missing tabId.')));
+        return true;
+      }
+      reply(runTabOp(tabId, async () => {
+        await injectMainWorldHook(tabId);
+        return pushTabStateInQueue(tabId, { maxAttempts: TAB_PUSH_BUILD_ATTEMPTS });
+      }));
+      return true;
+    }
+    default:
+      sendResponse({ ok: false, error: 'unknown_message' });
+      return false;
+  }
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.siteSettings) {
+    const newSettings = changes.siteSettings.newValue || {};
+    const oldSettings = changes.siteSettings.oldValue || {};
+    for (const changedSiteKey of new Set([...Object.keys(oldSettings), ...Object.keys(newSettings)])) {
+      if (JSON.stringify(newSettings[changedSiteKey]) === JSON.stringify(oldSettings[changedSiteKey])) continue;
+      bumpSiteStateVersion(changedSiteKey);
+    }
+    for (const siteKey of Object.keys(newSettings)) {
+      if (JSON.stringify(newSettings[siteKey]) === JSON.stringify(oldSettings[siteKey])) continue;
+      chrome.tabs.query({}, (tabs) => {
+        tabs.forEach(tab => {
+          if (!tab.url) return;
+          try {
+            if (new URL(tab.url).hostname.toLowerCase() !== siteKey) return;
+          } catch {
+            return;
+          }
+          void requestTabPush(tab.id);
+        });
+      });
+    }
+  }
   if (area === 'local' && changes.siteToggles) {
     const newToggles = changes.siteToggles.newValue || {};
     const oldToggles = changes.siteToggles.oldValue || {};
-    for (const siteKey of Object.keys(newToggles)) {
-      if (newToggles[siteKey] !== oldToggles[siteKey]) {
-        chrome.tabs.query({}, (tabs) => {
-          tabs.forEach(tab => {
-            if (tab.url) {
-              try {
-                const hostname = new URL(tab.url).hostname.toLowerCase();
-                if (hostname === siteKey) {
-                  chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_CHANGED', siteKey, enabled: newToggles[siteKey] }).catch(() => {});
-                }
-              } catch {}
-            }
-          });
-        });
+    const changedSiteKeys = new Set([...Object.keys(oldToggles), ...Object.keys(newToggles)]);
+    for (const siteKey of changedSiteKeys) {
+      const wasPresent = siteKey in oldToggles;
+      const isPresent = siteKey in newToggles;
+      if (wasPresent === isPresent && (!wasPresent || oldToggles[siteKey] === newToggles[siteKey])) continue;
+      bumpSiteStateVersion(siteKey);
+      if (!isPresent) {
+        for (const markedTabId of [...tabBypassById.keys()]) {
+          void runTabOp(markedTabId, () => {
+            if (tabBypassById.get(markedTabId) !== siteKey) return;
+            tabBypassById.delete(markedTabId);
+            bumpTabStateVersion(markedTabId);
+          }).catch(() => {});
+        }
       }
+      chrome.tabs.query({}, (tabs) => {
+        tabs.forEach(tab => {
+          if (!tab.url) return;
+          try {
+            if (new URL(tab.url).hostname.toLowerCase() !== siteKey) return;
+          } catch {
+            return;
+          }
+          void requestTabPush(tab.id);
+        });
+      });
     }
   }
 });

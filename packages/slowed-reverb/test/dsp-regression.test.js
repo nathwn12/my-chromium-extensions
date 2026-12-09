@@ -201,7 +201,8 @@ function main() {
   const csrc = fs.readFileSync(CONTENT_PATH, 'utf8');
 
   check('1. soft-clip expression is gone', wsrc.indexOf('1 + Math.abs') === -1);
-  check('1. hard clamp to [-1,1] present', wsrc.indexOf('Math.max(-1, Math.min(1,') !== -1);
+  check('1. tanh soft limiting on the wet output present', /Math\.tanh\(0\.55 \* this\.wetGain/.test(wsrc));
+  check('1. hard clamp gone from the wet output', wsrc.indexOf('Math.max(-1, Math.min(1,') === -1);
   const outExpr = /outL\[i\]\s*=\s*l\s*;/.test(wsrc)
     ? (wsrc.match(/let l\s*=\s*([^;]*wetGain[^;]*);/) || [])[1] || ''
     : '';
@@ -215,10 +216,16 @@ function main() {
   const trans = gains.map((g) => db(g));
   console.log('     wet-bus transfer dB @0.1/0.3/0.5/0.9: ' + trans.map((t) => t.toFixed(3)).join(' / '));
   const gainSpread = Math.max.apply(null, gains) - Math.min.apply(null, gains);
+  void gainSpread;
   check(
-    '1. wet bus is linear below the clamp (single headroom gain)',
-    gainSpread < 1e-9 && gains[0] > 0 && gains[0] <= 1,
-    'spread ' + gainSpread.toExponential(2) + ' gain ' + gains[0].toFixed(3)
+    '1. wet bus is near-linear at low level (single headroom gain)',
+    Math.abs(gains[0] - 0.55) < 0.01 && gains[0] > 0,
+    'gain@0.1 ' + gains[0].toFixed(3)
+  );
+  check(
+    '1. wet bus gain falls smoothly as level rises (soft knee)',
+    gains[0] > gains[1] && gains[1] > gains[2] && gains[2] > gains[3] && gains[3] > 0,
+    gains.map((g) => g.toFixed(3)).join('/')
   );
   check(
     '1. the wet bus keeps headroom instead of clipping ordinary material',
@@ -535,6 +542,37 @@ function main() {
     return Object.keys(params).every((k) => Number.isFinite(params[k]));
   });
   check('13. computeDattorroParams is finite for NaN/out-of-range intensity', finiteMap, 'non-finite param latched');
+
+  const p14 = new ClsProbe();
+  p14.handleMessage({ type: 'setParams', params: paramsFor(0) });
+  pumpBlocks(p14, srProbe, 0.5, makeTone(440, 0.5), null);
+  let tankCalls14 = 0;
+  const originalTank14 = p14.tankSample.bind(p14);
+  p14.tankSample = (x) => { tankCalls14 += 1; return originalTank14(x); };
+  p14.handleMessage({ type: 'setParams', params: paramsFor(0.8) });
+  check(
+    '14. raising reverb queues priming without a synchronous history replay',
+    tankCalls14 === 0 && Boolean(p14.primeBuf) && p14.primeBuf.length > 0,
+    'tankCalls=' + tankCalls14 + ' primeLen=' + (p14.primeBuf ? p14.primeBuf.length : 0)
+  );
+  const primeLen14 = p14.primeBuf ? p14.primeBuf.length : 0;
+  tankCalls14 = 0;
+  const oneBlock14 = pumpBlocks(p14, srProbe, 128 / srProbe, makeTone(440, 0.5), null);
+  check(
+    '14. priming advances by at most 512 samples in one process block',
+    tankCalls14 <= 512 + 128 && countNonFinite(oneBlock14) === 0,
+    'tankCalls=' + tankCalls14
+  );
+  let blocks14 = 0;
+  while (p14.primeBuf && blocks14 < 1000) {
+    pumpBlocks(p14, srProbe, 128 / srProbe, makeTone(440, 0.5), null);
+    blocks14 += 1;
+  }
+  check(
+    '14. chunked priming finishes within primeLen/512 blocks',
+    !p14.primeBuf && blocks14 <= Math.ceil(primeLen14 / 512),
+    'blocks=' + blocks14 + ' primeLen=' + primeLen14
+  );
 
   if (failures.length > 0) {
     console.error('FAILURES: ' + failures.length);

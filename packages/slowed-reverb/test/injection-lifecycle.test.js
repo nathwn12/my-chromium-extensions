@@ -493,7 +493,7 @@ test('B9 (vm-stub): a wheel at neutral 1x leaves the element unmuted; reverb kee
 });
 
 function createContentEnv(opts = {}) {
-  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [], gains: [], workletParams: [] };
+  const stats = { ensureHooksCalls: 0, addModuleCalls: 0, contexts: 0, disconnects: 0, tracks: [], gains: [], workletParams: [], workletNodes: [] };
 
   const realSetTimeout = globalThis.setTimeout;
   const intervals = new Map();
@@ -637,6 +637,7 @@ function createContentEnv(opts = {}) {
   }
   class StubWorkletNode {
     constructor() {
+      stats.workletNodes.push(this);
       this.port = {
         postMessage(msg) {
           if (msg && msg.type === 'setParams') stats.workletParams.push(msg.params);
@@ -668,6 +669,7 @@ function createContentEnv(opts = {}) {
         }
         if (msg && msg.type === 'GET_TAB_RUNTIME_STATE') {
           if (env.runtimeFails) throw new Error('Could not establish connection. Receiving end does not exist.');
+          if (env.runtimeResponses && env.runtimeResponses.length) return env.runtimeResponses.shift();
           return {
             eligible: true,
             bypass: false,
@@ -848,6 +850,117 @@ test('M2 (vm-stub): protected media is never captured or muted', async () => {
     assert.strictEqual(env.stats.tracks.length, 0, 'a protected element must not be tapped');
     assert.strictEqual(media.muted, false, 'a protected element must keep the page mute');
   }
+});
+
+test('M3 (vm-stub): protected media falls back to element playbackRate, unmuted', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  media.mediaKeys = {};
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+  assert.strictEqual(env.stats.tracks.length, 0, 'a protected element must not be tapped');
+  assert.strictEqual(media.playbackRate, 0.8, 'fallback applies speed on the element');
+  assert.strictEqual(media.defaultPlaybackRate, 0.8, 'fallback sets the default rate too');
+  assert.strictEqual(media.preservesPitch, false, 'pitch follows speed by default');
+  assert.strictEqual(media.muted, false, 'fallback never mutes the element');
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 0.7, reverbIntensity: 0.5, lockPitch: true } });
+  await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.7, 'speed changes follow in fallback');
+  assert.strictEqual(media.preservesPitch, true, 'lock pitch preserves pitch in fallback');
+  assert.strictEqual(media.muted, false);
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 1, reverbIntensity: 0 } });
+  await env.settle(2);
+  assert.strictEqual(media.playbackRate, 1, 'neutral restores rate 1 in fallback');
+  assert.strictEqual(media.muted, false);
+});
+
+test('M4 (vm-stub): a throwing captureStream falls back to element rate, unmuted and Active', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.85, reverbIntensity: 0.4 } });
+  const media = env.addMedia(false);
+  media.captureStream = () => { throw new Error('capture blocked'); };
+  env.fireDoc('play', media);
+  for (let i = 0; i < 20; i++) await env.settle(2);
+  assert.strictEqual(env.stats.tracks.length, 0);
+  assert.strictEqual(media.playbackRate, 0.85, 'attach failure applies speed on the element');
+  assert.strictEqual(media.muted, false, 'attach failure never leaves the element muted');
+  let status = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { status = reply; });
+  assert.ok(status && status.fallbackCount >= 1, 'live status counts the fallback controller');
+  assert.strictEqual(status.text, 'Active.');
+});
+
+test('M5 (vm-stub): media becoming protected after attach tears down the graph before fallback unmute', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached element is muted');
+  assert.strictEqual(media.playbackRate, 0.8, 'precondition: attached rate applied');
+  const disconnectsBefore = env.stats.disconnects;
+  let statusBefore = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { statusBefore = reply; });
+  assert.strictEqual(statusBefore.attachedCount, 1, 'precondition: one attached controller');
+
+  media.mediaKeys = {};
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 0.8, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.ok(env.stats.disconnects > disconnectsBefore, 'protected flip disconnects the live graph source');
+  assert.strictEqual(media.muted, false, 'fallback unmutes after graph teardown');
+  assert.strictEqual(media.playbackRate, 0.8, 'fallback applies the element rate');
+  let status = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { status = reply; });
+  assert.strictEqual(status.attachedCount, 0, 'no controller stays attached to the graph');
+  assert.ok(status.fallbackCount >= 1, 'live status counts the fallback controller');
+  assert.strictEqual(status.failedCount, 0, 'fallback is not reported as failed');
+});
+
+test('M6 (vm-stub): a second processor failure enters fallback instead of reporting failed', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached and muted');
+  const firstNode = env.stats.workletNodes.at(-1);
+  assert.ok(firstNode && typeof firstNode.onprocessorerror === 'function', 'precondition: processor error hook wired');
+  firstNode.onprocessorerror();
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'the one allowed reattach restores the graph');
+  const secondNode = env.stats.workletNodes.at(-1);
+  assert.ok(secondNode && secondNode !== firstNode, 'precondition: reattach built a new processor node');
+  secondNode.onprocessorerror();
+  for (let i = 0; i < 20; i++) await env.settle(2);
+
+  assert.strictEqual(media.muted, false, 'exhausted reattach leaves the element unmuted');
+  assert.strictEqual(media.playbackRate, 0.8, 'exhausted reattach applies the element rate');
+  let status = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { status = reply; });
+  assert.ok(status.fallbackCount >= 1, 'live status counts the fallback controller');
+  assert.strictEqual(status.failedCount, 0, 'fallback is not reported as failed');
+});
+
+test('M7 (vm-stub): a zero-audio-track rebuild enters fallback unmuted at the element rate', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached and muted');
+  const disconnectsBefore = env.stats.disconnects;
+  media.captureStream = () => {
+    const track = { kind: 'video', stopped: false, stop() { this.stopped = true; } };
+    return { getAudioTracks: () => [], getTracks: () => [track], addEventListener() {} };
+  };
+  media.dispatchEvent(new Event('emptied'));
+  for (let i = 0; i < 40; i++) await env.settle(2);
+
+  assert.strictEqual(media.muted, false, 'zero-track rebuild unmutes the element');
+  assert.strictEqual(media.playbackRate, 0.8, 'zero-track rebuild applies the element rate');
+  assert.ok(env.stats.disconnects > disconnectsBefore, 'zero-track rebuild tears down the stale graph source');
+  let status = null;
+  env.sendRuntime({ type: 'GET_LIVE_STATUS' }, (reply) => { status = reply; });
+  assert.strictEqual(status.attachedCount, 0, 'no controller stays attached to the torn-down graph');
+  assert.ok(status.fallbackCount >= 1, 'live status counts the fallback controller');
+  assert.strictEqual(status.failedCount, 0, 'fallback is not reported as failed');
 });
 
 test('F2 (vm-stub): a service-worker restart mid-playback keeps the pushed song', async () => {
@@ -1750,4 +1863,1001 @@ test('W3: dead-runtime reinjection leaves exactly one active listener set', asyn
   assert.strictEqual(env.counts().runtimeHandlers, baseline.runtimeHandlers, 'one runtime listener');
   assert.strictEqual(env.counts().docListeners, baseline.docListeners, 'one document listener set');
   assert.strictEqual(env.counts().winListeners, baseline.winListeners, 'one window listener set');
+});
+test('MAJOR2 (vm-stub): a processor failure during deferred teardown resolves to the neutral rate', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached and muted');
+  assert.strictEqual(media.playbackRate, 0.8, 'precondition: slowed rate applied');
+  const node = env.stats.workletNodes.at(-1);
+  assert.ok(node && typeof node.onprocessorerror === 'function', 'precondition: processor hook wired');
+
+  env.holdTimeouts = true;
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 1, reverbIntensity: 0 } });
+  assert.strictEqual(media.playbackRate, 0.8, 'precondition: deferred teardown still holds the slowed rate');
+  assert.strictEqual(media.muted, true, 'precondition: deferred teardown has not unmuted yet');
+
+  node.onprocessorerror();
+  env.holdTimeouts = false;
+  env.flushHeldTimeouts();
+  await env.settle(10);
+
+  assert.strictEqual(media.playbackRate, 1, 'neutral teardown after a processor failure lands at rate 1, not the stuck slowed rate');
+  assert.strictEqual(media.defaultPlaybackRate, 1, 'neutral teardown restores the default rate too');
+  assert.strictEqual(media.muted, false, 'the element is unmuted with the graph down');
+  assert.strictEqual(env.stats.tracks.at(-1).stopped, true, 'the processor failure stopped the capture');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 0.8, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'a later non-neutral state reattaches instead of stranding on teardownPending');
+  assert.strictEqual(media.playbackRate, 0.8, 'the reattach applies the slowed rate again');
+});
+
+test('minor4 (vm-stub): the safety poll stops probing capture once the attach budget is spent', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  let captures = 0;
+  media.captureStream = () => {
+    captures += 1;
+    throw new Error('capture blocked');
+  };
+  env.fireDoc('play', media);
+  for (let i = 0; i < 30; i++) await env.settle(2);
+  const spent = captures;
+  assert.ok(spent >= 10, 'precondition: retries probed capture repeatedly, got ' + spent);
+
+  const poll = env.runIntervalByDelay(5000).entry;
+  for (let i = 0; i < 3; i++) {
+    poll.cb();
+    await env.settle(4);
+  }
+  assert.strictEqual(captures, spent, 'the safety poll must not re-probe capture after the budget is spent');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, settings: { slow: 0.85, reverbIntensity: 0.5 } });
+  await env.settle(4);
+  assert.ok(captures > spent, 'a settings change resets the budget and probing resumes');
+});
+
+test('MAJOR2 (vm-stub): the attach-success/processor-failure loop is bounded and ends in fallback', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached and muted');
+  const buildsAtStart = env.stats.workletNodes.length;
+  assert.ok(buildsAtStart >= 1, 'precondition: a graph was built');
+
+  const poll = env.runIntervalByDelay(5000).entry;
+  for (let i = 0; i < 6; i++) {
+    const node = env.stats.workletNodes.at(-1);
+    assert.ok(node && typeof node.onprocessorerror === 'function', 'precondition: processor hook wired on iteration ' + i);
+    node.onprocessorerror();
+    for (let j = 0; j < 10; j++) await env.settle(2);
+    poll.cb();
+    for (let j = 0; j < 10; j++) await env.settle(2);
+  }
+
+  const builds = env.stats.workletNodes.length - buildsAtStart;
+  assert.ok(builds <= 2, 'total graph builds bounded by the reattach budget plus slack; got +' + builds);
+  assert.strictEqual(media.muted, false, 'the endpoint is fallback, unmuted');
+  assert.strictEqual(media.playbackRate, 0.8, 'the endpoint applies the element rate');
+  const status = liveStatus(env);
+  assert.ok(status && status.fallbackCount >= 1, 'live status counts the fallback controller');
+  assert.strictEqual(status.attachedCount, 0, 'no controller stays attached in the fallback endpoint');
+});
+
+test('minor2 (static): the no-audio-track branch unmutes only through enterFallback', () => {
+  const src = read('content-script.js');
+  const branchStart = src.indexOf('if (!stream.getAudioTracks().length)');
+  assert.ok(branchStart !== -1, 'precondition: no-audio-track branch exists');
+  const branchEnd = src.indexOf('enterFallback(controller);', branchStart);
+  assert.ok(branchEnd !== -1, 'precondition: the branch enters fallback');
+  const branch = src.slice(branchStart, branchEnd);
+  assert.ok(!/\.muted\s*=\s*false/.test(branch), 'no direct unmute before enterFallback disconnects in the no-track branch');
+
+  const directSites = [...src.matchAll(/\.muted\s*=\s*false/g)].map((match) => match.index);
+  const restoreStart = src.indexOf('function restoreMediaPlaybackState(controller)');
+  const restoreEnd = src.indexOf('\n  }', restoreStart);
+  assert.ok(restoreStart !== -1 && restoreEnd !== -1, 'precondition: teardown restore exists');
+  assert.ok(
+    directSites.length >= 1 && directSites.every((index) => index > restoreStart && index < restoreEnd),
+    'every direct muted=false site is inside teardown-after-disconnect restore; got '
+      + directSites.map((index) => src.slice(Math.max(0, index - 40), index + 20).replace(/[\r\n]+/g, ' ')).join(' | ')
+  );
+
+  const fallbackStart = src.indexOf('function enterFallback(controller');
+  const fallbackEnd = src.indexOf('function exitFallback(controller)', fallbackStart);
+  assert.ok(fallbackStart !== -1 && fallbackEnd !== -1, 'precondition: enterFallback body is bounded');
+  const fallbackBody = src.slice(fallbackStart, fallbackEnd);
+  const stripCommentsStringsAndRegex = (input, preserveStrings = false) => {
+    const regexKeywords = new Set(['return', 'typeof', 'case', 'delete', 'void', 'in', 'of', 'instanceof', 'new', 'do', 'else', 'yield', 'await', 'throw']);
+    const isIdentChar = (ch) => /[A-Za-z0-9_$]/.test(ch);
+    const canStartRegex = (pos) => {
+      let j = pos - 1;
+      while (j >= 0 && /\s/.test(input[j])) j -= 1;
+      if (j < 0) return true;
+      const prev = input[j];
+      if (prev === ')' || prev === ']' || prev === '}' || prev === '"' || prev === "'" || prev === '`') return false;
+      if (prev === '+' || prev === '-') {
+        if (input[j - 1] === prev) return false;
+        return true;
+      }
+      if (isIdentChar(prev)) {
+        let start = j;
+        while (start >= 0 && isIdentChar(input[start])) start -= 1;
+        return regexKeywords.has(input.slice(start + 1, j + 1));
+      }
+      return true;
+    };
+    let out = '';
+    let i = 0;
+    const templateStack = [];
+    while (i < input.length) {
+      const frame = templateStack.at(-1);
+      const ch = input[i];
+      const next = input[i + 1] || '';
+      if (frame && frame.kind === 'template') {
+        if (ch === '\\') { out += preserveStrings ? input.slice(i, i + 2) : '  '; i += 2; continue; }
+        if (ch === '`') { out += preserveStrings ? '`' : ' '; i += 1; templateStack.pop(); continue; }
+        if (ch === '$' && next === '{') { out += preserveStrings ? '${' : '  '; i += 2; templateStack.push({ kind: 'interp', depth: 1 }); continue; }
+        out += preserveStrings || ch === '\n' ? ch : ' ';
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        while (i < input.length && input[i] !== '\n') { out += ' '; i += 1; }
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        out += '  ';
+        i += 2;
+        while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) {
+          out += input[i] === '\n' ? '\n' : ' ';
+          i += 1;
+        }
+        if (i < input.length) { out += '  '; i += 2; }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        out += preserveStrings ? ch : ' ';
+        i += 1;
+        while (i < input.length && input[i] !== ch && input[i] !== '\n') {
+          if (input[i] === '\\') { out += preserveStrings ? input.slice(i, i + 2) : '  '; i += 2; continue; }
+          out += preserveStrings ? input[i] : ' ';
+          i += 1;
+        }
+        if (i < input.length && input[i] === ch) { out += preserveStrings ? ch : ' '; i += 1; }
+        continue;
+      }
+      if (ch === '`') {
+        out += preserveStrings ? '`' : ' ';
+        i += 1;
+        templateStack.push({ kind: 'template' });
+        continue;
+      }
+      if (ch === '/' && canStartRegex(i)) {
+        out += ' ';
+        i += 1;
+        let inClass = false;
+        while (i < input.length && input[i] !== '\n') {
+          const rc = input[i];
+          if (rc === '\\') { out += '  '; i += 2; continue; }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) { out += ' '; i += 1; break; }
+          out += ' ';
+          i += 1;
+        }
+        while (i < input.length && /[A-Za-z]/.test(input[i])) { out += ' '; i += 1; }
+        continue;
+      }
+      if (frame && frame.kind === 'interp') {
+        if (ch === '{') { frame.depth += 1; out += ch; i += 1; continue; }
+        if (ch === '}') {
+          frame.depth -= 1;
+          if (frame.depth === 0) { templateStack.pop(); out += ' '; i += 1; continue; }
+          out += ch;
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      i += 1;
+    }
+    return out;
+  };
+  const extractFunctionDefs = (strippedText) => {
+    const defs = [];
+    const seenDefs = new Set();
+    const skipWs = (index) => {
+      let k = index;
+      while (k < strippedText.length && /\s/.test(strippedText[k])) k += 1;
+      return k;
+    };
+    const findMatchingParen = (openIndex) => {
+      let depth = 0;
+      for (let k = openIndex; k < strippedText.length; k += 1) {
+        if (strippedText[k] === '(') depth += 1;
+        else if (strippedText[k] === ')') {
+          depth -= 1;
+          if (depth === 0) return k;
+        }
+      }
+      return -1;
+    };
+    const findBody = (bodyStart) => {
+      if (strippedText[bodyStart] === '{') {
+        let depth = 0;
+        for (let k = bodyStart; k < strippedText.length; k += 1) {
+          if (strippedText[k] === '{') depth += 1;
+          else if (strippedText[k] === '}') {
+            depth -= 1;
+            if (depth === 0) return { body: strippedText.slice(bodyStart + 1, k), end: k };
+          }
+        }
+        return null;
+      }
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      for (let k = bodyStart; k < strippedText.length; k += 1) {
+        const ch = strippedText[k];
+        if (ch === '(') parenDepth += 1;
+        else if (ch === ')') { if (parenDepth === 0) return { body: strippedText.slice(bodyStart, k), end: k }; parenDepth -= 1; }
+        else if (ch === '[') bracketDepth += 1;
+        else if (ch === ']') { if (bracketDepth === 0) return { body: strippedText.slice(bodyStart, k), end: k }; bracketDepth -= 1; }
+        else if (ch === '{') braceDepth += 1;
+        else if (ch === '}') { if (braceDepth === 0) return { body: strippedText.slice(bodyStart, k), end: k }; braceDepth -= 1; }
+        else if (parenDepth === 0 && bracketDepth === 0 && braceDepth === 0 && (ch === ';' || ch === '\n' || ch === ',')) {
+          return { body: strippedText.slice(bodyStart, k), end: k };
+        }
+      }
+      return { body: strippedText.slice(bodyStart), end: strippedText.length };
+    };
+    const pushDef = (name, start, bodyStart) => {
+      if (bodyStart < 0 || bodyStart >= strippedText.length) return;
+      const found = findBody(bodyStart);
+      if (!found) return;
+      const key = name + '@' + start + '@' + found.end;
+      if (seenDefs.has(key)) return;
+      seenDefs.add(key);
+      defs.push({ name, start, end: found.end, body: found.body });
+    };
+    const pushParenBody = (name, start, openParen) => {
+      const closeParen = findMatchingParen(openParen);
+      if (closeParen === -1) return;
+      const bodyStart = skipWs(closeParen + 1);
+      if (strippedText[bodyStart] === '{') pushDef(name, start, bodyStart);
+    };
+    for (const match of strippedText.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+      pushParenBody(match[1], match.index, match.index + match[0].length - 1);
+    }
+    for (const match of strippedText.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\s*(?:[A-Za-z_$][\w$]*\s*)?\(/g)) {
+      pushParenBody(match[1], match.index, match.index + match[0].length - 1);
+    }
+    for (const match of strippedText.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g)) {
+      const openParen = match.index + match[0].length - 1;
+      const closeParen = findMatchingParen(openParen);
+      if (closeParen === -1) continue;
+      const afterParen = skipWs(closeParen + 1);
+      if (strippedText.startsWith('=>', afterParen)) pushDef(match[1], match.index, skipWs(afterParen + 2));
+    }
+    for (const match of strippedText.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/g)) {
+      pushDef(match[1], match.index, skipWs(match.index + match[0].length));
+    }
+    const methodKeywords = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'new', 'delete', 'void', 'in', 'of', 'instanceof', 'else', 'do', 'yield', 'await', 'function', 'with']);
+    for (const match of strippedText.matchAll(/(?:^|[\{,;}])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/g)) {
+      if (methodKeywords.has(match[1])) continue;
+      pushParenBody(match[1], match.index, match.index + match[0].length - 1);
+    }
+    const pushArrowAfterParens = (name, start, openParen) => {
+      const closeParen = findMatchingParen(openParen);
+      if (closeParen === -1) return;
+      const afterParen = skipWs(closeParen + 1);
+      if (strippedText.startsWith('=>', afterParen)) pushDef(name, start, skipWs(afterParen + 2));
+    };
+    for (const match of strippedText.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?\(/g)) {
+      pushArrowAfterParens(match[1], match.index, match.index + match[0].length - 1);
+    }
+    for (const match of strippedText.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/g)) {
+      pushDef(match[1], match.index, skipWs(match.index + match[0].length));
+    }
+    for (const match of strippedText.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?function\s*(?:[A-Za-z_$][\w$]*\s*)?\(/g)) {
+      pushParenBody(match[1], match.index, match.index + match[0].length - 1);
+    }
+    for (const match of strippedText.matchAll(/\.\s*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g)) {
+      pushArrowAfterParens(match[1], match.index, match.index + match[0].length - 1);
+    }
+    for (const match of strippedText.matchAll(/\.\s*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*=>/g)) {
+      pushDef(match[1], match.index, skipWs(match.index + match[0].length));
+    }
+    for (const match of strippedText.matchAll(/\.\s*([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?function\s*(?:[A-Za-z_$][\w$]*\s*)?\(/g)) {
+      pushParenBody(match[1], match.index, match.index + match[0].length - 1);
+    }
+    return defs;
+  };
+  const calledNamesIn = (body) => {
+    const names = new Set();
+    for (const match of body.matchAll(/(?:[A-Za-z_$][\w$]*\s*\.\s*)*([A-Za-z_$][\w$]*)\s*\(/g)) names.add(match[1]);
+    return names;
+  };
+  const isProvablyTrueMutedValue = (valueText) => {
+    if (/^true\s*(?:;|,|\)|\]|$)/m.test(valueText)) return true;
+    if (/^!\s*false\s*(?:;|,|\)|\]|$)/m.test(valueText)) return true;
+    return false;
+  };
+  const mutedAssignmentsIn = (text) => {
+    const assignments = [];
+    for (const match of text.matchAll(/\.\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g)) {
+      if (!/muted/i.test(match[1])) continue;
+      assignments.push({ index: match.index, valueText: text.slice(match.index + match[0].length) });
+    }
+    for (const match of text.matchAll(/\[\s*(['"`])([^'"`]*)\1\s*\]\s*=(?![=>])\s*/g)) {
+      if (!/muted/i.test(match[2])) continue;
+      assignments.push({ index: match.index, valueText: text.slice(match.index + match[0].length) });
+    }
+    for (const match of text.matchAll(/(?:^|[^\w$.'`])(muted)\s*=(?![=>])\s*/gi)) {
+      assignments.push({ index: match.index + match[0].indexOf(match[1]), valueText: text.slice(match.index + match[0].length) });
+    }
+    return assignments;
+  };
+  const hasUnmutingMutedAssignment = (text) => (
+    mutedAssignmentsIn(text).some((assignment) => !isProvablyTrueMutedValue(assignment.valueText))
+  );
+  const computeUnmutingNames = (allDefs) => {
+    const unmuting = new Set();
+    const callsByDef = allDefs.map((def) => calledNamesIn(def.body));
+    allDefs.forEach((def) => {
+      if (hasUnmutingMutedAssignment(def.rawText || def.body)) unmuting.add(def.name);
+    });
+    let changed = true;
+    while (changed) {
+      changed = false;
+      allDefs.forEach((def, index) => {
+        if (unmuting.has(def.name)) return;
+        for (const called of callsByDef[index]) {
+          if (unmuting.has(called)) {
+            unmuting.add(def.name);
+            changed = true;
+            break;
+          }
+        }
+      });
+    }
+    return unmuting;
+  };
+  const preservedSrc = stripCommentsStringsAndRegex(src, true);
+  const fileDefs = extractFunctionDefs(stripCommentsStringsAndRegex(src)).map((def) => ({
+    ...def,
+    rawText: preservedSrc.slice(def.start, def.end + 1),
+  }));
+  const unmuteAfterDisconnects = (body, extraDefs = '') => {
+    const stripped = stripCommentsStringsAndRegex(body);
+    const preservedBody = stripCommentsStringsAndRegex(body, true);
+    const withRawText = (defs, preservedText) => defs.map((def) => ({
+      ...def,
+      rawText: preservedText.slice(def.start, def.end + 1),
+    }));
+    const inlineDefs = withRawText(extractFunctionDefs(stripped), preservedBody);
+    const extraDefList = extraDefs
+      ? withRawText(extractFunctionDefs(stripCommentsStringsAndRegex(extraDefs)), stripCommentsStringsAndRegex(extraDefs, true))
+      : [];
+    const helperNames = computeUnmutingNames([...fileDefs, ...extraDefList, ...inlineDefs]);
+    const excludedRanges = [];
+    for (const def of inlineDefs) {
+      if (!helperNames.has(def.name)) continue;
+      if (!/disconnectNode\s*\(|\.disconnect\s*\(/.test(def.body)) excludedRanges.push([def.start, def.end]);
+    }
+    const inExcluded = (index) => excludedRanges.some(([start, end]) => index >= start && index <= end);
+    const disconnects = [...stripped.matchAll(/disconnectNode\s*\(|\.disconnect\s*\(/g)].map((match) => match.index).filter((index) => !inExcluded(index));
+    if (disconnects.length < 1) return false;
+    const unmutes = new Set();
+    for (const assignment of mutedAssignmentsIn(preservedBody)) {
+      if (isProvablyTrueMutedValue(assignment.valueText)) continue;
+      if (!inExcluded(assignment.index)) unmutes.add(assignment.index);
+    }
+    for (const match of stripped.matchAll(/(?:[A-Za-z_$][\w$]*\s*\.\s*)*([A-Za-z_$][\w$]*)\s*\(/g)) {
+      if (inExcluded(match.index)) continue;
+      if (/function\s+(?:async\s+)?$/.test(stripped.slice(0, match.index))) continue;
+      if (/mute/i.test(match[1]) || helperNames.has(match[1])) unmutes.add(match.index);
+    }
+    return unmutes.size >= 1 && Math.min(...unmutes) > Math.max(...disconnects);
+  };
+  assert.ok(
+    unmuteAfterDisconnects(fallbackBody),
+    'the earliest unmute-shaped operation in enterFallback is after the earliest graph disconnect'
+  );
+  const helperFixture = [
+    'function enterFallback(controller) {',
+    '  unmuteMedia(controller, false);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(helperFixture),
+    'the predicate catches a helper-mediated unmute placed before the disconnects'
+  );
+  const unmuteLine = fallbackBody.match(/[^\r\n]*setMuted\([^)]*,\s*false\s*\)[^\r\n]*\r?\n/);
+  assert.ok(unmuteLine, 'precondition: enterFallback has a setMuted(..., false) line to reorder');
+  const reordered = fallbackBody.replace(unmuteLine[0], '').replace(
+    /(disconnectNode\()/,
+    unmuteLine[0].trimStart() + '    $1'
+  );
+  assert.ok(reordered !== fallbackBody, 'precondition: the reordered fixture differs from the real body');
+  assert.ok(!unmuteAfterDisconnects(reordered), 'the static predicate catches an unmute moved above the disconnects');
+
+  const aliasedFixture = [
+    'function enterFallback(controller) {',
+    '  unmuteMedia(controller, 0);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(aliasedFixture),
+    'the predicate catches an aliased mute-named call with a non-false argument before the disconnects'
+  );
+  const variableArgFixture = [
+    'function enterFallback(controller, value) {',
+    '  setMuted(controller, value);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(variableArgFixture),
+    'the predicate catches a variable-argument mute call before the disconnects'
+  );
+  const directAssignFixture = [
+    'function enterFallback(controller, value) {',
+    '  controller.media.muted = value;',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(directAssignFixture),
+    'the predicate catches any direct muted assignment before the disconnects'
+  );
+  const computedMemberHoldFixture = [
+    'function enterFallback(controller) {',
+    "  controller.media['muted'] = false;",
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(computedMemberHoldFixture),
+    'HOLD MAJOR3: a computed-member muted unmute before the disconnects fails'
+  );
+  const negatedBareHoldFixture = [
+    'function helperRestore(controller) {',
+    '  muted = !1;',
+    '}',
+    'function enterFallback(controller) {',
+    '  helperRestore(controller);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(negatedBareHoldFixture),
+    'HOLD MAJOR3: a bare muted = !1 in a non-mute-named helper before the disconnects fails'
+  );
+  const variableBareHoldFixture = [
+    'function helperRestore(controller, isMuted) {',
+    '  muted = isMuted;',
+    '}',
+    'function enterFallback(controller) {',
+    '  helperRestore(controller, false);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(variableBareHoldFixture),
+    'HOLD MAJOR3: a bare muted = variable in a non-mute-named helper before the disconnects fails'
+  );
+  const propArrowDefs = '{ restoreLikeProp: (c) => { c.media.muted = false; } };';
+  const propArrowHoldFixture = [
+    'function enterFallback(controller) {',
+    '  restoreLikeProp(controller);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(propArrowHoldFixture, propArrowDefs),
+    'HOLD MINOR1: a property-value arrow helper with a muted assignment before the disconnects fails'
+  );
+  const memberArrowDefs = 'obj.restoreLikeMember = (c) => { c.media.muted = false; };';
+  const memberArrowHoldFixture = [
+    'function enterFallback(controller) {',
+    '  restoreLikeMember(controller);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(memberArrowHoldFixture, memberArrowDefs),
+    'HOLD MINOR1: a member-assignment arrow helper with a muted assignment before the disconnects fails'
+  );
+  const negatedTrueHoldFixture = [
+    'function enterFallback(controller) {',
+    '  muted = !true;',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(negatedTrueHoldFixture),
+    'HOLD MAJOR3: a bare muted = !true unmute before the disconnects fails'
+  );
+  const ternaryHoldFixture = [
+    'function enterFallback(controller, flag) {',
+    '  muted = flag ? true : false;',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(ternaryHoldFixture),
+    'HOLD MAJOR3: a bare muted ternary with a false branch before the disconnects fails'
+  );
+  const bareAfterHoldFixture = [
+    'function enterFallback(controller) {',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '  muted = !1;',
+    '}',
+  ].join('\n');
+  assert.ok(
+    unmuteAfterDisconnects(bareAfterHoldFixture),
+    'HOLD MAJOR3: a bare muted = !1 after all disconnects passes'
+  );
+  const commentedRealBody = fallbackBody.replace(
+    /(disconnectNode\()/,
+    '// setMuted(controller, false); controller.media.muted = false;\n    $1'
+  );
+  assert.ok(commentedRealBody !== fallbackBody, 'precondition: the commented fixture differs from the real body');
+  assert.ok(
+    unmuteAfterDisconnects(commentedRealBody),
+    'a comment naming a mute call before the disconnects does not fail the real body'
+  );
+  const stringFixture = [
+    'function enterFallback(controller) {',
+    '  const label = "setMuted(controller, false)";',
+    '  disconnectNode(controller.source);',
+    '  restoreMediaPlaybackState(controller);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    unmuteAfterDisconnects(stringFixture),
+    'a string naming a mute call before the disconnects does not count, and restore after disconnects is legitimate'
+  );
+  const withRestore = fallbackBody.replace(
+    /(disconnectNode\(controller\.dattorroNode\);)/,
+    '$1\n    restoreMediaPlaybackState(controller);'
+  );
+  assert.ok(withRestore !== fallbackBody, 'precondition: the restore fixture differs from the real body');
+  assert.ok(
+    unmuteAfterDisconnects(withRestore),
+    'restoreMediaPlaybackState called from enterFallback after the disconnects passes'
+  );
+
+  const sandwichFixture = [
+    'function enterFallback(controller) {',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '  disconnectNode(controller.dryGain);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(sandwichFixture),
+    'MAJOR3: an unmute between two disconnects fails; every disconnect precedes any unmute'
+  );
+
+  const restoreBeforeFixture = [
+    'function enterFallback(controller) {',
+    '  restoreMediaPlaybackState(controller);',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(restoreBeforeFixture),
+    'MAJOR4: restoreMediaPlaybackState before the disconnects is an unmute site at the call position'
+  );
+
+  const extraHelperDefs = 'function restoreLikePlayback(controller) { controller.media.muted = false; }';
+  const helperBeforeFixture = [
+    'function enterFallback(controller) {',
+    '  restoreLikePlayback(controller);',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(helperBeforeFixture, extraHelperDefs),
+    'MAJOR4: a file-local helper whose body sets muted=false called before the disconnects fails'
+  );
+  const helperAfterFixture = helperBeforeFixture
+    .replace('  restoreLikePlayback(controller);\n', '')
+    .replace('  setMuted(controller, false);', '  restoreLikePlayback(controller);\n  setMuted(controller, false);');
+  assert.ok(helperAfterFixture !== helperBeforeFixture, 'precondition: the helper-after fixture differs from the helper-before fixture');
+  assert.ok(
+    unmuteAfterDisconnects(helperAfterFixture, extraHelperDefs),
+    'MAJOR4: the same muted=false helper called after all disconnects passes'
+  );
+
+  const inlineHelperDefs = 'function inlineRestore(controller) { controller.media.muted = false; }';
+  const inlineBeforeFixture = inlineHelperDefs + '\n' + helperBeforeFixture.replace('restoreLikePlayback', 'inlineRestore');
+  assert.ok(
+    !unmuteAfterDisconnects(inlineBeforeFixture),
+    'MAJOR4: an inline muted=false helper called before the disconnects fails'
+  );
+  const inlineAfterFixture = inlineBeforeFixture
+    .replace('  inlineRestore(controller);\n', '')
+    .replace('  setMuted(controller, false);', '  inlineRestore(controller);\n  setMuted(controller, false);');
+  assert.ok(inlineAfterFixture !== inlineBeforeFixture, 'precondition: the inline-after fixture differs from the inline-before fixture');
+  assert.ok(
+    unmuteAfterDisconnects(inlineAfterFixture),
+    'MAJOR4: an inline muted=false helper called after all disconnects passes'
+  );
+
+  const templateFixture = [
+    'function enterFallback(controller) {',
+    '  const label = `state ${ { value: setMuted(controller, false) }.value } end`;',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(templateFixture),
+    'MINOR1: an unmute inside a template interpolation before the disconnects is code and fails'
+  );
+
+  const regexFixture = [
+    'function enterFallback(controller) {',
+    '  const pattern = /"muted=false setMuted(controller, false)/;',
+    "  const quotePattern = /[\'\"]muted=false/;",
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    unmuteAfterDisconnects(regexFixture),
+    'MINOR1: a regex literal holding a quote and mute text before the disconnects is not code'
+  );
+
+  const divisionFixture = [
+    'function enterFallback(controller, total, count) {',
+    '  const pacing = total / count;',
+    '  setMuted(controller, false);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(divisionFixture),
+    'MINOR1: a division slash does not hide the unmute code that follows it'
+  );
+
+  const postfixDivisionFixture = [
+    'function enterFallback(controller) {',
+    '  let i = 0; i++ / 2; setMuted(controller, false);',
+    '  disconnectNode(controller.source);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(postfixDivisionFixture),
+    'MINOR1: postfix ++ before a slash is division, so the same-line unmute before the disconnects fails'
+  );
+  const postfixDecrementFixture = postfixDivisionFixture.replace('i++ / 2', 'i-- / 2');
+  assert.ok(postfixDecrementFixture !== postfixDivisionFixture, 'precondition: decrement fixture differs');
+  assert.ok(
+    !unmuteAfterDisconnects(postfixDecrementFixture),
+    'MINOR1: postfix -- before a slash is division, so the same-line unmute before the disconnects fails'
+  );
+
+  const wrapperDefs = [
+    'function handoffPlayback(controller) { restoreMediaPlaybackState(controller); }',
+    'function handoffAgain(controller) { handoffPlayback(controller); }',
+    'function handoffMuted(controller) { setMuted(controller, false); }',
+  ].join('\n');
+  const wrapperBeforeFixture = [
+    'function enterFallback(controller) {',
+    '  handoffAgain(controller);',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(wrapperBeforeFixture, wrapperDefs),
+    'MAJOR1: a transitive wrapper -> restoreMediaPlaybackState helper called before the disconnects fails'
+  );
+  const wrapperAfterFixture = wrapperBeforeFixture
+    .replace('  handoffAgain(controller);\n', '')
+    .replace('  setMuted(controller, false);', '  handoffAgain(controller);\n  setMuted(controller, false);');
+  assert.ok(wrapperAfterFixture !== wrapperBeforeFixture, 'precondition: wrapper-after fixture differs');
+  assert.ok(
+    unmuteAfterDisconnects(wrapperAfterFixture, wrapperDefs),
+    'MAJOR1: the same transitive wrapper called after all disconnects passes'
+  );
+  const mutedWrapperBeforeFixture = wrapperBeforeFixture.replace('handoffAgain', 'handoffMuted');
+  assert.ok(
+    !unmuteAfterDisconnects(mutedWrapperBeforeFixture, wrapperDefs),
+    'MAJOR1: a wrapper calling setMuted before the disconnects fails transitively'
+  );
+
+  const helperForms = [
+    ['single-parameter arrow', 'const sneakA = c => { c.media.muted = false; };', 'sneakA'],
+    ['parenthesised arrow', 'const sneakB = (c) => { c.media.muted = false; };', 'sneakB'],
+    ['arrow with a default containing a close paren', 'const sneakC = (c = f(1)) => { c.media.muted = false; };', 'sneakC'],
+    ['expression-body arrow', 'const sneakD = (c) => c.media.muted = false;', 'sneakD'],
+    ['single-parameter expression-body arrow', 'const sneakE = c => c.media.muted = false;', 'sneakE'],
+    ['object method', 'const sneakF = { sneakMethod(c) { c.media.muted = false; } };', 'sneakMethod'],
+    ['async object method', 'const sneakG = { async sneakAsync(c) { c.media.muted = false; } };', 'sneakAsync'],
+    ['function declaration with a default containing a close paren', 'function sneakH(c = f(1)) { c.media.muted = false; }', 'sneakH'],
+  ];
+  for (const [label, defs, callName] of helperForms) {
+    const beforeFixture = [
+      'function enterFallback(controller) {',
+      '  ' + callName + '(controller);',
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      !unmuteAfterDisconnects(beforeFixture, defs),
+      'MINOR2: a ' + label + ' helper called before the disconnects fails'
+    );
+    const afterFixture = [
+      'function enterFallback(controller) {',
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  ' + callName + '(controller);',
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      unmuteAfterDisconnects(afterFixture, defs),
+      'MINOR2: a ' + label + ' helper called after all disconnects passes'
+    );
+  }
+
+  const major3Forms = [
+    ['computed-member muted assignment helper', "function sneakComputed(c) { c.media['muted'] = false; }", 'sneakComputed(controller);'],
+    ['double-quoted computed-member muted assignment helper', 'function sneakComputedDq(c) { c.media["muted"] = false; }', 'sneakComputedDq(controller);'],
+    ['template-literal computed-member muted assignment helper', 'function sneakComputedTpl(c) { c.media[`muted`] = false; }', 'sneakComputedTpl(controller);'],
+    ['negated muted assignment in a non-mute-named helper', 'function sneakNegated(c) { c.media.muted = !1; }', 'sneakNegated(controller);'],
+    ['variable muted assignment in a non-mute-named helper', 'function sneakVariable(c, value) { c.media.muted = value; }', 'sneakVariable(controller, false);'],
+    ['ternary muted assignment with a false branch in a non-mute-named helper', 'function sneakTernary(c, flag) { c.media.muted = flag ? true : false; }', 'sneakTernary(controller, true);'],
+  ];
+  for (const [label, defs, call] of major3Forms) {
+    const beforeFixture = [
+      'function enterFallback(controller) {',
+      '  ' + call,
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      !unmuteAfterDisconnects(beforeFixture, defs),
+      'MAJOR3: a ' + label + ' called before the disconnects fails'
+    );
+    const afterFixture = [
+      'function enterFallback(controller) {',
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  ' + call,
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      unmuteAfterDisconnects(afterFixture, defs),
+      'MAJOR3: a ' + label + ' called after all disconnects passes'
+    );
+  }
+
+  const directComputedBefore = [
+    'function enterFallback(controller) {',
+    "  controller.media['muted'] = false;",
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    !unmuteAfterDisconnects(directComputedBefore),
+    'MAJOR3: a direct computed-member muted assignment before the disconnects fails'
+  );
+  const directComputedAfter = [
+    'function enterFallback(controller) {',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    "  controller.media['muted'] = false;",
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    unmuteAfterDisconnects(directComputedAfter),
+    'MAJOR3: a direct computed-member muted assignment after all disconnects passes'
+  );
+
+  const onlyMutesDefs = 'function applyPlaybackState(c) { c.media.muted = true; }';
+  const mutesBeforeFixture = [
+    'function enterFallback(controller) {',
+    '  applyPlaybackState(controller);',
+    '  disconnectNode(controller.source);',
+    '  disconnectNode(controller.dryGain);',
+    '  setMuted(controller, false);',
+    '}',
+  ].join('\n');
+  assert.ok(
+    unmuteAfterDisconnects(mutesBeforeFixture, onlyMutesDefs),
+    'MAJOR3: a helper assigning only muted=true before the disconnects is muting, not an unmute site'
+  );
+
+  const minor1Forms = [
+    ['property-value arrow helper', 'const sneakHolder = { sneakProp: (c) => { c.media.muted = false; } };', 'sneakProp(controller);'],
+    ['property-value function helper', 'const sneakHolderFn = { sneakPropFn: function (c) { c.media.muted = false; } };', 'sneakPropFn(controller);'],
+    ['member-assignment arrow helper', 'const sneakObj = {}; sneakObj.sneakMem = (c) => { c.media.muted = false; };', 'sneakObj.sneakMem(controller);'],
+    ['member-assignment function helper', 'const sneakObjFn = {}; sneakObjFn.sneakMemFn = function (c) { c.media.muted = false; };', 'sneakObjFn.sneakMemFn(controller);'],
+  ];
+  for (const [label, defs, call] of minor1Forms) {
+    const beforeFixture = [
+      'function enterFallback(controller) {',
+      '  ' + call,
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      !unmuteAfterDisconnects(beforeFixture, defs),
+      'MINOR1: a ' + label + ' called before the disconnects fails'
+    );
+    const afterFixture = [
+      'function enterFallback(controller) {',
+      '  disconnectNode(controller.source);',
+      '  disconnectNode(controller.dryGain);',
+      '  ' + call,
+      '  setMuted(controller, false);',
+      '}',
+    ].join('\n');
+    assert.ok(
+      unmuteAfterDisconnects(afterFixture, defs),
+      'MINOR1: a ' + label + ' called after all disconnects passes'
+    );
+  }
+
+});
+
+test('MAJOR1 (content bootstrap): a stale runtime response is never applied and one retry carries the newest state', async () => {
+  const env = createContentEnv({
+    runtimeResponses: [
+      { ok: false, error: 'stale', bypass: true, settings: { slow: 0.55, reverbIntensity: 0.5 } },
+      { ok: true, eligible: true, bypass: false, settings: { slow: 0.85, reverbIntensity: 0.5 } },
+    ],
+  });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.playbackRate !== 0.85; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.85, 'the retried newest runtime state is applied, never the stale payload');
+  assert.notStrictEqual(media.playbackRate, 0.55, 'the stale payload rate is never applied');
+});
+
+test('MAJOR1 (vm-stub order): teardownController disconnects the graph source before the restore unmute', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached element is muted');
+  const disconnectsAtUnmute = [];
+  let mutedValue = media.muted;
+  Object.defineProperty(media, 'muted', {
+    configurable: true,
+    get() { return mutedValue; },
+    set(value) {
+      mutedValue = Boolean(value);
+      if (mutedValue === false) disconnectsAtUnmute.push(env.stats.disconnects);
+    },
+  });
+  const disconnectsBefore = env.stats.disconnects;
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: true, settings: { slow: 0.8, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 30 && media.muted !== false; i++) await env.settle(2);
+  assert.strictEqual(media.muted, false, 'bypass teardown hands the element back unmuted');
+  assert.ok(env.stats.disconnects > disconnectsBefore, 'teardown disconnects the graph source');
+  assert.ok(
+    disconnectsAtUnmute.length >= 1 && disconnectsAtUnmute[0] > disconnectsBefore,
+    'the first restore unmute happens only after a graph disconnect; got ' + JSON.stringify(disconnectsAtUnmute)
+  );
+});
+
+test('MAJOR3 (vm-stub sequence): a lower buildSequence state never overrides a newer applied state', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.playbackRate !== 0.8; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.8, 'precondition: initial rate applied');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: 5, settings: { slow: 0.9, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.playbackRate !== 0.9; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.9, 'sequence 5 state is applied');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: 3, settings: { slow: 0.55, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 10; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.9, 'lower sequence 3 never overrides applied sequence 5');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: 6, settings: { slow: 0.85, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.playbackRate !== 0.85; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.85, 'newer sequence 6 applies');
+});
+
+test('MINOR3 (vm-stub): TOGGLE_CHANGED for another site or an ok:false payload never flips bypass', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'precondition: attached element is muted');
+
+  env.sendRuntime({ type: 'TOGGLE_CHANGED', siteKey: 'other.example', enabled: false });
+  for (let i = 0; i < 10; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'another-site toggle never flips this document bypass');
+
+  env.sendRuntime({ type: 'TOGGLE_CHANGED', ok: false, siteKey: 'music.youtube.com', enabled: false });
+  for (let i = 0; i < 10; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'an ok:false toggle payload never flips bypass');
+
+  env.sendRuntime({ type: 'TOGGLE_CHANGED', siteKey: 'music.youtube.com', enabled: false });
+  for (let i = 0; i < 40 && media.muted !== false; i++) await env.settle(2);
+  assert.strictEqual(media.muted, false, 'own-site toggle flips bypass and tears down');
+
+  env.sendRuntime({ type: 'TOGGLE_CHANGED', siteKey: 'other.example', enabled: true });
+  for (let i = 0; i < 10; i++) await env.settle(2);
+  assert.strictEqual(media.muted, false, 'another-site re-enable never flips this document back');
+
+  env.sendRuntime({ type: 'TOGGLE_CHANGED', enabled: true });
+  for (let i = 0; i < 40 && media.muted !== true; i++) await env.settle(2);
+  assert.strictEqual(media.muted, true, 'a missing-siteKey legacy toggle is accepted when the message carries no site context');
+});
+
+test('MAJOR1 (vm-stub restart epoch): a post-restart epoch sequence applies and a stale pre-restart sequence is dropped', async () => {
+  const env = createContentEnv({ runtimeSettings: { slow: 0.8, reverbIntensity: 0.5 } });
+  const media = env.addMedia(false);
+  env.fireDoc('play', media);
+  for (let i = 0; i < 40 && media.playbackRate !== 0.8; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.8, 'precondition: initial rate applied');
+
+  const sequenced = (epochMs, counter) => epochMs * 1000 + counter;
+  const epochMs = 1767225600000;
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: sequenced(epochMs, 5), settings: { slow: 0.9, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.playbackRate !== 0.9; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.9, 'pre-restart epoch sequence 5 applies');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: sequenced(epochMs + 250, 1), settings: { slow: 0.85, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.playbackRate !== 0.85; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.85, 'post-restart epoch counter 1 applies, never dropped for restarting at 1');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: sequenced(epochMs, 9), settings: { slow: 0.55, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 10; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.85, 'a stale pre-restart payload never overrides the post-restart state');
+
+  env.sendRuntime({ type: 'APPLY_TAB_STATE', bypass: false, buildSequence: sequenced(epochMs + 250, 2), settings: { slow: 0.7, reverbIntensity: 0.5 } });
+  for (let i = 0; i < 40 && media.playbackRate !== 0.7; i++) await env.settle(2);
+  assert.strictEqual(media.playbackRate, 0.7, 'the next post-restart sequence applies');
 });

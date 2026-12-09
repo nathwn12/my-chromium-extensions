@@ -53,6 +53,7 @@
     lastActionsSongKey: null,
     lastTrustedSliderAt: 0,
     songPushSeq: 0,
+    lastAppliedBuildSequence: null,
     songQuerySeq: 0,
     pendingSongQuery: null,
     identityPlayed: false,
@@ -135,6 +136,14 @@
 
   void bootstrap(true);
 
+  async function requestRuntimeState() {
+    let runtime = await chrome.runtime.sendMessage({ type: 'GET_TAB_RUNTIME_STATE' });
+    if (runtime?.ok === false && runtime.error === 'stale') {
+      runtime = await chrome.runtime.sendMessage({ type: 'GET_TAB_RUNTIME_STATE' });
+    }
+    return runtime;
+  }
+
   async function bootstrap(ensureHooks) {
     mintPageHookToken();
     void loadDebugMode();
@@ -148,7 +157,7 @@
     queueScan();
 
     try {
-      const runtime = await chrome.runtime.sendMessage({ type: 'GET_TAB_RUNTIME_STATE' });
+      const runtime = await requestRuntimeState();
       applyRuntimeState(runtime);
     } catch {
       debugRecord('cs', 'error', 'runtime_unavailable');
@@ -229,6 +238,7 @@
           state.lastNonzeroIntensity = state.settings.reverbIntensity;
         }
         state.lastError = '';
+        resetAllAttachBudgets();
         syncAllMedia();
         sendResponse({ ok: true, settings: state.settings, status: getLiveStatus() });
         return false;
@@ -240,7 +250,7 @@
       }
 
       if (message?.type === 'TOGGLE_CHANGED') {
-        applyRuntimeState({ bypass: !message.enabled, eligible: state.eligible });
+        applyRuntimeState({ ...message, bypass: !message.enabled, eligible: state.eligible, settings: undefined });
         sendResponse({ ok: true });
         return false;
       }
@@ -252,6 +262,7 @@
       const media = event.target;
       if (!(media instanceof HTMLMediaElement)) return;
       const controller = trackMedia(media);
+      resetAttachBudget(controller);
       resetMuteDampener(controller);
       state.workletRetryCount = 0;
       syncMediaController(controller);
@@ -265,7 +276,7 @@
     document.addEventListener('playing', (event) => {
       const media = event.target;
       if (!(media instanceof HTMLMediaElement)) return;
-      trackMedia(media);
+      resetAttachBudget(trackMedia(media));
       const staleController = state.media.get(media);
       const playingGeneration = staleController ? staleController.generation : 0;
       void resumeContext().then(() => {
@@ -531,7 +542,7 @@
   function ensureSafetyPoll() {
     if (state.safetyPollTimer !== null) return;
     state.safetyPollTimer = setInterval(() => {
-      queueScan();
+      queueScan('safety');
     }, 5000);
   }
 
@@ -600,6 +611,12 @@
 
   function applyRuntimeState(runtime) {
     if (runtime && runtime.ok === false) return;
+    if (runtime?.siteKey && runtime.siteKey !== extractHostname(location.href)) return;
+    const buildSequence = runtime?.buildSequence;
+    if (typeof buildSequence === 'number' && Number.isFinite(buildSequence)) {
+      if (state.lastAppliedBuildSequence !== null && buildSequence < state.lastAppliedBuildSequence) return;
+      state.lastAppliedBuildSequence = buildSequence;
+    }
     state.eligible = Boolean(runtime?.eligible !== false);
     state.bypass = Boolean(runtime?.bypass);
     if (runtime?.settings !== undefined) {
@@ -609,6 +626,7 @@
       }
     }
     state.lastError = '';
+    resetAllAttachBudgets();
     syncAllMedia();
     restoreStoredVolume();
   }
@@ -632,7 +650,62 @@
   }
 
   function isAudible(controller) {
-    return Boolean(controller && controller.attached);
+    return Boolean(controller && controller.attached && !controller.fallback);
+  }
+
+  function isProtectedMedia(media) {
+    try {
+      return Boolean(media && (media.mediaKeys || (typeof media.encrypted === 'function' && media.encrypted())));
+    } catch {
+      return false;
+    }
+  }
+
+  function enterFallback(controller, terminal = false) {
+    if (!controller || controller.teardownPending) return;
+    if (controller.attached || controller.source || controller.dryGain || controller.reverbCompGain || controller.masterGain || controller.limiter || controller.dattorroNode) {
+      bumpGeneration(controller);
+      disconnectNode(controller.source);
+      disconnectNode(controller.dryGain);
+      disconnectNode(controller.reverbCompGain);
+      disconnectNode(controller.masterGain);
+      disconnectNode(controller.limiter);
+      disconnectNode(controller.dattorroNode);
+      if (controller.stream) {
+        controller.stream.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+          }
+        });
+      }
+      controller.attached = false;
+      controller.attachedSrc = '';
+      controller.sourceStale = false;
+      controller.lastPostedParams = null;
+      controller.stream = null;
+      controller.source = null;
+      controller.dryGain = null;
+      controller.reverbCompGain = null;
+      controller.masterGain = null;
+      controller.limiter = null;
+      controller.dattorroNode = null;
+    }
+    controller.fallback = true;
+    controller.fallbackTerminal = Boolean(terminal);
+    controller.failed = false;
+    state.lastError = '';
+    writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch);
+    setMuted(controller, false);
+    debugRecord('cs', 'fallback', 'rate');
+  }
+
+  function exitFallback(controller) {
+    if (!controller) return;
+    controller.fallbackTerminal = false;
+    if (!controller.fallback) return;
+    controller.fallback = false;
+    writeIntendedRate(controller, 1, false);
   }
 
   function settingsAreNeutral() {
@@ -716,13 +789,13 @@
     controller.generation = (controller.generation || 0) + 1;
   }
 
-  function queueScan() {
+  function queueScan(origin) {
     if (state.retired || state.scanQueued) return;
     state.scanQueued = true;
     queueMicrotask(() => {
       state.scanQueued = false;
       scanMediaElements();
-      syncAllMedia();
+      syncAllMedia(0, origin);
     });
   }
 
@@ -920,6 +993,7 @@
   function saveLockPitch(enabled) {
     const value = Boolean(enabled);
     state.settings = normalizeSettings({ ...state.settings, lockPitch: value });
+    resetAllAttachBudgets();
     syncAllMedia();
     try {
       return chrome.runtime.sendMessage({
@@ -1081,6 +1155,7 @@
   }
   const ATTACH_RETRY_MAX_ATTEMPTS = 20;
   const ATTACH_RETRY_MAX_DELAY_MS = 2000;
+  const ATTACH_STABILITY_MS = 5000;
   const MUTE_CORRECTION_WINDOW_MS = 1000;
   const MUTE_CORRECTION_BUDGET = 8;
   const MUTE_COOLDOWN_MS = 1000;
@@ -1126,7 +1201,7 @@
         }
       }
       for (const controller of state.media.values()) {
-        if (!controller.attached || controller.failed) continue;
+        if ((!controller.attached && !controller.fallback) || controller.failed) continue;
         enforceElementMute(controller);
         if (Math.abs(controller.media.playbackRate - state.settings.slow) > 0.02) {
           setMediaPlaybackState(controller, state.settings.slow, state.settings.lockPitch);
@@ -1192,7 +1267,7 @@
   async function refreshRuntimeState() {
     if (state.retired) return;
     try {
-      const runtime = await chrome.runtime.sendMessage({ type: 'GET_TAB_RUNTIME_STATE' });
+      const runtime = await requestRuntimeState();
       if (runtime && typeof runtime === 'object') {
         try {
           applyRuntimeState(runtime);
@@ -1227,10 +1302,16 @@
       attachedSrc: '',
       sourceStale: false,
       failed: false,
+      fallback: false,
+      fallbackTerminal: false,
       processorFailures: 0,
+      attachedAt: 0,
       generation: 0,
       pendingRetry: null,
       attachAttempts: 0,
+      attachBudgetExhausted: false,
+      teardownPending: false,
+      teardownTimer: null,
       lastAttachReset: 0,
       attachError: '',
       stream: null,
@@ -1238,6 +1319,7 @@
       dryGain: null,
       reverbCompGain: null,
       masterGain: null,
+      limiter: null,
       dattorroNode: null,
       originalRate: media.playbackRate,
       originalPitch: readPitchState(media),
@@ -1343,6 +1425,7 @@
   }
 
   function markTapStale(controller) {
+    resetAttachBudget(controller);
     if (controller.teardownPending) return;
     if (!controller.attached) {
       resetMuteDampener(controller);
@@ -1360,13 +1443,13 @@
   }
 
   function shouldBeActiveForController(controller) {
-    return state.eligible && !state.bypass && !settingsAreNeutral() && controller && controller.attached && !controller.failed;
+    return state.eligible && !state.bypass && !settingsAreNeutral() && controller && (controller.attached || controller.fallback) && !controller.failed;
   }
 
-  function syncAllMedia(retryCount = 0) {
+  function syncAllMedia(retryCount = 0, origin) {
     if (state.retired) return;
     for (const controller of state.media.values()) {
-      syncMediaController(controller, retryCount);
+      syncMediaController(controller, retryCount, origin);
     }
     const needsGraph = state.eligible && !state.bypass && !settingsAreNeutral();
     if (needsGraph && rateWatchdogTimer === null) {
@@ -1383,7 +1466,7 @@
     maybeSuspendContext();
   }
 
-  function syncMediaController(controller, retryCount = 0) {
+  function syncMediaController(controller, retryCount = 0, origin) {
     if (state.retired || !controller || !controller.media.isConnected) return;
 
     if (!state.eligible || state.bypass || settingsAreNeutral()) {
@@ -1414,6 +1497,20 @@
       controller.budgetBypassedUntil = 0;
     }
 
+    if (controller.fallback && (controller.fallbackTerminal || origin === 'safety')) {
+      const cleanSlow = parseFloat(state.settings.slow.toFixed(2));
+      setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
+      return;
+    }
+
+    if (isProtectedMedia(controller.media)) {
+      cancelAttachRetry(controller);
+      enterFallback(controller, true);
+      return;
+    }
+
+    if (controller.attachBudgetExhausted) return;
+
     void resumeContext();
     if (!ensureAttached(controller)) {
       if (controller.attached) {
@@ -1442,32 +1539,49 @@
       return;
     }
     cancelAttachRetry(controller);
-    controller.attachAttempts = 0;
-    controller.lastAttachReset = Date.now();
+    resetBudgetOnSustainedSuccess(controller);
 
     updateWetChain(controller);
     const cleanSlow = parseFloat(state.settings.slow.toFixed(2));
     setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
   }
 
+  function resetAttachBudget(controller) {
+    if (!controller) return;
+    controller.attachAttempts = 0;
+    controller.processorFailures = 0;
+    controller.lastAttachReset = Date.now();
+    controller.attachBudgetExhausted = false;
+    controller.fallbackTerminal = false;
+    if (controller.fallback) exitFallback(controller);
+  }
+
+  function resetBudgetOnSustainedSuccess(controller) {
+    if (!controller || !controller.attached || !controller.attachedAt) return;
+    if (Date.now() - controller.attachedAt < ATTACH_STABILITY_MS) return;
+    controller.processorFailures = 0;
+    controller.attachAttempts = 0;
+    controller.attachBudgetExhausted = false;
+  }
+
+  function resetAllAttachBudgets() {
+    for (const controller of state.media.values()) resetAttachBudget(controller);
+  }
+
   function scheduleAttachRetry(controller, retryCount = 0) {
-    if (controller.pendingRetry) return;
-    const now = Date.now();
-    if (!controller.lastAttachReset || now - controller.lastAttachReset > 5 * 60 * 1000) {
-      controller.attachAttempts = 0;
-      controller.lastAttachReset = now;
-    }
+    if (!controller || controller.pendingRetry || controller.attachBudgetExhausted) return;
     const attempt = controller.attachAttempts || 0;
     if (attempt >= ATTACH_RETRY_MAX_ATTEMPTS) {
-      controller.attachAttempts = 0;
+      controller.attachBudgetExhausted = true;
       if (!controller.attached) {
+        if (controller.fallback) return;
         teardownController(controller, false, state.context, 'attach-retry');
-        return;
       }
-      controller.lastAttachReset = now;
+      return;
     }
     const delay = Math.min(200 * (attempt + 1), ATTACH_RETRY_MAX_DELAY_MS);
     controller.attachAttempts = attempt + 1;
+    controller.lastAttachReset = Date.now();
     const retryGeneration = controller.generation;
     controller.pendingRetry = setTimeout(() => {
       controller.pendingRetry = null;
@@ -1487,6 +1601,7 @@
 
   function cancelPendingTeardown(controller) {
     if (!controller || controller.teardownPending !== true) return;
+    clearTeardownTimer(controller);
     controller.teardownPending = false;
     if (controller.masterGain && !controller.sourceStale) {
       rampGain(controller.masterGain.gain, controller.media.volume);
@@ -1559,7 +1674,7 @@
         }
         controller.sourceStale = true;
         bumpGeneration(controller);
-        controller.media.muted = false;
+        enterFallback(controller);
         return false;
       }
 
@@ -1580,10 +1695,29 @@
       masterGain.gain.value = 0;
 
       source.connect(dryGain);
-      dryGain.connect(masterGain);
       source.connect(dattorroNode);
       dattorroNode.connect(reverbCompGain);
-      reverbCompGain.connect(masterGain);
+      let limiter = null;
+      try {
+        if (typeof context.createDynamicsCompressor === 'function') {
+          limiter = context.createDynamicsCompressor();
+          limiter.threshold.value = -1.5;
+          limiter.knee.value = 0;
+          limiter.ratio.value = 20;
+          limiter.attack.value = 0.001;
+          limiter.release.value = 0.25;
+        }
+      } catch {
+        limiter = null;
+      }
+      if (limiter) {
+        dryGain.connect(limiter);
+        reverbCompGain.connect(limiter);
+        limiter.connect(masterGain);
+      } else {
+        dryGain.connect(masterGain);
+        reverbCompGain.connect(masterGain);
+      }
       masterGain.connect(context.destination);
 
       controller.media.muted = true;
@@ -1593,8 +1727,10 @@
       controller.dryGain = dryGain;
       controller.reverbCompGain = reverbCompGain;
       controller.masterGain = masterGain;
+      controller.limiter = limiter;
       controller.dattorroNode = dattorroNode;
       controller.attached = true;
+      controller.attachedAt = Date.now();
       controller.attachedSrc = controller.media.currentSrc;
       const attachEvent = controller.attachCount > 0 ? 'reattach' : 'attach';
       const attachReason = Date.now() - state.lastNavigationAt < 1000
@@ -1624,11 +1760,11 @@
           }
         });
       }
-      setMuted(controller, false);
       debugRecord('cs', 'error', 'attach_failed');
       controller.failed = true;
       controller.attachError = 'Could not attach audio effect.';
       state.lastError = String(error && error.message ? error.message : error);
+      enterFallback(controller);
       return false;
     }
   }
@@ -1658,6 +1794,7 @@
           }
         });
         controller.sourceStale = true;
+        enterFallback(controller);
         return false;
       }
 
@@ -1718,11 +1855,11 @@
           }
         });
       }
-      setMuted(controller, false);
       debugRecord('cs', 'error', 'attach_failed');
       controller.failed = true;
       controller.attachError = 'Could not attach audio effect.';
       state.lastError = String(error && error.message ? error.message : error);
+      enterFallback(controller);
       return false;
     } finally {
       controller.tapInFlight = false;
@@ -2058,6 +2195,7 @@
 
   function alignBeforeAudible(controller) {
     if (!controller.attached) return false;
+    exitFallback(controller);
 
     if (!writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch)) {
       if (controller.masterGain) rampToZero(controller.masterGain.gain);
@@ -2094,7 +2232,7 @@
   function reassertPlaybackRates() {
     if (state.retired || !state.eligible || state.bypass) return;
     for (const controller of state.media.values()) {
-      if (!controller.attached || controller.failed) continue;
+      if ((!controller.attached && !controller.fallback) || controller.failed) continue;
       writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch);
     }
   }
@@ -2111,7 +2249,17 @@
 
   function handleProcessorFailure(controller, node) {
     if (state.retired || !controller || !node || controller.dattorroNode !== node) return;
+    if (controller.attachedAt && Date.now() - controller.attachedAt >= ATTACH_STABILITY_MS) {
+      controller.processorFailures = 0;
+      controller.attachAttempts = 0;
+      controller.attachBudgetExhausted = false;
+    }
     controller.processorFailures = (controller.processorFailures || 0) + 1;
+    const wasTeardownPending = controller.teardownPending === true;
+    if (wasTeardownPending) {
+      clearTeardownTimer(controller);
+      controller.teardownPending = false;
+    }
     cancelAttachRetry(controller);
     bumpGeneration(controller);
     if (controller.masterGain) rampToZero(controller.masterGain.gain);
@@ -2119,6 +2267,7 @@
     disconnectNode(controller.dryGain);
     disconnectNode(controller.reverbCompGain);
     disconnectNode(controller.masterGain);
+    disconnectNode(controller.limiter);
     disconnectNode(node);
     if (controller.stream) {
       controller.stream.getTracks().forEach((track) => {
@@ -2138,13 +2287,38 @@
     controller.dryGain = null;
     controller.reverbCompGain = null;
     controller.masterGain = null;
+    controller.limiter = null;
+    controller.fallback = false;
+    controller.fallbackTerminal = false;
+    controller.attachedAt = 0;
     controller.dattorroNode = null;
     controller.failed = true;
     controller.attachError = 'Audio processor failed.';
     state.lastError = 'Audio processor failed.';
-    if ((controller.processorFailures || 0) > PROCESSOR_REATTACH_MAX) return;
+    if (wasTeardownPending) {
+      if (!state.eligible || state.bypass || settingsAreNeutral()) {
+        restoreMediaPlaybackState(controller);
+      } else if (controller.media && controller.media.isConnected) {
+        enterFallback(controller);
+      } else {
+        restoreMediaPlaybackState(controller);
+      }
+      return;
+    }
+    if ((controller.processorFailures || 0) > PROCESSOR_REATTACH_MAX) {
+      if (controller.media && controller.media.isConnected && state.eligible && !state.bypass) {
+        enterFallback(controller, true);
+      }
+      return;
+    }
     if (!controller.media || !controller.media.isConnected || !state.eligible || state.bypass) return;
     scheduleAttachRetry(controller, 0);
+  }
+
+  function clearTeardownTimer(controller) {
+    if (!controller || controller.teardownTimer === null || typeof controller.teardownTimer === 'undefined') return;
+    clearTimeout(controller.teardownTimer);
+    controller.teardownTimer = null;
   }
 
   function teardownController(controller, removeCompletely, context, reason = 'other') {
@@ -2156,10 +2330,12 @@
     bumpGeneration(controller);
 
     const finish = () => {
+      clearTeardownTimer(controller);
       disconnectNode(controller.source);
       disconnectNode(controller.dryGain);
       disconnectNode(controller.reverbCompGain);
       disconnectNode(controller.masterGain);
+      disconnectNode(controller.limiter);
       if (controller.dattorroNode) {
         try { controller.dattorroNode.disconnect(); } catch {}
       }
@@ -2181,17 +2357,19 @@
       controller.dryGain = null;
       controller.reverbCompGain = null;
       controller.masterGain = null;
+      controller.limiter = null;
+      controller.fallback = false;
       controller.dattorroNode = null;
       controller.teardownPending = false;
     };
 
     if (deferred) {
       debugRecord('cs', 'teardown.wait', 'ms=' + TEARDOWN_RAMP_WAIT_MS);
-      const teardownGeneration = controller.generation;
       if (controller.masterGain) rampToZero(controller.masterGain.gain);
       controller.teardownPending = true;
-      setTimeout(() => {
-        if (!controller.teardownPending || teardownGeneration !== controller.generation) return;
+      controller.teardownTimer = setTimeout(() => {
+        controller.teardownTimer = null;
+        if (!controller.teardownPending) return;
         finish();
       }, TEARDOWN_RAMP_WAIT_MS);
     } else {
@@ -2302,6 +2480,7 @@
 
   function getLiveStatus() {
     let attachedCount = 0;
+    let fallbackCount = 0;
     let failedCount = 0;
     let budgetBypassedCount = 0;
     let liveAttachedCount = 0;
@@ -2309,6 +2488,7 @@
     for (const controller of state.media.values()) {
       if (controller.failed) failedCount += 1;
       if (controller.attached) attachedCount += 1;
+      if (controller.fallback) fallbackCount += 1;
       if (controller.budgetBypassed) budgetBypassedCount += 1;
       if (controller.attached && !controller.failed && !controller.sourceStale) liveAttachedCount += 1;
     }
@@ -2323,6 +2503,8 @@
       text = 'Off.';
     } else if (contextRunning && liveAttachedCount > 0) {
       text = 'Active.';
+    } else if (fallbackCount > 0) {
+      text = 'Active.';
     }
 
     return {
@@ -2332,6 +2514,7 @@
       active,
       neutral: active && attachedCount > 0 && isNeutral(state.settings),
       attachedCount,
+      fallbackCount,
       failedCount,
       totalCount,
       budgetBypassedCount,

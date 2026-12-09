@@ -94,8 +94,8 @@ test('shipped popup exposes 0.60x to 1.30x and resets to 1.00x', () => {
   const reset = readFileSync(join(root, 'popup.js'), 'utf8');
   assert.match(
     reset,
-    /applySettingsToUi\(defaultSettings\);[\s\S]{0,120}applySettings\(defaultSettings\);/,
-    'reset restores the default settings'
+    /\.\.\.popupState\.settings,[\s\S]{0,120}slow: defaultSettings\.slow,[\s\S]{0,120}reverbIntensity: defaultSettings\.reverbIntensity/,
+    'reset restores speed and reverb defaults over the current settings'
   );
   assert.equal(shared.getDefaultSettings().slow, 1, 'the default reset speed is 1.00x');
   assert.equal(shared.formatRate(shared.getDefaultSettings().slow), '1.00x');

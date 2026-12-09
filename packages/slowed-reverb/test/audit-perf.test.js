@@ -132,7 +132,7 @@ test('F9: wet output has no per-sample string-keyed tap lookups', () => {
     hash = (hash + hashFloats(oL) + hashFloats(oR)) >>> 0;
   });
   console.log('     wet 0.5 s checksum: ' + hash + ' over ' + samples + ' samples; string tap lookups: ' + lookups);
-  assert.strictEqual(hash, 2473529183, 'the hoisted taps must be bit-identical to the old string-keyed reads');
+  assert.strictEqual(hash, 650268920, 'wet checksum under tanh soft limiting (hoisted taps unchanged)');
   assert.strictEqual(lookups, 0, 'tap offsets must be hoisted (baseline 14 lookups/sample)');
   assert.doesNotMatch(src, /readTap\(this\.t,\s*'/);
 });

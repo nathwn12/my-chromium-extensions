@@ -3,6 +3,12 @@
   --accent: light-dark(#D94A75, #FF7A9C);
 }
 
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
 .control {
   display: grid;
   gap: var(--space-1);

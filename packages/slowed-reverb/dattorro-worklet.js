@@ -80,7 +80,8 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
       if (Number.isFinite(p.wetGain)) {
         const wasDry = this.wetGain === 0 && this.wetTarget === 0;
         this.wetTarget = this.clamp(p.wetGain, 0, 4);
-        if (wasDry && this.wetTarget > 0) this.primeFromPreBuf();
+        if (wasDry && this.wetTarget > 0) this.queuePriming();
+        if (this.wetTarget === 0) { this.primeBuf = null; this.primeIdx = 0; }
       }
     }
   }
@@ -161,6 +162,8 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     this.preIdx = 0;
     this.histIdx = 0;
     this.histFilled = false;
+    this.primeBuf = null;
+    this.primeIdx = 0;
     this.modPhase = 0;
     this.modDir = 1;
     this.preFilter = 0;
@@ -238,22 +241,39 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     }
   }
 
-  primeFromPreBuf() {
+  queuePriming() {
     const len = this.histBuf.length;
     const count = this.histFilled ? len : this.histIdx;
     if (count === 0) return;
     const first = this.histFilled ? this.histIdx : 0;
     let live = false;
-    for (let i = 0; i < len; i++) {
-      if (this.histBuf[i] !== 0) {
+    for (let i = 0; i < count; i++) {
+      if (this.histBuf[(first + i) % len] !== 0) {
         live = true;
         break;
       }
     }
     if (!live) return;
+    this.primeBuf = new Float32Array(count);
     for (let k = 0; k < count; k++) {
-      this.tankSample(this.histBuf[(first + k) % len]);
-      this.t++;
+      this.primeBuf[k] = this.histBuf[(first + k) % len];
+    }
+    this.primeIdx = 0;
+  }
+
+  stepPriming() {
+    if (!this.primeBuf) return;
+    const budget = 512;
+    let used = 0;
+    while (used < budget && this.primeIdx < this.primeBuf.length) {
+      this.tankSample(this.primeBuf[this.primeIdx]);
+      this.primeIdx += 1;
+      this.t += 1;
+      used += 1;
+    }
+    if (this.primeIdx >= this.primeBuf.length) {
+      this.primeBuf = null;
+      this.primeIdx = 0;
     }
   }
 
@@ -383,6 +403,8 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     const postDamp0 = this.postDampDL[0];
     const postDamp1 = this.postDampDL[1];
 
+    this.stepPriming();
+
     for (let i = 0; i < n; i++) {
       const x = this.inputSample(L, R, i, pdFloat);
 
@@ -408,8 +430,8 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
       this.wetLpf[0] += lpfCoeff * (wL - this.wetLpf[0]);
       this.wetLpf[1] += lpfCoeff * (wR - this.wetLpf[1]);
 
-      let l = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[0]));
-      let r = Math.max(-1, Math.min(1, 0.55 * this.wetGain * this.wetLpf[1]));
+      let l = Math.tanh(0.55 * this.wetGain * this.wetLpf[0]);
+      let r = Math.tanh(0.55 * this.wetGain * this.wetLpf[1]);
       if (this.resetCountdown > 0) {
         const scale = this.resetCountdown / this.resetTotal;
         l *= scale;

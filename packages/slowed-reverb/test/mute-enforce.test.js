@@ -1059,11 +1059,34 @@ async function main() {
     /disconnectNode\(controller\.source\);[\s\S]{0,800}if \(capturedStream\)/.test(src),
     'no disconnectNode(controller.source) in the rebuild catch path'
   );
+  const retryBlock = (src.match(/function scheduleAttachRetry\(controller[\s\S]*?\n  \}/) || [])[0] || '';
   check(
-    'attachAttempts resets at the cap (static)',
-    /controller\.attachAttempts = 0;\s+if \(!controller\.attached\) \{\s+teardownController\(controller, false/.test(src) ||
-      /controller\.attachAttempts = 0;\s+teardownController\(controller, false/.test(src),
-    'no attachAttempts reset before the cap teardown'
+    'attach budget exhausts at the cap without resetting attempts (static)',
+    retryBlock.indexOf('attachBudgetExhausted = true') !== -1 &&
+      retryBlock.indexOf('attachAttempts = 0') === -1 &&
+      /attachBudgetExhausted/.test(src.match(/function syncMediaController[\s\S]*?\n  \}/)?.[0] || ''),
+    'the cap must latch the exhausted budget and sync must stop probing on it'
+  );
+  check(
+    'limiter sits between the mix sum and master gain (static)',
+    /typeof context\.createDynamicsCompressor === 'function'/.test(src) &&
+      /limiter\.threshold\.value = -1\.5/.test(src) &&
+      /limiter\.ratio\.value = 20/.test(src) &&
+      /limiter\.knee\.value = 0/.test(src) &&
+      /limiter\.attack\.value = 0\.001/.test(src) &&
+      /dryGain\.connect\(limiter\)/.test(src) &&
+      /reverbCompGain\.connect\(limiter\)/.test(src) &&
+      /limiter\.connect\(masterGain\)/.test(src) &&
+      /masterGain\.connect\(context\.destination\)/.test(src) &&
+      !/masterGain\.connect\(limiter\)/.test(src),
+    'limiter wiring or parameters changed'
+  );
+  check(
+    'capture fallback applies element rate and never mutes (static)',
+    /function enterFallback\(controller(?:,|\))/.test(src) &&
+      /function exitFallback\(controller\)/.test(src) &&
+      /isProtectedMedia\(controller\.media\)/.test(src),
+    'fallback entry or protected-media path changed'
   );
   check(
     'TOGGLE_CHANGED preserves eligibility (static)',
@@ -1591,6 +1614,8 @@ async function main() {
   const kNo = await attachZeroProbe();
   check('setup: no-audio probe attached muted', kNo.muted === true);
   const kNoGain = lastMaster();
+  const kNoLiveBefore = env.queryLive();
+  const kNoDisconnectsBefore = env.stats.disconnects;
   kNo.captureStream = () => {
     const t = { kind: 'video', stopped: false, stop() { this.stopped = true; } };
     return { getAudioTracks: () => [], getTracks: () => [t], addEventListener() {} };
@@ -1602,14 +1627,23 @@ async function main() {
     env.runTimers(50);
   }
   check(
-    'no-audio rebuild keeps the element muted with the graph at 0',
-    kNo.muted === true && kNoGain.value === 0,
-    'muted=' + kNo.muted + ' gain=' + kNoGain.value
+    'no-audio rebuild enters fallback unmuted at the element rate, graph at 0',
+    kNo.muted === false && kNo.playbackRate === 0.8 && kNoGain.value === 0,
+    'muted=' + kNo.muted + ' rate=' + kNo.playbackRate + ' gain=' + kNoGain.value
   );
   check(
-    'no-audio rebuild keeps the live graph (never muted without a graph)',
-    env.queryLive().attachedCount >= 1,
-    'attached=' + env.queryLive().attachedCount
+    'no-audio rebuild tears down the stale graph (never muted without a graph)',
+    env.stats.disconnects > kNoDisconnectsBefore &&
+      env.queryLive().attachedCount === kNoLiveBefore.attachedCount - 1,
+    'disconnects +' + (env.stats.disconnects - kNoDisconnectsBefore) +
+      ' attached=' + env.queryLive().attachedCount + ' before=' + kNoLiveBefore.attachedCount
+  );
+  check(
+    'no-audio rebuild reports fallback, not failed',
+    env.queryLive().fallbackCount > kNoLiveBefore.fallbackCount &&
+      env.queryLive().failedCount === kNoLiveBefore.failedCount,
+    'fallback=' + env.queryLive().fallbackCount + ' before=' + kNoLiveBefore.fallbackCount +
+      ' failed=' + env.queryLive().failedCount + ' before=' + kNoLiveBefore.failedCount
   );
 
   const kGen = await attachZeroProbe();

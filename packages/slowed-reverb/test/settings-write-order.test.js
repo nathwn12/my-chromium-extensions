@@ -61,7 +61,11 @@ function makeStorage(initial = {}, opts = {}) {
 }
 
 function loadBackground(storage, opts = {}) {
+  const sessionData = opts.sessionData || { slowedReverbRehydrated: true };
   const listeners = [];
+  let sessionSetFailures = 0;
+  const storageChangedListeners = [];
+  const sentTabMessages = [];
   const tab = { id: 1, url: 'https://music.youtube.com/watch?v=abc' };
   let tabGetCalls = 0;
   let releaseTabGet = null;
@@ -82,10 +86,23 @@ function loadBackground(storage, opts = {}) {
           set: (items) => storage.set(items),
         },
         session: {
-          get: async () => ({ slowedReverbRehydrated: true }),
-          set: async () => {},
+          get: async (keys) => {
+            if (keys && typeof keys === 'object' && !Array.isArray(keys)) {
+              const out = {};
+              for (const [key, fallback] of Object.entries(keys)) {
+                out[key] = key in sessionData ? clone(sessionData[key]) : clone(fallback);
+              }
+              return out;
+            }
+            if (typeof keys === 'string') return { [keys]: clone(sessionData[keys]) };
+            return clone(sessionData);
+          },
+          set: async (items) => {
+            if (sessionSetFailures > 0) { sessionSetFailures -= 1; throw new Error('transient session write failure'); }
+            Object.assign(sessionData, clone(items));
+          },
         },
-        onChanged: { addListener: () => {} },
+        onChanged: { addListener: (fn) => storageChangedListeners.push(fn) },
       },
       runtime: {
         onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -94,7 +111,7 @@ function loadBackground(storage, opts = {}) {
         getURL: (name) => name,
       },
       tabs: {
-        query: async () => [tab],
+        query: async (_query, cb) => { if (typeof cb === 'function') cb([tab]); return [tab]; },
         get: async (id) => {
           tabGetCalls += 1;
           if (opts.slowFirstTabGet && tabGetCalls === 1) {
@@ -102,7 +119,7 @@ function loadBackground(storage, opts = {}) {
           }
           return id === 1 ? tab : null;
         },
-        sendMessage: async () => ({ ok: true }),
+        sendMessage: async (id, message) => { sentTabMessages.push({ id, message }); return { ok: true }; },
         onUpdated: { addListener: () => {} },
         onRemoved: { addListener: () => {} },
         onReplaced: { addListener: () => {} },
@@ -120,6 +137,11 @@ function loadBackground(storage, opts = {}) {
   assert.equal(listeners.length, 1, 'background registered one onMessage listener');
 
   return {
+    failNextSessionSets(count) { sessionSetFailures = count; },
+    sentTabMessages,
+    fireStorageChanged(changes, area) {
+      for (const fn of storageChangedListeners) fn(changes, area);
+    },
     releaseTabGet() { if (releaseTabGet) releaseTabGet(); },
     send(message, sender = {}) {
       return new Promise((resolve) => {
@@ -243,4 +265,82 @@ test('opposite toggles keep request order when tab lookups resolve late', async 
   assert.equal(toggles['music.youtube.com'], true, 'later off request persists last');
   const state = await worker.send(popupState);
   assert.equal(state.bypass, false, 'later off request owns the final state');
+});
+
+test('session: a siteKey-less patch survives a service-worker restart via storage.session', async () => {
+  const sessionData = {};
+  const storage1 = makeStorage();
+  const worker1 = loadBackground(storage1, { sessionData });
+  const reply = await worker1.send({ type: 'SET_SITE_SETTINGS', tabId: 1, settings: { slow: 0.7, reverbIntensity: 0.3 } });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.settings.slow, 0.7);
+  assert.equal(sessionData.tabSessionById['1'].slow, 0.7, 'session settings persisted under the tab id');
+  assert.deepEqual((await storage1.get({ siteSettings: {} })).siteSettings, {}, 'siteKey-less patch writes no persistent site settings');
+
+  const storage2 = makeStorage();
+  const worker2 = loadBackground(storage2, { sessionData });
+  const state = await worker2.send({ type: 'GET_POPUP_STATE', tabId: 1 });
+  assert.equal(state.settings.slow, 0.7, 'restarted worker hydrates session settings, not defaults');
+  assert.equal(state.settings.reverbIntensity, 0.3);
+});
+
+test('session: stored site settings still beat a stale persisted tab session', async () => {
+  const sessionData = { tabSessionById: { '1': { slow: 0.7, reverbIntensity: 0.3, volume: null, lockPitch: false } } };
+  const storage = makeStorage({ siteSettings: { 'music.youtube.com': { slow: 1.1, reverbIntensity: 0, volume: null, lockPitch: false } } });
+  const worker = loadBackground(storage, { sessionData });
+  const state = await worker.send({ type: 'GET_POPUP_STATE', tabId: 1 });
+  assert.equal(state.settings.slow, 1.1);
+});
+
+test('session persist: restart with a fresh Map preserves stored sessions from other tabs', async () => {
+  const sessionData = { tabSessionById: { '7': { slow: 0.66, reverbIntensity: 0.2, volume: null, lockPitch: false } } };
+  const storage = makeStorage();
+  const worker = loadBackground(storage, { sessionData });
+
+  const reply = await worker.send({ type: 'SET_SITE_SETTINGS', tabId: 2, settings: { slow: 0.9 } });
+
+  assert.equal(reply.ok, true);
+  assert.equal(sessionData.tabSessionById['7'].slow, 0.66, 'stored session for tab 7 survives a persist from a restarted worker');
+  assert.equal(sessionData.tabSessionById['2'].slow, 0.9, 'the new tab session is persisted alongside it');
+});
+
+test('session persist: a transient write error does not latch; the next persist recovers', async () => {
+  const sessionData = { tabSessionById: { '7': { slow: 0.66, reverbIntensity: 0.2, volume: null, lockPitch: false } } };
+  const storage = makeStorage();
+  const worker = loadBackground(storage, { sessionData });
+
+  worker.failNextSessionSets(1);
+  const failed = await worker.send({ type: 'SET_SITE_SETTINGS', tabId: 2, settings: { slow: 0.9 } });
+  assert.equal(failed.ok, true);
+  assert.equal(sessionData.tabSessionById['2'], undefined, 'the failed write stored nothing');
+  assert.equal(sessionData.tabSessionById['7'].slow, 0.66, 'the failed write kept the stored session');
+
+  const recovered = await worker.send({ type: 'SET_SITE_SETTINGS', tabId: 2, settings: { slow: 0.95 } });
+  assert.equal(recovered.ok, true);
+  assert.equal(sessionData.tabSessionById['2'].slow, 0.95, 'the retry after the transient error persists');
+  assert.equal(sessionData.tabSessionById['7'].slow, 0.66, 'the recovered persist still unions the stored session');
+
+  const state = await worker.send({ type: 'GET_POPUP_STATE', tabId: 7 });
+  assert.equal(state.settings.slow, 0.66, 'reads recover too: the stored session hydrates after the transient error');
+});
+
+test('sync: a siteSettings storage change pushes a queue-built APPLY_TAB_STATE to matching tabs', async () => {
+  const storage = makeStorage({
+    siteSettings: { 'music.youtube.com': { slow: 0.9, reverbIntensity: 0.2, volume: 40, lockPitch: true } },
+  });
+  const worker = loadBackground(storage);
+  worker.sentTabMessages.length = 0;
+  worker.fireStorageChanged({
+    siteSettings: {
+      oldValue: { 'music.youtube.com': { slow: 1, reverbIntensity: 0, volume: null, lockPitch: false } },
+      newValue: { 'music.youtube.com': { slow: 0.9, reverbIntensity: 0.2, volume: 40, lockPitch: true } },
+    },
+  }, 'local');
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  const push = worker.sentTabMessages.find((entry) => entry.message.type === 'APPLY_TAB_STATE');
+  assert.ok(push, 'matching tab received a queue-built tab-state push');
+  assert.equal(push.id, 1);
+  assert.equal(push.message.settings.slow, 0.9);
+  assert.equal(push.message.settings.reverbIntensity, 0.2);
+  assert.equal(push.message.settings.lockPitch, true);
 });

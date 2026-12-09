@@ -232,14 +232,35 @@ const settle = async (rounds = 10) => {
   }
 };
 
-test('background: the import is a worker-global function with no message route', async () => {
+test('background: the import is a worker-global function with a popup message route', async () => {
   const storage = createStorage();
   const worker = loadBackground(storage);
 
   assert.equal(typeof worker.sandbox.importPlayerSections, 'function');
   const reply = plain(await worker.sendMessage({ type: 'IMPORT_PLAYER_SECTIONS', entries: syntheticSections(2) }));
-  assert.deepEqual(reply, { ok: false, error: 'unknown_message' });
-  assert.equal(storage.setCalls.length, 0);
+  assert.equal(reply.ok, true);
+  assert.equal(reply.imported, 2);
+  assert.equal(reply.skipped, 0);
+  assert.equal(storage.sections().length, 2);
+  assert.equal(storage.setCalls.length, 1);
+});
+
+test('background: a popup import with an invalid entry writes nothing and keeps existing sections', async () => {
+  const storage = createStorage({ playerActions: { sections: [{ videoId: 'keep-me', startSeconds: 1, endSeconds: null }] } });
+  const worker = loadBackground(storage);
+  const reply = plain(await worker.sendMessage({ type: 'IMPORT_PLAYER_SECTIONS', entries: [{ videoId: '', startSeconds: 0, endSeconds: 1 }] }));
+  assert.equal(reply.ok, false);
+  assert.equal(storage.sections().length, 1);
+  assert.equal(storage.sections()[0].videoId, 'keep-me');
+});
+
+test('background: a popup import over 1000 entries is refused whole', async () => {
+  const storage = createStorage();
+  const worker = loadBackground(storage);
+  const reply = plain(await worker.sendMessage({ type: 'IMPORT_PLAYER_SECTIONS', entries: syntheticSections(1001) }));
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, 'invalid_entries');
+  assert.equal(storage.sections().length, 0);
 });
 
 test('background: the 36 source entries land in one write', async () => {
