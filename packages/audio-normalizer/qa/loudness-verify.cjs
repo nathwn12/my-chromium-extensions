@@ -3253,6 +3253,15 @@ function runSelfTestOnly(ff) {
   }
 
   {
+    let parsedBoost = NaN;
+    try { parsedBoost = parseWorkletConstants(fs.readFileSync(WORKLET_PATH, 'utf8')).maxBoostDb; } catch {}
+    check(`worklet MAX_BOOST_DB=${parsedBoost} equals the documented literal ${DOCUMENTED_MAX_BOOST_DB} (a silent +24 retune would break the -46 boundary; this must not)`,
+      Number.isFinite(parsedBoost) && parsedBoost === DOCUMENTED_MAX_BOOST_DB);
+    check(`deliberately-wrong boost literal would mismatch (parsed ${fmt(parsedBoost)} vs 24)`,
+      !(Number.isFinite(parsedBoost) && parsedBoost === 24));
+  }
+
+  {
     const ht = FIXTURES.find((f) => f.name === 'high-tone-11k');
     const htDesc = ht && typeof ht.description === 'string' ? ht.description : '';
     check('high-tone-11k fixture exists under its honest name', !!ht);
