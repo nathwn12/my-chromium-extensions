@@ -119,7 +119,7 @@
     if (live.neutral === true || isNeutral(settings)) {
       return { state: 'active', tone: 'connected', label: 'Active', reason: 'Active' };
     }
-    if (Number(live.attachedCount) > 0) {
+    if (Number(live.attachedCount) > 0 || Number(live.fallbackCount) > 0) {
       return { state: 'active', tone: 'connected', label: 'Active', reason: 'Active' };
     }
     if (Number(live.totalCount) > 0) {
@@ -132,21 +132,10 @@
     return chrome.storage.local.get(keys);
   }
 
-  function storageSet(items) {
-    return chrome.storage.local.set(items);
-  }
-
   async function loadSiteState(siteKey) {
     const result = await storageGet('siteToggles');
     const toggles = result.siteToggles || {};
     return siteKey in toggles ? toggles[siteKey] : null;
-  }
-
-  async function saveSiteState(siteKey, enabled) {
-    const result = await storageGet('siteToggles');
-    const toggles = result.siteToggles || {};
-    toggles[siteKey] = enabled;
-    await storageSet({ siteToggles: toggles });
   }
 
   return {
@@ -161,6 +150,5 @@
     isSupportedUrl,
     normalizeSettings,
     loadSiteState,
-    saveSiteState,
   };
 });

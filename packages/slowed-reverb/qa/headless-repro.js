@@ -115,7 +115,6 @@ module.exports = async page => {
       tabId: targetTabId,
       siteKey,
       settings,
-      persist: false,
     });
   }, {
     targetTabId: tabId,

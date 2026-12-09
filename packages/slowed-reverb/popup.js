@@ -1,5 +1,8 @@
 const pageTitleEl = document.getElementById('page-title');
 const resetBtnEl = document.getElementById('reset-btn');
+const exportBtnEl = document.getElementById('export-btn');
+const importBtnEl = document.getElementById('import-btn');
+const importFileEl = document.getElementById('import-file');
 const statusPillEl = document.getElementById('status-pill');
 
 document.getElementById('settings-btn')?.addEventListener('click', () => {
@@ -21,11 +24,11 @@ const {
   getDefaultSettings,
   normalizeSettings,
   loadSiteState,
-  saveSiteState,
 } = globalThis.SlowedReverbShared;
 const defaultSettings = getDefaultSettings();
 
 const APPLY_THROTTLE_MS = 40;
+const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
 const POPUP_STATUS_KEY = 'popupStatus';
 const CACHED_STATES = new Set(['active', 'waiting', 'error', 'off']);
 
@@ -39,8 +42,29 @@ let popupState = {
 let pollTimer = null;
 let lastApplyTime = 0;
 let statusEpoch = 0;
+let bypassWriteEpoch = 0;
 let saveFailed = false;
 let cachedSignature = '';
+
+function waitForMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const POPUP_STATE_FETCH_ATTEMPTS = 8;
+
+async function fetchPopupState(tabId, isCurrent) {
+  let state = null;
+  for (let attempt = 0; attempt < POPUP_STATE_FETCH_ATTEMPTS; attempt += 1) {
+    state = await chrome.runtime.sendMessage({ type: 'GET_POPUP_STATE', tabId });
+    if (state?.ok === false && state?.error === 'stale' && attempt < POPUP_STATE_FETCH_ATTEMPTS - 1) {
+      if (attempt > 0) await waitForMs(250);
+      if (!isCurrent()) return state;
+      continue;
+    }
+    return state;
+  }
+  return state;
+}
 
 void init();
 powerToggleEl.addEventListener('change', () => {
@@ -84,9 +108,62 @@ intensitySliderEl.addEventListener('change', () => {
 });
 
 resetBtnEl.addEventListener('click', () => {
-  applySettingsToUi(defaultSettings);
-  void applySettings(defaultSettings);
+  const settings = {
+    ...popupState.settings,
+    slow: defaultSettings.slow,
+    reverbIntensity: defaultSettings.reverbIntensity,
+  };
+  applySettingsToUi(settings);
+  void applySettings(settings);
 });
+
+exportBtnEl?.addEventListener('click', () => {
+  void exportSections();
+});
+
+importBtnEl?.addEventListener('click', () => {
+  importFileEl?.click();
+});
+
+importFileEl?.addEventListener('change', () => {
+  void importSectionsFromFile();
+});
+
+async function exportSections() {
+  try {
+    const stored = await chrome.storage.local.get('playerActions');
+    const sections = stored?.playerActions?.sections || [];
+    if (typeof URL.createObjectURL !== 'function' || typeof Blob !== 'function') return;
+    const blob = new Blob([JSON.stringify({ sections }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'slowed-reverb-sections.json';
+    link.click();
+    URL.revokeObjectURL?.(url);
+  } catch {}
+}
+
+async function importSectionsFromFile() {
+  const file = importFileEl?.files?.[0];
+  if (importFileEl) importFileEl.value = '';
+  if (!file) return;
+  try {
+    if (!Number.isFinite(file.size) || file.size > IMPORT_MAX_BYTES) throw new Error('invalid_file');
+    const parsed = JSON.parse(await file.text());
+    const entries = Array.isArray(parsed) ? parsed : parsed?.sections;
+    if (!Array.isArray(entries) || entries.length === 0 || entries.length > 1000) {
+      throw new Error('invalid_file');
+    }
+    const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PLAYER_SECTIONS', entries });
+    if (reply?.ok !== true) throw new Error('import_failed');
+    saveFailed = false;
+    await refreshLiveStatus(statusEpoch);
+  } catch {
+    saveFailed = true;
+    renderStatus({ state: 'error', tone: 'error', label: 'Error', reason: 'Could not import sections' });
+  }
+}
 
 async function init() {
   const epoch = ++statusEpoch;
@@ -112,7 +189,13 @@ async function init() {
       return;
     }
 
-    const state = await chrome.runtime.sendMessage({ type: 'GET_POPUP_STATE', tabId: activeTabId });
+    const state = await fetchPopupState(activeTabId, () => epoch === statusEpoch);
+    if (epoch !== statusEpoch) return;
+    if (state?.ok === false && state?.error === 'stale') {
+      setSupportedUi(false);
+      if (epoch === statusEpoch) renderStatus({ state: 'off', tone: 'off', label: 'Unsupported', reason: 'Waiting for tab.' });
+      return;
+    }
     siteKey = state?.siteKey || '';
 
     const savedToggle = siteKey ? await loadSiteState(siteKey) : null;
@@ -208,7 +291,6 @@ async function applySettings(settings) {
     tabId: activeTabId,
     siteKey,
     settings: normalized,
-    persist: true,
   }).then((reply) => reply?.ok === true, () => false);
   const push = activeTabId && popupState.eligible
     ? chrome.tabs.sendMessage(activeTabId, { type: 'APPLY_LIVE_SETTINGS', settings: normalized }).catch(() => {})
@@ -229,21 +311,37 @@ async function applySettings(settings) {
 async function updateTabBypass(bypass) {
   if (!activeTabId) return;
   const epoch = ++statusEpoch;
+  const writeEpoch = ++bypassWriteEpoch;
   saveFailed = false;
   renderStatus(bypass
     ? { state: 'off', tone: 'off', label: 'Off', reason: 'Turning off.' }
     : { state: 'starting', tone: 'starting', label: 'Connecting', reason: 'Starting the effect.' });
   try {
-    const state = await chrome.runtime.sendMessage({
+    const request = {
       type: 'SET_TAB_BYPASS',
       tabId: activeTabId,
       bypass,
-    });
+    };
+    let state = await chrome.runtime.sendMessage(request);
+    if (writeEpoch !== bypassWriteEpoch) return;
+    if (state?.ok === false && state?.error === 'stale') {
+      const fresh = await fetchPopupState(activeTabId, () => writeEpoch === bypassWriteEpoch);
+      if (writeEpoch !== bypassWriteEpoch) return;
+      if (fresh?.ok === false && fresh?.error === 'stale') {
+        if (epoch === statusEpoch) renderStatus({ state: 'off', tone: 'off', label: 'Unsupported', reason: 'Waiting for tab.' });
+        return;
+      }
+      if (fresh?.siteKey) siteKey = fresh.siteKey;
+      if (fresh?.eligible !== undefined) popupState.eligible = Boolean(fresh.eligible);
+      state = fresh;
+    }
+    if (writeEpoch !== bypassWriteEpoch) return;
     popupState.bypass = Boolean(state?.bypass);
     powerToggleEl.checked = !popupState.bypass;
 
     await refreshLiveStatus(epoch);
   } catch {
+    if (writeEpoch !== bypassWriteEpoch) return;
     powerToggleEl.checked = !popupState.bypass;
     if (epoch === statusEpoch) renderStatus({ state: 'off', tone: 'off', label: 'Unsupported', reason: 'Waiting for tab.' });
   }

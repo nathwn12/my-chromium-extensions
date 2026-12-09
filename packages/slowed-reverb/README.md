@@ -24,7 +24,7 @@ Drag the smaller slider to set reverb from 0 percent to 100 percent.
 
 Switch Active off to hear the raw mix again without losing your settings.
 
-Press the **Reset** button to return to 1.00x and 0 percent.
+Press the **Reset** button to return speed and reverb to 1.00x and 0 percent. Your wheel volume and Lock pitch choices are not reset.
 
 Your per-site speed, reverb, and Active state persist across restart and apply again on first play.
 
@@ -40,9 +40,14 @@ The same panel carries a **Lock pitch** checkbox, created in [player-actions.js]
 
 Scroll over the player bar or the player panel to move YouTube Music's own volume in 5 percent steps. A small percentage appears above the player while you scroll and fades after a moment.
 
+### Saved sections backup
+
+Use **Export sections** in the popup to download your saved From-To sections as JSON. Use **Import sections** to merge such a file back. An invalid file changes nothing.
+
 ## What you get
 
-- You slow audio from 0.60x to 1.30x in 0.01 steps without pitch distortion.
+- You slow audio from 0.60x to 1.30x in 0.01 steps. Pitch follows speed by default, which is the slowed-genre character; tick **Lock pitch** in the Repeat panel when pitch should stay put.
+- When the browser will not let the extension capture a track (for example DRM-protected media), speed still applies through the element itself and the track stays audible; reverb is bypassed for that track.
 - You dial Dattorro plate reverb from 0 to 100 percent.
 - You keep per-site memory: speed, reverb, and Active state persist.
 - You repeat a saved From-To section per song, with one-step restore.
