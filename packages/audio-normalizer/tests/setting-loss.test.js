@@ -607,7 +607,10 @@ test('same-site stale-field: two popups changing different fields overlap and bo
   const tabsStub = async () => ({ ok: true });
   const pGain = loadPopup({ tabUrl: 'https://youtube.com/watch', runtimeSendMessage: runtime, tabsSendMessage: tabsStub });
   const pToggle = loadPopup({ tabUrl: 'https://youtube.com/watch', runtimeSendMessage: runtime, tabsSendMessage: tabsStub });
-  await settle(80);
+  for (let i = 0; i < 1000 && !(pGain.els.toggle.checked && pToggle.els.toggle.checked); i++) {
+    await settle(5);
+  }
+  assert.ok(pGain.els.toggle.checked && pToggle.els.toggle.checked, 'both popups finished init before the overlapping saves');
   const f1 = vm.runInContext('saveGainInner(6)', pGain.sandbox);
   pToggle.els.toggle.checked = false;
   const f2 = pToggle.els.toggle.fire('change');
