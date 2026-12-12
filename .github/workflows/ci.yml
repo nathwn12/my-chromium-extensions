@@ -10,9 +10,8 @@
 #
 # release.yml has NO workflow_run dependency on ci job names: it is tag/dispatch
 # driven, so renaming nothing here cannot break a release.
-# A docs-only change keeps the required check green; scope is API-based.
-# No package slicing is added: the per-package jobs already are the slice, and
-# main runs all of them.
+# A docs-only change keeps the required check green; scope comes from scripts/affected.mjs.
+# The scope job slices per package; root-gate still runs all five on main.
 name: ci
 on:
   push:
@@ -26,76 +25,212 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  static:
+  scope:
+    outputs:
+      all: ${{ steps.scope.outputs.all }}
+      root: ${{ steps.scope.outputs.root }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      packages: ${{ steps.scope.outputs.packages }}
+      packages_json: ${{ steps.scope.outputs.packages_json }}
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
-      - name: Scope from the GitHub API
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Resolve affected scope
         id: scope
+        continue-on-error: true
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
+          if [ -n "$BASE" ]; then
+            node scripts/affected.mjs --base "$BASE" --github-output
           else
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            node scripts/affected.mjs --all --github-output
           fi
+      - name: Fail-open scope guard
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import { readFileSync, writeFileSync } from "node:fs";
+
+
+          const path = process.env.GITHUB_OUTPUT;
+          let text = "";
+          let readErr = "";
+          try {
+            text = readFileSync(path, "utf8");
+          } catch (error) {
+            readErr = error?.message || String(error);
+          }
+
+          function parseOutputs(raw) {
+            const lines = raw.split(/\r?\n/);
+            const out = {};
+            for (let i = 0; i < lines.length; i++) {
+              const heredoc = /^([A-Za-z_][A-Za-z0-9_-]*)<<(.*)$/.exec(lines[i]);
+              if (heredoc) {
+                const key = heredoc[1];
+                const delim = heredoc[2];
+                const body = [];
+                i += 1;
+                while (i < lines.length && lines[i] !== delim) {
+                  body.push(lines[i]);
+                  i += 1;
+                }
+                out[key] = body.join("\n");
+              } else {
+                const eq = lines[i].indexOf("=");
+                if (eq > 0) out[lines[i].slice(0, eq)] = lines[i].slice(eq + 1);
+              }
+            }
+            return out;
+          }
+
+          function failOpen(reason) {
+            process.stderr.write(`scope guard: ${reason}; writing fail-open tuple\n`);
+            const block = [
+              "packages<<__SCOPE_GUARD_EOF__",
+              "__SCOPE_GUARD_EOF__",
+              "all=true",
+              "root=true",
+              "docs_only=false",
+              "packages_json=[]",
+              "",
+            ].join("\n");
+            try {
+              writeFileSync(path, block);
+            } catch (error) {
+              process.stderr.write(`scope guard: fallback write failed: ${error?.message || String(error)}\n`);
+              process.exit(1);
+            }
+          }
+
+          if (readErr) {
+            failOpen(`GITHUB_OUTPUT unreadable (${readErr})`);
+          } else {
+            const namesRun = spawnSync("node", ["scripts/affected.mjs", "--all"], { encoding: "utf8" });
+            if (namesRun.error || namesRun.status !== 0) {
+              failOpen(`affected --all failed (${namesRun.error?.message || (namesRun.stderr || "").trim()})`);
+            } else {
+              const allNames = namesRun.stdout.split(/\r?\n/).map((s) => s.trim()).filter((s) => s && s !== "root");
+              const nameSet = new Set(allNames);
+              const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+              const parsed = parseOutputs(text);
+              const has = (k) => Object.prototype.hasOwnProperty.call(parsed, k);
+              const val = (k) => (has(k) ? parsed[k] : undefined);
+              const isBool = (v) => v === "true" || v === "false";
+              let bad = "";
+              if (!isBool(val("all"))) bad = "all missing or not true/false";
+              else if (!isBool(val("root"))) bad = "root missing or not true/false";
+              else if (!isBool(val("docs_only"))) bad = "docs_only missing or not true/false";
+              else if (!has("packages")) bad = "packages key missing";
+              else if (!has("packages_json")) bad = "packages_json key missing";
+              else {
+                let pj = null;
+                try { pj = JSON.parse(val("packages_json")); }
+                catch { bad = "packages_json invalid JSON"; }
+                if (!bad && (!Array.isArray(pj) || pj.some((x) => typeof x !== "string"))) bad = "packages_json not array of strings";
+                if (!bad && new Set(pj).size !== pj.length) bad = "packages_json duplicate names";
+                if (!bad && pj.some((x) => !nameSet.has(x))) bad = "packages_json name outside workspace set";
+                const pkgLines = val("packages").split("\n").filter((s) => s.length > 0);
+                if (!bad && new Set(pkgLines).size !== pkgLines.length) bad = "packages duplicate lines";
+                if (!bad && !sameSet(pkgLines, pj)) bad = "packages lines disagree with packages_json";
+                const A = val("all") === "true";
+                const R = val("root") === "true";
+                const D = val("docs_only") === "true";
+                if (!bad && D && (A || R || pj.length !== 0)) bad = "docs_only tuple inconsistent";
+                if (!bad && A && D) bad = "all and docs_only both true";
+                if (!bad && A && pj.length === 0 && !R) bad = "all=true root=false with empty packages_json is not the emergency tuple";
+                if (!bad && A && pj.length !== 0 && !sameSet(pj, allNames)) bad = "all=true packages_json not full workspace set";
+                if (!bad && !A && !D && !R && pj.length === 0) bad = "empty non-docs non-root selection";
+              }
+              if (bad) {
+                process.stderr.write(`scope guard: ${bad}; rewriting to canonical all\n`);
+                const delim = "__SCOPE_GUARD_EOF__";
+                const block = [
+                  `packages<<${delim}`,
+                  ...allNames,
+                  delim,
+                  "all=true",
+                  "root=true",
+                  "docs_only=false",
+                  `packages_json=${JSON.stringify(allNames)}`,
+                  "",
+                ].join("\n");
+                try {
+                  writeFileSync(path, block);
+                } catch (error) {
+                  process.stderr.write(`scope guard: canonical write failed: ${error?.message || String(error)}\n`);
+                  process.exit(1);
+                }
+              }
+            }
+          }
+          NODE
+  static:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || needs.scope.outputs.root == 'true' || needs.scope.outputs.docs_only == 'true' || needs.scope.outputs.packages != '')
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+
+      - name: Scope failed (fail the required gate)
+        if: needs.scope.result != 'success'
+        shell: bash
+        run: |
+          echo "scope job did not succeed; failing the required gate instead of skipping"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: bun install --frozen-lockfile
       - name: Verify integration (reads the tree, installs nothing)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/verify-integration.mjs
       - name: Worktree placement
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/check-worktrees.mjs
       - name: Untracked litter
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/check-litter.mjs
       - name: Version coherence
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/check-versions.mjs
       - name: UI kit parity
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/ui-kit-check.mjs
       - name: Native vendored parity
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: node scripts/native-check.mjs
       - name: Release tooling tests
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         shell: bash
         env:
           NODE_VERSION: 26.14.0
@@ -156,7 +291,7 @@ jobs:
           export MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE="$fixture"
           bun run test:scripts
       - name: Version bump against PR base
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -169,19 +304,21 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE"
           node scripts/check-version-bump.mjs --base "$BASE" --allow-unversioned ui-kit --allow-unversioned native-core
       - name: Lint (slowed-reverb)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         working-directory: packages/slowed-reverb
         run: bun run lint
       - name: Typecheck (audio-normalizer)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         working-directory: packages/audio-normalizer
         run: bun run typecheck
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
   audio-normalizer:
+    needs: scope
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -189,58 +326,27 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Scope from the GitHub API
-        id: scope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
         run: bun install --frozen-lockfile
       - name: Feed transition QA
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/audio-normalizer
         run: node qa/feed-transition-qa.cjs
       - name: Program boundary QA
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/audio-normalizer
         run: node qa/program-boundary-qa.cjs
       - name: Install ffmpeg (oracle for the loudness harness)
-        if: steps.scope.outputs.code == 'true'
         # ffmpeg is NOT preinstalled on windows-2025 runners (checked against the
         # runner-images Windows2025-Readme tool list), so it is installed here.
         # Chocolatey is on the image; the version is pinned so the oracle cannot
@@ -252,7 +358,6 @@ jobs:
           Write-Host $ffVersion
           if ($ffVersion -notlike '*7.1.1*') { exit 1 }
       - name: Loudness verify QA (worklet constant drift gate)
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/audio-normalizer
         # The harness compares the worklet against an ffmpeg ebur128 oracle and pins
         # TARGET_LUFS_DEFAULT (-16) / CEILING_DB (-1) / MAX_BOOST_DB (30) /
@@ -264,9 +369,11 @@ jobs:
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
   crunchy-presence:
+    needs: scope
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'crunchy-presence')
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -274,58 +381,31 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Scope from the GitHub API
-        id: scope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
         run: bun install --frozen-lockfile
       - name: Native host selftest
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/crunchy-presence
         run: bun run selftest
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
   youtube-music-presence:
+    needs: scope
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'youtube-music-presence')
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -333,66 +413,37 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Scope from the GitHub API
-        id: scope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
         run: bun install --frozen-lockfile
       - name: Native host selftest
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/youtube-music-presence
         run: node native/host.mjs --selftest
       - name: arRPC e2e
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/youtube-music-presence
         run: node scripts/e2e-arrpc.mjs
       - name: Discord IPC e2e (self-skips off Windows)
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/youtube-music-presence
         run: node scripts/e2e-ipc.mjs
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
   presence-suite:
+    needs: scope
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'presence-suite')
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -400,111 +451,67 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Scope from the GitHub API
-        id: scope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
         run: bun install --frozen-lockfile
       - name: Native host selftest
-        if: steps.scope.outputs.code == 'true'
         working-directory: packages/presence-suite
         run: bun run selftest
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
   root-gate:
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || needs.scope.outputs.root == 'true' || needs.scope.outputs.docs_only == 'true' || needs.scope.outputs.packages != '')
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
+
+      - name: Scope failed (fail the required gate)
+        if: needs.scope.result != 'success'
+        shell: bash
+        run: |
+          echo "scope job did not succeed; failing the required gate instead of skipping"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Scope from the GitHub API
-        id: scope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          set -euo pipefail
-          docs='^(.*\.md|docs/.*|LICEN[CS]E(\.md)?)$'
-          files=""
-          if [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
-            files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' || true)
-          elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            files=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --paginate --jq '.files[].filename' || true)
-          fi
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$docs"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           bun-version: 1.4.4
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           node-version-file: .nvmrc
       - name: Cache bun install
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install (root lockfile)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: bun install --frozen-lockfile
       - name: Root test gate (all five packages)
-        if: steps.scope.outputs.code == 'true'
+        if: needs.scope.outputs.docs_only != 'true'
         run: bun run test
       - name: Scope
         if: always()
         run: |
-          echo "scope: ${{ steps.scope.outputs.code == 'true' && 'code changed - the full gate ran' || 'docs-only - the required check stays green' }}"
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
