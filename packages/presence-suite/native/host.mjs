@@ -2,8 +2,9 @@
 /**
  * Chrome native-messaging host for Presence Suite (YouTube Music + Crunchyroll).
  *
- * One Discord desktop IPC connection, opened on the first activity. The host
- * keeps the last activity and resends it after a reconnect unless its range
+ * One Discord desktop IPC connection per source, opened on hello so an idle
+ * bridge settles connected/waiting honestly. The host keeps the last
+ * activity and resends it after a reconnect unless its range
  * has already expired, acks every activity by its id, and never lets a missing
  * Discord pipe end the native loop: no client means `status waiting`, not a crash.
  *
@@ -436,7 +437,22 @@ export function createHost({
     }
   }
 
-  function handleHello(message) {
+  /**
+   * Open a connection for every source under the current plan, in source
+   * order so the first success steers the transport for the rest. Queued per
+   * source: an activity sent right after the hello delivers behind this.
+   */
+  async function attemptConnections() {
+    for (const [source, entry] of sources) {
+      if (closed) return;
+      // reconnect() connects and replays (pending clear first) in the one
+      // order the activity path already trusts; it never throws.
+      entry.queue = entry.queue.then(() => reconnect(source, entry));
+      await entry.queue;
+    }
+  }
+
+  async function handleHello(message) {
     const raw = typeof message.clientId === "string" ? message.clientId.trim() : "";
     const resolved = resolveClientId(raw);
     if (raw.length === 0 || resolved !== raw) {
@@ -468,10 +484,19 @@ export function createHost({
     }
     const clientIdsChanged = idsOf() !== before;
 
+    // An identical re-hello needs no reset, but a bridge that never settled
+    // (Discord was down at the first hello, with nothing owed a replay)
+    // still gets its connection attempt instead of sitting idle.
+    if (resolved === currentClientId && transport === preference && !clientIdsChanged) {
+      const settled = [...sources.values()].every(
+        (entry) => entry.state === "connected" || entry.state === "error",
+      );
+      if (!settled) await attemptConnections();
+      return;
+    }
+
     // A per-source id change needs the same full reset as a host-level one;
     // closing a client without resetting state leaves a connected zombie.
-    if (resolved === currentClientId && transport === preference && !clientIdsChanged) return;
-
     currentClientId = resolved;
     preference = transport;
     preferred = null;
@@ -483,12 +508,16 @@ export function createHost({
       entry.reconnectDelay = reconnectDelayMs;
       if (entry.lastActivity !== undefined && entry.lastActivity !== null) {
         entry.state = "waiting";
-        scheduleReconnect(source, entry, 0);
       } else if (entry.state !== "idle") {
         entry.state = "waiting";
       }
     }
     publish(null, null, "connecting");
+
+    // The hello is the bridge asking for a connection: open one now for
+    // every source so an idle bridge reports connected/waiting honestly
+    // instead of holding `connecting` until the first activity lands.
+    await attemptConnections();
   }
 
   function handleDebugLog(message) {
@@ -548,8 +577,7 @@ export function createHost({
     try {
       switch (message.t) {
         case "hello":
-          handleHello(message);
-          return Promise.resolve();
+          return handleHello(message);
         case "activity":
           return handleActivity(message);
         case "debug":
