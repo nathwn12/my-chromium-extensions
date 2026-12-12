@@ -1,12 +1,51 @@
 name: docs
+
+# Docs gate. Paths mirror the steps' input universe: every *.md feeds
+# docs-check + docs:lint:md; every *.json/*.yaml/*.yml feeds
+# docs:lint:yaml; scripts/** holds the checkers. A pure code change cannot
+# change any docs step output, so it skips this workflow instead of paying
+# ~40s in parallel. Pushes are main-only (like ci.yml): PR events cover
+# branches, so a branch push no longer runs docs twice (push + pull_request).
+# Runs on ubuntu: all three steps are platform-independent node/bun.
 on:
   push:
+    branches: [main]
+    paths:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '*.json'
+      - '**/*.json'
+      - '*.yaml'
+      - '**/*.yaml'
+      - '*.yml'
+      - '**/*.yml'
+      - 'scripts/**'
+      - '.markdownlint-cli2.jsonc'
+      - 'bun.lock'
   pull_request:
+    paths:
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - '*.json'
+      - '**/*.json'
+      - '*.yaml'
+      - '**/*.yaml'
+      - '*.yml'
+      - '**/*.yml'
+      - 'scripts/**'
+      - '.markdownlint-cli2.jsonc'
+      - 'bun.lock'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   docs:
-    runs-on: windows-2025
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -19,6 +58,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+      - name: Cache bun install
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
       - name: Markdown corruption guard
