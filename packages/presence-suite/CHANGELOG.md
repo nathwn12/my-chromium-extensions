@@ -6,6 +6,7 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [1.4.18] - 2026-12-12
 
+- Fix: the native host now connects on the background hello instead of waiting for the first activity, so an idle bridge settles connected or waiting for Discord on hello alone instead of sitting at Waiting for Discord with Discord already running.
 - Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
 
 
