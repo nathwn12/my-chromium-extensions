@@ -11,7 +11,7 @@
 # release.yml has NO workflow_run dependency on ci job names: it is tag/dispatch
 # driven, so renaming nothing here cannot break a release.
 # A docs-only change keeps the required check green; scope comes from scripts/affected.mjs.
-# The scope job slices per package; root-gate still runs all five on main.
+# The scope job slices the per-package proof jobs; `static` and `root-gate` still run their full suites on every non-docs-only change (main included).
 name: ci
 on:
   push:

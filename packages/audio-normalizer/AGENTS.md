@@ -24,8 +24,8 @@
 - Feed reset (`docs/SPEC_FEED.md`): the worklet's `reset-program` contract folds `currentAgcDb` into `currentLoudnessDb` (total-clamp bound), zeroes AGC, clears meters/probe/pre-cut/warm, and preserves slow gain/trim/delay/limiter/TP histories/`totalFrames`/target/mode — applied gain never moves at the reset instant. `page-hook.js` sends exactly one `reset-program` per program via generation tokens (`__tnProgramGen` + `elementProgramGenerations` WeakMap, tab-wide `currentProgramGeneration`, per-session `lastResetGeneration`/`pendingResetGeneration`, flushed in `attachWorklet`/`notifySessionStart`). Cold probe is `FAST_ONSET_SECONDS` 0.05 / `FAST_ONSET_TC_SECONDS` 0.08, cut-only `desired = min(slow, probe)`. Never reset at attach time.
 
 ## Popup / QA Constraints
-- Preserve popup IDs — QA reads them directly: `#hostname`, `#status-pill`, `#status-text`, `#toggle`, `#gain-slider`, `#gain-value`.
-- The popup carries four controls (per-site switch, gain slider, Reset, per-site exclude button) and disables the slider unless the switch is on.
+- Preserve popup IDs — QA reads them directly: `#hostname`, `#status-pill`, `#status-text`, `#toggle`, `#gain-slider`, `#gain-value`, `#target-slider`, `#target-value`, `#ceiling-slider`, `#ceiling-value`, `#meter-readout`, `#reset-btn`.
+- The popup carries six controls (per-site switch, output-trim / loudness-target / limiter-ceiling sliders, Reset, per-site exclude button) and disables the sliders unless the switch is on.
 
 ## Git Hygiene
 - Run `git status` before committing. `.gitignore` is aggressive (`*.json` outside `package.json`, `manifest.json` and `tsconfig.json`, and `qa/` outputs) — new docs/config are silently ignored; only already-tracked files stay tracked (`tests/` and the tracked `qa/` scripts are not ignored).

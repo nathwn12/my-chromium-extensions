@@ -365,7 +365,16 @@ test('item10: reset zeroes gain, per-site opt-in copy', () => {
   const readme = read('README.md');
   assert.ok(!/return a site to defaults/i.test(readme), 'no defaults claim');
   assert.ok(/zero/i.test(readme), 'reset zeroes gain');
-  assert.ok(/gain slider/i.test(readme), 'the gain slider is documented');
+  assert.ok(/output trim/i.test(readme), 'output trim slider documented');
+  assert.ok(/loudness target/i.test(readme), 'loudness target slider documented');
+  assert.ok(/limiter ceiling/i.test(readme), 'limiter ceiling slider documented');
+  assert.ok(/-16 LUFS \/ -1\.0 dB/.test(readme), 'Reset restores -16 LUFS / -1.0 dB defaults');
+  assert.ok(/switch stays on/i.test(readme), 'Reset leaves the switch on');
+  assert.ok(/zero(?:es)? the trim/i.test(readme), 'Reset zeroes the trim');
+  const popup = read('popup.html');
+  for (const id of ['gain-slider', 'target-slider', 'ceiling-slider']) {
+    assert.ok(popup.includes('id="' + id + '"'), 'popup exposes #' + id);
+  }
 });
 
 test('item1: own createMediaElementSource capture is not marked __tnWebAudio', async () => {
