@@ -47,7 +47,7 @@ function fakeHost() {
   const clients = [];
   const timers = new Map();
   let nextId = 1;
-  const createClient = () => {
+  const createClient = (options) => {
     const client = {
       ready: false,
       sent: [],
@@ -64,6 +64,7 @@ function fakeHost() {
       },
     };
     clients.push(client);
+    client.options = options;
     return client;
   };
   const host = createHost({
@@ -80,6 +81,9 @@ function fakeHost() {
   });
   return { host, clients, timers };
 }
+
+const latestYtClient = (fx) =>
+  fx.clients.filter((client) => client.options?.source === "youtube-music").at(-1);
 
 async function fireReconnect(fx) {
   const [fire] = [...fx.timers.values()];
@@ -98,12 +102,11 @@ test("reconnect does not replay an expired pair", async () => {
     id: "a1",
     activity: { details: "Song", timestamps: { start: 1, end: 2 } },
   });
-  assert.equal(fx.clients.at(-1).sent.length, 1, "the live activity was delivered");
+  assert.equal(latestYtClient(fx).sent.length, 1, "the live activity was delivered");
 
-  // A changed client id resets the client and schedules a reconnect.
+  // A changed client id resets the client; the hello itself reconnects.
   await fx.host.handle({ t: "hello", clientId: "1566530911514923189", version: 1, transport: "arrpc" });
-  await fireReconnect(fx);
-  assert.equal(fx.clients.at(-1).sent.length, 0, "no expired replay after reconnect");
+  assert.equal(latestYtClient(fx).sent.length, 0, "no expired replay after reconnect");
   fx.host.close();
 });
 
@@ -119,13 +122,12 @@ test("reconnect refuses a remembered activity whose send stamp is older than the
       const fx = fakeHost();
       await fx.host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "arrpc" });
       await fx.host.handle({ t: "activity", source: "youtube-music", id: "a3", activity });
-      assert.equal(fx.clients.at(-1).sent.length, 1, "the live activity was delivered");
+      assert.equal(latestYtClient(fx).sent.length, 1, "the live activity was delivered");
       assert.equal(Object.keys(activity).includes("__presenceSentAt"), false, "the stamp stays off the wire");
 
       clock += REPLAY_MAX_AGE_MS + 1;
       await fx.host.handle({ t: "hello", clientId: "1566530911514923189", version: 1, transport: "arrpc" });
-      await fireReconnect(fx);
-      assert.equal(fx.clients.at(-1).sent.length, 0, "a stale remembered activity is not replayed");
+      assert.equal(latestYtClient(fx).sent.length, 0, "a stale remembered activity is not replayed");
       fx.host.close();
     }
   } finally {
@@ -143,8 +145,7 @@ test("reconnect still replays an untimed activity", async () => {
     activity: { details: "Song" },
   });
   await fx.host.handle({ t: "hello", clientId: "1566530911514923189", version: 1, transport: "arrpc" });
-  await fireReconnect(fx);
-  assert.equal(fx.clients.at(-1).sent.length, 1, "an unknown range is still replayed");
+  assert.equal(latestYtClient(fx).sent.length, 1, "an unknown range is still replayed");
   fx.host.close();
 });
 
@@ -339,9 +340,7 @@ test("MAJOR3 replay failure reschedules with backoff and then succeeds", async (
 
   rig.state.failNonNull = 1;
   await rig.host.handle({ t: "hello", clientId: "1566530911514923189", version: 1, transport: "arrpc" });
-  assert.equal(rig.timers.size, 1, "hello change schedules replay");
-  await rig.fire();
-  assert.equal(rig.cards().length, 2, "replay attempted once and failed");
+  assert.equal(rig.cards().length, 2, "hello change attempts the replay at once and it fails");
   assert.equal(rig.timers.size, 1, "generic replay failure is rescheduled, not dropped");
   await rig.fire();
   assert.equal(rig.cards().length, 3, "replay retried and succeeded");

@@ -401,8 +401,8 @@ export async function runSelftest() {
     });
     const acks = frames.filter((message) => message.t === "ack");
     assert.deepEqual(acks.map((message) => [message.id, message.ok]), [["ipc-a", true]]);
-    assert.equal(discord.state.connections, 1);
-    assert.equal(discord.state.handshakes, 1);
+    assert.equal(discord.state.connections, 2, "one connection per source at hello");
+    assert.equal(discord.state.handshakes, 2);
     assert.deepEqual(
       discord.state.frames.map((frame) => frame.args.activity.details),
       ["Big Buck Bunny"],
@@ -456,7 +456,7 @@ export async function runSelftest() {
 
     assert.equal(ipcClients.length, 1);
     assert.equal(ipcClients[0].closed, true);
-    assert.equal(clients.length, 1, "arRPC is the fallback");
+    assert.equal(clients.length, 2, "arRPC is the fallback for both sources");
     assert.deepEqual(clients[0].sent, [{ details: "Fallback" }]);
 
     const ack = frames.find((message) => message.t === "ack");
@@ -523,6 +523,58 @@ export async function runSelftest() {
     assert.equal(status.state, "error");
     assert.equal(status.reason, "rejected");
     assert.equal(status.detail, "unsupported transport gateway");
+    host.close();
+  });
+
+  await check("host hello alone connects against fake Discord", async () => {
+    const discord = selftestDiscord();
+    const frames = [];
+    const host = createHost({ send: (message) => frames.push(message), ipcOptions: ipcOptions(discord) });
+    await host.handle({
+      t: "hello",
+      clientId: DEFAULT_CLIENT_ID,
+      version: 1,
+      transport: "ipc",
+    });
+    const connected = frames.filter((message) => message.t === "status" && message.state === "connected").at(-1);
+    assert.equal(connected.transport, "discord-ipc");
+    assert.equal(connected.sources["youtube-music"], "connected");
+    assert.equal(connected.sources.crunchy, "connected");
+    assert.equal(discord.state.handshakes, 2, "one handshake per source, no activity needed");
+    assert.deepEqual(discord.state.frames, [], "hello connects without sending activity");
+    host.close();
+    discord.dropAll();
+  });
+
+  await check("host hello alone settles waiting when no pipe answers", async () => {
+    const frames = [];
+    const host = createHost({
+      send: (message) => frames.push(message),
+      createIpcClient: () => ({
+        ready: false,
+        async connect() {
+          return { ok: false, error: "discord-unavailable", detail: "no Discord IPC pipe answered" };
+        },
+        async setActivity() {
+          return { ok: true };
+        },
+        close() {},
+      }),
+    });
+    await host.handle({
+      t: "hello",
+      clientId: DEFAULT_CLIENT_ID,
+      version: 1,
+      transport: "ipc",
+    });
+    const statuses = frames.filter((message) => message.t === "status");
+    assert.equal(statuses[0].state, "connecting");
+    const last = statuses.at(-1);
+    assert.equal(last.state, "waiting", "hello alone settles waiting, not eternal connecting");
+    assert.equal(last.reason, "discord-closed");
+    assert.equal(last.transport, "discord-ipc");
+    assert.equal(last.sources["youtube-music"], "waiting");
+    assert.equal(frames.some((message) => message.t === "ack"), false, "no activity, no ack");
     host.close();
   });
 

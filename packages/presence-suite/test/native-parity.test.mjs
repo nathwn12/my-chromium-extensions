@@ -144,10 +144,10 @@ test('C1 presence-suite uses valid per-source ids and ignores malformed ones', a
   await host.handle({ t: 'hello', clientId: DEFAULT_ID, version: 1, transport: 'ipc',
     clientIds: { crunchy: OTHER_ID, 'youtube-music': 'bad' } });
   await host.handle({ t: 'activity', source: 'crunchy', id: 'a1', activity: { details: 'x' } });
-  assert.equal(clients.at(-1).options.clientId, OTHER_ID, 'valid crunchy id wins');
+  assert.equal(clients.filter((c) => c.options.source === 'crunchy').at(-1).options.clientId, OTHER_ID, 'valid crunchy id wins');
   assert.equal(frames.some((m) => m.state === 'error'), false, 'malformed id is not fatal');
   await host.handle({ t: 'activity', source: 'youtube-music', id: 'a2', activity: { details: 'y' } });
-  assert.equal(clients.at(-1).options.clientId, DEFAULT_ID, 'malformed id falls back to default');
+  assert.equal(clients.filter((c) => c.options.source === 'youtube-music').at(-1).options.clientId, DEFAULT_ID, 'malformed id falls back to default');
   host.close();
 });
 
@@ -156,7 +156,7 @@ test('C1 youtube-music-presence uses valid per-source ids and ignores malformed 
   await fx.host.handle({ t: 'hello', clientId: DEFAULT_ID, version: 1, transport: 'ipc',
     clientIds: { 'youtube-music': OTHER_ID } });
   await fx.host.handle({ t: 'activity', source: 'youtube-music', id: 'a1', activity: { details: 'x' } });
-  assert.equal(fx.clients.at(-1).options.clientId, OTHER_ID);
+  assert.equal(fx.clients.filter((c) => c.options.source === 'youtube-music').at(-1).options.clientId, OTHER_ID);
   assert.equal(fx.frames.some((m) => m.state === 'error'), false);
   fx.host.close();
 });
