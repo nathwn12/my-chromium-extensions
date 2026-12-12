@@ -113,6 +113,14 @@ One command bumps every version source for one or more packages — `manifest.js
 
 `workflow_dispatch` is the only entry point; a hand-pushed tag starts nothing. `release.yml` creates the versioned tag at a verified main SHA with a green root-gate, publishes the release, reads it back and moves the stable `<package>` pointer last, refusing a backwards move. Bare version tags from the single-extension era stay as history. Download the zip asset from the release, unzip it anywhere and install the folder containing `manifest.json` as an unpacked extension — there is no store install.
 
+### Retained evidence
+
+```sh
+bun scripts/evidence.mjs presence-suite -- bun run test
+```
+
+Runs the command, then writes a dated receipt under `docs/evidence/` with the date, package, command, exit code, git HEAD and the last 80 lines of output. It exits with the exit code of the command it ran, so it can wrap any package check.
+
 ## Retired
 
 These packages are kept for history and existing installs. They are not active extensions:
