@@ -123,7 +123,30 @@ UNTESTED; exit 1 harness error. Release gate: `node qa/loudness-verify.cjs`
   acceptance (UNVERIFIED in a browser).
 - The A6 negative control is a guard-disabled variant (`FAST_ONSET_SECONDS = 2` in a temp copy) because HEAD 5.4.1 already contains the 0.1 s (100 ms) guard; the 0.05 s probe is the new chain. the variant must read above -6.0 dB at 0.5 s and does. This keeps the control able to go red without pinning a git revision.
 
-## 8. Sources
+## 8. Amendment 2026-12-12 — never-louder boundary
+
+This amendment supersedes F2's fold rule and widens F1's boundary signals. It
+exists because a held boost was measurably wrong on a real feed: a quiet item's
+positive gain survived the reset and landed on the next, louder item.
+
+A1. Positive carry is dropped at the boundary. `reset-program` still folds
+`currentAgcDb` into `currentLoudnessDb`, but the folded value is clamped to
+`<= 0` before it becomes the carried gain. A cut carries (it is the safety
+side); a boost does not. The next item earns its lift from its own measured
+loudness or not at all. Evidence: `tests/loudness-normalization.test.js`
+("a boost earned by a quiet item does not carry onto the next item";
+pre-fix +14.00 dB held, post-fix 0.00 dB).
+
+A2. New boundary signals. A rewind to <= 0.25 s after a program has passed 1 s,
+a `src` attribute change, and a visibility swap each mint one generation. They
+are the only signals a reused MSE element offers, because its blob URL is
+stable across items. Pause, seek and stall remain continuity. Evidence:
+`tests/item-boundary.test.js`.
+
+A3. One reset per item, for the owning element only; overlapping players keep
+the single-window rule of F1. F3's cut-only probe is unchanged.
+
+## 9. Sources
 
 Local: `audio/normalizer-worklet.js` (`FAST_ONSET_SECONDS`,
 `FAST_ONSET_TC_SECONDS`, `resetProgram()`), `page-hook.js` (generation

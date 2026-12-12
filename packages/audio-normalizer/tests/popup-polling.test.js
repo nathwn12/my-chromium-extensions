@@ -49,11 +49,11 @@ function loadPopup() {
   return { intervals, tabsSent, getStorageChanged: () => storageChanged };
 }
 
-test('popup polls no faster than 1 s and refreshes on storage change', async () => {
+test('popup polls for the live meter at 200 ms and refreshes on storage change', async () => {
   const p = loadPopup();
   await sleep(80);
   assert.ok(p.intervals.length >= 1, 'a fallback poll exists');
-  assert.ok(p.intervals.every((t) => t.ms >= 1000), 'poll interval is >= 1 s (got ' + p.intervals.map((t) => t.ms).join(',') + ')');
+  assert.ok(p.intervals.every((t) => t.ms === 200), 'poll interval is 200 ms (got ' + p.intervals.map((t) => t.ms).join(',') + ')');
 
   const onChange = p.getStorageChanged();
   assert.equal(typeof onChange, 'function', 'popup subscribes to storage changes');

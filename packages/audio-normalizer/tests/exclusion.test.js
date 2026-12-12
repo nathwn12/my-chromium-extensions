@@ -338,7 +338,7 @@ function loadPopup({ tabUrl, runtimeSendMessage, tabsSendMessage }) {
 }
 
 test('record round-trip: excluded survives normalize and defaults to false', () => {
-  const record = { enabled: true, gainDb: 3, seq: 4, mirror: true, excluded: true, seen: true };
+  const record = { enabled: true, gainDb: 3, targetLufs: -16, ceilingDb: -1, seq: 4, mirror: true, excluded: true, seen: true };
   assert.deepEqual(sharedApi.normalizeSiteRecord(record), record, 'excluded round-trips');
   assert.equal(sharedApi.normalizeSiteRecord({ enabled: true }).excluded, false, 'missing = false');
   assert.equal(sharedApi.normalizeSiteRecord({ enabled: true, excluded: 0 }).excluded, false);
@@ -409,7 +409,7 @@ test('exclude-then-undo keeps enabled and gainDb untouched', async () => {
   assert.equal(excluded.enabled, true, 'enablement is preserved, not rewritten');
   assert.equal(excluded.gainDb, 4.5, 'gain is preserved');
   assert.deepEqual(storage._store()['site:tiktok.com'], {
-    enabled: true, gainDb: 4.5, seq: 3, mirror: true, excluded: true, seen: true,
+    enabled: true, gainDb: 4.5, targetLufs: -16, ceilingDb: -1, seq: 3, mirror: true, excluded: true, seen: true,
   }, 'one write, whole record, excluded added');
 
   const state = await bg.sendMessage({ type: 'GET_SITE_STATE', siteKey: 'tiktok.com' });
@@ -525,7 +525,7 @@ test('registration: an exclusion change re-registers, an install and a startup b
   await bg.runInstalled();
   const initial = Array.from(bg.scripting.registered.values())[0];
   assert.deepEqual(initial.excludeMatches, []);
-  assert.deepEqual(initial.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*']);
+  assert.deepEqual(initial.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*', '*://m.tiktok.com/*', '*://vm.tiktok.com/*', '*://vt.tiktok.com/*']);
 
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'tiktok.com', set: { excluded: true } });
   await settle();
@@ -536,7 +536,7 @@ test('registration: an exclusion change re-registers, an install and a startup b
   await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'tiktok.com', set: { excluded: false } });
   await settle();
   const afterUndo = Array.from(bg.scripting.registered.values())[0];
-  assert.deepEqual(afterUndo.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'], 'undo re-registers the host');
+  assert.deepEqual(afterUndo.matches, ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*', '*://m.tiktok.com/*', '*://vm.tiktok.com/*', '*://vt.tiktok.com/*'], 'undo re-registers the host');
   assert.deepEqual(afterUndo.excludeMatches, []);
 
   bg.scripting.calls.register.length = 0;
@@ -557,7 +557,7 @@ test('registration: an exclusion change re-registers, an install and a startup b
   await settle();
   assert.deepEqual(
     Array.from(bg.scripting.registered.values())[0].matches,
-    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
+    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*', '*://m.tiktok.com/*', '*://vm.tiktok.com/*', '*://vt.tiktok.com/*'],
     'startup restored the host the stale descriptor had lost',
   );
 });
@@ -571,7 +571,7 @@ test('registration: a worker WAKE reconciles a descriptor a dead worker left beh
   scripting.registered.set('tab-normalizer-content-script', {
     id: 'tab-normalizer-content-script',
     js: ['shared.js', 'content-script.js'],
-    matches: ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
+    matches: ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*', '*://m.tiktok.com/*', '*://vm.tiktok.com/*', '*://vt.tiktok.com/*'],
     excludeMatches: [],
     runAt: 'document_start',
     allFrames: true,
@@ -610,7 +610,7 @@ test('registration: a rejected update fails closed, and the next wake heals it',
   await bg.runInstalled();
   assert.deepEqual(
     Array.from(scripting.registered.values())[0].matches,
-    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*'],
+    ['*://example.com/*', '*://www.example.com/*', '*://tiktok.com/*', '*://www.tiktok.com/*', '*://m.tiktok.com/*', '*://vm.tiktok.com/*', '*://vt.tiktok.com/*'],
     'both hosts are matches while enabled',
   );
 

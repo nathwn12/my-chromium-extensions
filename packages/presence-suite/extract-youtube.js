@@ -31,6 +31,8 @@
   /** Every tunable selector, regex and cap lives here. */
   /** The selected media element's source, kept local to this content script. */
   let chosenSource = null;
+  /** Whether the last read's title came only from document.title. */
+  let titleFallback = false;
   /** Whether that element's playhead agreed with the displayed clock. */
   let chosenClockAgrees = false;
 
@@ -47,7 +49,9 @@
     },
 
     noise: {
-      suffixes: [" - YouTube Music", " - YouTube", " | YouTube"]
+      suffixes: [" - YouTube Music", " - YouTube", " | YouTube"],
+      /** A document title that only names the site is a browse page, not a track. */
+      siteTitles: ["youtube music", "youtube"]
     },
 
     /** Two clocks this close together describe the same track. */
@@ -718,12 +722,22 @@
   }
 
 
+  /**
+   * The document title is the last fallback, and it names the site on every
+   * browse page: Home, Search and Explore share this host with the player.
+   * A bare site label is therefore not a track, and it never becomes one on
+   * its own - the player bar, MediaSession, JSON-LD and og:title all still
+   * outrank it, so a real song keeps its name.
+   */
   function safeDocumentTitle(doc) {
+    let title = null;
     try {
-      return doc ? cleanDocumentTitle(doc.title) : null;
+      title = doc ? cleanDocumentTitle(doc.title) : null;
     } catch (_) {
       return null;
     }
+    if (!title) return null;
+    return RULES.noise.siteTitles.indexOf(title.toLowerCase()) === -1 ? title : null;
   }
 
   function safeVisible(doc) {
@@ -737,6 +751,7 @@
   function readUnsafe(doc, nav, loc) {
     chosenSource = null;
     chosenClockAgrees = false;
+    titleFallback = false;
     let href = hrefOf(loc);
     if (!href) href = hrefOf(doc && doc.location);
 
@@ -772,7 +787,15 @@
     const ogTitle = clean(attrOf(queryOne(doc, RULES.dom.ogTitle), "content"));
     const documentTitle = safeDocumentTitle(doc);
 
-    const title = (session && session.title) || dom.title || (ld && ld.name) || ogTitle || documentTitle;
+    /**
+     * Every source above the document title names the track itself. The
+     * document title is the only one that cannot: on a browse page it names
+     * the site, and during an SPA handover it still names the previous song.
+     * The caller may not cache a read that stands on it alone.
+     */
+    const sourceTitle = (session && session.title) || dom.title || (ld && ld.name) || ogTitle;
+    const title = sourceTitle || documentTitle;
+    titleFallback = !sourceTitle && Boolean(documentTitle);
     const channel = dom.channel || (session && session.artist) || (ld && ld.author);
     const album = dom.album || (session && session.album);
     const artwork = (session && session.artwork) || dom.artwork || (ld && ld.artwork);
@@ -911,6 +934,10 @@
     /** Local-only evidence: the chosen playhead agreed with the shown clock. */
     clockAgreesOf: function () {
       return chosenClockAgrees;
+    },
+    /** Local-only evidence: the last read's title rests on document.title alone. */
+    titleFallbackOf: function () {
+      return titleFallback;
     },
     readTiming: readTiming,
     read: read

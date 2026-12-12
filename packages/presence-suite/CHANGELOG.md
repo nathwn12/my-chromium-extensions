@@ -4,6 +4,20 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.17] - 2026-12-12
+
+- Fix: a browse page whose only title is the site label (Home, Search) no longer reads as a track, so it cannot become a listening card while the user only browses.
+- Fix: an SPA settle, a page-data event and a visibility flip no longer re-send a sample already published, so one track change costs one card instead of one per event.
+- Fix: a read taken during an SPA handover, where the page URL already names the new video and the player bar still names the old song, never becomes the cached snapshot the poll re-uses, so the old title cannot be republished under the new video.
+- Fix: a read whose title rests on the document title alone is never cached, so a bare page cannot let the poll stamp live timing onto the previous song's name after the real bar has published the new one.
+- Fix: a page-data event that only fills the artist, album or cover art publishes once instead of being dropped as an unchanged sample.
+- Fix: a paused scrub whose seeked event was swallowed reaches the card from the poll, without a full read per tick.
+- Fix: a report whose delivery throws is no longer marked published, so the next tick retries it instead of losing the sample.
+- Fix: a content script whose extension context was invalidated stops its poll instead of spending a read and a throw every second until the tab is reloaded.
+- Fix: a timed card whose end is long past and whose source has gone quiet is dropped instead of being kept as presence the host refuses to replay.
+- Tests: a slowed, inaudible 0.75x play keeps the card and its whole-track span, while an inaudible 1x tab still ages out and a paused slowed sample publishes nothing.
+- Docs: the Timing section now matches the shipped pause behaviour for each clock mode.
+
 ## [1.4.16] - 2026-12-09
 
 - Fix: a disabled source never republishes and its limiter bucket is cleared, while the other enabled source promotes at once.

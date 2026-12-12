@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.11.0] - 2026-12-12
+
+- Add: per-site loudness target slider (-23 to -11 LUFS) and per-site limiter ceiling slider (-6 to -0.5 dB) in the popup, persisted per site and applied live. The ceiling is a sample-peak limiter ceiling, not a true-peak guarantee: measured intersample peaks can exceed it on high-frequency material.
+- Change: the default target stays -16 LUFS on every site, including legacy records with no stored target and Reset; only an explicit per-site target differs. music.youtube.com is isolated from the youtube.com family record unless enabled on its own site.
+- Change: Reset restores the trim to 0 dB and the target and ceiling to the site family defaults.
+- Note: records written before this release resolve to the defaults on read; stored trim values are unchanged.
+- Change: the popup meter row is hidden (CSS only); loudness telemetry is retained internally — worklet messages, hook cache and the 200 ms status poll still run, but nothing is displayed. The three visible sliders are output trim, loudness target and limiter ceiling.
+
+
+## [5.10.0] - 2026-12-12
+
+- Rename: the extension displays as Audio Suite in the popup, settings page, manifest and docs; the package folder, package name, storage keys, worklet path and release tags keep `audio-normalizer`.
+- Add: a live meter in the popup shows short-term LUFS, applied gain in dB and true-peak dB; the worklet posts every 32 ms and the popup polls status every 200 ms, so the readout trails the audio by about a quarter second.
+- Fix: the worklet meter now has a production subscriber; START subscribes and STOP unsubscribes, and output samples stay bit-identical with metering on or off.
+- Change: the gain slider label reads "Output trim"; the control, its id and its behaviour are unchanged.
+
+## [5.9.13] - 2026-12-12
+
+- Fix: a positive program gain no longer carries across a feed item boundary; the next item earns its own lift.
+- Fix: total applied gain (norm + AGC + user trim) is capped by the true-peak headroom the raw input leaves.
+- Fix: positive gain is withheld while the measured momentary or short-term loudness is at or above target.
+- Fix: cross-origin media without CORS approval and DRM/EME media are never captured, and both are reported as reason codes instead of going silent.
+- Fix: page patches install at document_start, so a page-owned source is recorded instead of captured.
+- Fix: destroy/uninstall parks the captured graph at unity instead of closing it, so a re-enable works without a reload.
+- Fix: a missing pinned worklet origin recovers from the attribute the content script re-supplies, instead of failing closed.
+- Add: capture triggers on playing, canplay, loadedmetadata, src attribute changes and visibility, plus an item boundary on a feed rewind.
+- Add: one site-family registry in shared.js (tiktok landing hosts, x/twitter, old.reddit, m.facebook, youtube/m, twitch player, instagram, vimeo, dailymotion) with music.youtube.com excluded by default.
+- Add: status exposes per-element reason codes and the audio context state.
+
 ## [5.9.12] - 2026-12-09
 
 - Fix: applied-vs-declared true-peak guard separated (min of declared and guard), with a harness assert.

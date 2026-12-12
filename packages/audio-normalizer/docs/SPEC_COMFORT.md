@@ -268,3 +268,73 @@ browser tab cannot pre-pass, so this chain is the live approximation.
 Dialogue-gated LDR cannot be measured without dialogue isolation, so
 the oracle LRA plus section spread is the proxy, and it is named as a
 proxy, never as LDR.
+
+## 12. Amendment 2026-12-12 — headroom-capped positive gain
+
+Comfort lift stays, but the positive side is now bounded by physics rather
+than by the target alone. Three rules, all measured on the worklet:
+
+M1. Headroom cap. The positive part of the total applied gain
+(`currentLoudnessDb + currentAgcDb + user trim`) is clamped to the true-peak
+headroom the raw input leaves under the ceiling. A 4x-oversampled detector
+tracks the raw input peak per quantum, and the current frame's own detected
+peak tightens the cap inside the frame, so a loud item's first frame cannot
+spend a boost it does not have. Negative gain is never clamped by this rule.
+Evidence: `tests/loudness-normalization.test.js` ("a user trim never stacks
+positive gain past the true-peak headroom": pre-fix +12.00 dB with 0.00 dB
+headroom, post-fix 0.00 dB).
+
+M2. Corroborated boost. A positive program need is honoured only while the
+measured momentary or short-term loudness is below the target. The levelled
+measurement is AGC-corrected history and can under-read a wide-crest passage;
+releasing a boost on that reading is the "sometimes louder" defect. A withdrawn
+boost uses the 0.08 s onset constant, so it is gone in a few hundred ms, not a
+3 s release. The AGC takes no upward correction while its own short-term
+reading is at or above target.
+
+M3. Unchanged discipline. The user trim still ramps inside one quantum (H3),
+the limiter still holds -1 dBTP (S5), and the comfort lift is preserved
+whenever it fits inside the headroom (H6, A7). Content at or above target gets
+downward-only or zero program gain.
+
+Evidence for M1-M2 lives in `tests/loudness-normalization.test.js`; each row
+was run against the pre-change worklet first and failed there.
+
+## 13. Amendment 2026-12-12 — per-site target and ceiling
+
+Owner-directed change (owner direction recorded by ALPHA for 5.11.0): the
+program target is no longer frozen at -16 LUFS (section 2) and the
+limiter ceiling is no longer frozen at -1 dBTP (S5). This amendment does
+not rewrite the frozen text above; it supersedes those two numbers only,
+in the same manner as section 12.
+
+N1. Per-site target. Range -23..-11 LUFS, step 1, stored per site as
+`targetLufs`. Every site starts at -16 LUFS — the original fixed
+default, restored for legacy records and Reset alike (single source:
+`SITE_FAMILIES[].defaultTargetLufs` in `shared.js`, -16 on every
+entry). Only an explicit per-site target differs. A legacy record with
+no field resolves to -16 on read; the user can move it per site.
+music.youtube.com is isolated from the youtube family: it reads only
+its own record and is armed only by its own opt-in.
+
+N2. Per-site ceiling. Range -6..-0.5 dB, step 0.5, stored per site as
+`ceilingDb`, default -1.0 dB on every site. One runtime variable in
+the worklet drives the limiter threshold, the headroom cap and the
+output clip together. Honest bound: output samples never exceed the
+ceiling (per-sample clip). Intersample (true) peaks are NOT guaranteed
+at or below it: measured with independent cubic interpolation on hot
+fixtures, an 11 kHz program against a -6 ceiling peaked at -5.16 dB
+intersample, and 7 kHz against -3 peaked at -2.78 dB. The frozen -1
+claim (S5, section 12 M3) therefore reads, after this amendment, as a
+sample-peak ceiling of -1.0 dB unless the user moved it — the detector
+guard targets the ceiling from below but does not prove an intersample
+bound.
+
+N3. Unchanged discipline. The chain gains no new stage: no de-esser,
+compressor, EQ, gate or width processor was added. Headroom-capped
+positive gain (M1), corroborated boost (M2), one-quantum trim ramp,
+boost withheld at or above the (now per-site) target, and
+`reset-program` preserving target and ceiling all stand. Evidence:
+`tests/loudness-normalization.test.js` (per-site target and ceiling rows),
+`tests/shared.test.js` (record backfill and clamps) and the popup rows
+in `tests/setting-loss.test.js` / `tests/popup-surface.test.js`.

@@ -81,7 +81,7 @@ const SITE_SEQ_KEY = 'siteSeq';
 /**
  * Read the stored per-site record, preferring the per-site key.
  * @param {string} siteKey normalized site key
- * @returns {Promise<{ record: { enabled: boolean, gainDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }, fromLegacy: boolean }>}
+ * @returns {Promise<{ record: { enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }, fromLegacy: boolean }>}
  */
 async function readSiteRecord(siteKey) {
   const perKey = backgroundShared.siteStorageKey(siteKey);
@@ -96,18 +96,18 @@ async function readSiteRecord(siteKey) {
   ]);
   const existing = stored[perKey];
   if (existing && typeof existing === 'object') {
-    return { record: backgroundShared.normalizeSiteRecord(existing), fromLegacy: false };
+    return { record: backgroundShared.normalizeSiteRecord(existing, siteKey), fromLegacy: false };
   }
   const wwwExisting = wwwPerKey && wwwPerKey !== perKey ? stored[wwwPerKey] : undefined;
   if (wwwExisting && typeof wwwExisting === 'object') {
-    return { record: backgroundShared.normalizeSiteRecord(wwwExisting), fromLegacy: true };
+    return { record: backgroundShared.normalizeSiteRecord(wwwExisting, siteKey), fromLegacy: true };
   }
   const legacyPerKey = backgroundShared.legacySiteStorageKey(siteKey);
-  if (legacyPerKey && legacyPerKey !== perKey) {
+  if (legacyPerKey && legacyPerKey !== perKey && !backgroundShared.isSiteFamilyDefaultExcluded(siteKey)) {
     const legacyStored = await chrome.storage.local.get([legacyPerKey]);
     const legacyExisting = legacyStored[legacyPerKey];
     if (legacyExisting && typeof legacyExisting === 'object') {
-      return { record: backgroundShared.normalizeSiteRecord(legacyExisting), fromLegacy: true };
+      return { record: backgroundShared.normalizeSiteRecord(legacyExisting, siteKey), fromLegacy: true };
     }
   }
   const migrated = backgroundShared.migrateLegacyToRecord(
@@ -125,7 +125,7 @@ async function readSiteRecord(siteKey) {
     return { record: migrated, fromLegacy: true };
   }
   return {
-    record: backgroundShared.normalizeSiteRecord({ enabled: false, seq: 0, mirror: false }),
+    record: backgroundShared.normalizeSiteRecord({ enabled: false, seq: 0, mirror: false }, siteKey),
     fromLegacy: false,
   };
 }
@@ -133,12 +133,12 @@ async function readSiteRecord(siteKey) {
 /**
  * Persist one per-site record with a SINGLE `set` carrying a SINGLE
  * @param {string} siteKey normalized site key
- * @param {{ enabled: boolean, gainDb: number, seq: number, mirror: boolean, excluded?: boolean }} record
+ * @param {{ enabled: boolean, gainDb: number, targetLufs?: number, ceilingDb?: number, seq: number, mirror: boolean, excluded?: boolean }} record
  */
 async function writeSiteRecord(siteKey, record) {
   const perKey = backgroundShared.siteStorageKey(siteKey);
   await chrome.storage.local.set({
-    [perKey]: backgroundShared.normalizeSiteRecord(record),
+    [perKey]: backgroundShared.normalizeSiteRecord(record, siteKey),
   });
 }
 
@@ -234,8 +234,9 @@ async function teardownHooksForSite(siteKey, options = {}) {
     if (!tab.id) continue;
     const tabKey = getTabSiteKey(tab);
     if (!tabKey) continue;
+    const isolatedTab = backgroundShared.isSiteFamilyDefaultExcluded(tabKey) && tabKey !== siteKey;
     const matches = tabKey === siteKey
-      || (includeDescendants && backgroundShared.hostMatchesSiteKey(tabKey, siteKey));
+      || (includeDescendants && backgroundShared.hostMatchesSiteKey(tabKey, siteKey) && (mode === 'destroy' || !isolatedTab));
     if (!matches) continue;
     await teardownTabHook(tab.id, mode);
   }
@@ -283,6 +284,14 @@ async function readExcludedHosts() {
     const hosts = [];
     for (const [siteKey, record] of records) {
       if (record.excluded) hosts.push(siteKey);
+    }
+    const globalDefault = backgroundShared.normalizeGlobalDefault(all[backgroundShared.GLOBAL_DEFAULT_KEY]);
+    const activeRecords = [];
+    for (const [siteKey, record] of records) {
+      if (record.enabled || record.seen) activeRecords.push(siteKey);
+    }
+    for (const host of backgroundShared.siteFamilyDefaultExcludedHosts(activeRecords, { globalDefault })) {
+      if (hosts.indexOf(host) === -1) hosts.push(host);
     }
     return { ok: true, hosts };
   } catch {
@@ -360,6 +369,8 @@ function extractIntentSet(message) {
     const out = {};
     if (Object.prototype.hasOwnProperty.call(src, 'enabled')) out.enabled = Boolean(src.enabled);
     if (Object.prototype.hasOwnProperty.call(src, 'gainDb')) out.gainDb = backgroundShared.clampGainDb(src.gainDb);
+    if (Object.prototype.hasOwnProperty.call(src, 'targetLufs')) out.targetLufs = backgroundShared.clampTargetLufs(src.targetLufs);
+    if (Object.prototype.hasOwnProperty.call(src, 'ceilingDb')) out.ceilingDb = backgroundShared.clampCeilingDb(src.ceilingDb);
     if (Object.prototype.hasOwnProperty.call(src, 'excluded')) out.excluded = Boolean(src.excluded);
     return out;
   }
@@ -367,6 +378,8 @@ function extractIntentSet(message) {
   const legacy = {};
   if (Object.prototype.hasOwnProperty.call(message, 'enabled')) legacy.enabled = Boolean(message.enabled);
   if (Object.prototype.hasOwnProperty.call(message, 'gainDb')) legacy.gainDb = backgroundShared.clampGainDb(message.gainDb);
+  if (Object.prototype.hasOwnProperty.call(message, 'targetLufs')) legacy.targetLufs = backgroundShared.clampTargetLufs(message.targetLufs);
+  if (Object.prototype.hasOwnProperty.call(message, 'ceilingDb')) legacy.ceilingDb = backgroundShared.clampCeilingDb(message.ceilingDb);
   if (Object.prototype.hasOwnProperty.call(message, 'excluded')) legacy.excluded = Boolean(message.excluded);
   return legacy;
 }
@@ -395,7 +408,7 @@ async function migrateActiveSitesOnce() {
       );
       if (existing[perKey] && typeof existing[perKey] === 'object') {
         if (!migrated) continue;
-        const cur = backgroundShared.normalizeSiteRecord(existing[perKey]);
+        const cur = backgroundShared.normalizeSiteRecord(existing[perKey], siteKey);
         if (cur.enabled !== migrated.enabled
           || cur.gainDb !== migrated.gainDb) continue;
         consumed.push(rawKey);
@@ -437,13 +450,13 @@ function canAccessTabUrl(url) {
  * @param {Record<string, unknown>} all
  */
 function collectPerSiteRecords(all) {
-  /** @type {Map<string, { enabled: boolean, gainDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }>} */
+  /** @type {Map<string, { enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }>} */
   const records = new Map();
   for (const [key, value] of Object.entries(all || {})) {
     if (!backgroundShared.isSiteStorageKey(key) || !value || typeof value !== 'object') continue;
     const siteKey = backgroundShared.siteKeyFromStorageKey(key);
     if (!siteKey) continue;
-    records.set(siteKey, backgroundShared.normalizeSiteRecord(value));
+    records.set(siteKey, backgroundShared.normalizeSiteRecord(value, siteKey));
   }
   return records;
 }
@@ -493,8 +506,15 @@ async function deriveContentScriptRegistration() {
   const records = collectPerSiteRecords(all);
   /** @type {string[]} */
   const excludedHosts = [];
+  /** @type {string[]} */
+  const activeRecords = [];
   for (const [siteKey, record] of records) {
     if (record.excluded) excludedHosts.push(siteKey);
+    else if (record.enabled || record.seen) activeRecords.push(siteKey);
+  }
+  const legacyKeys = collectLegacyEnabledSiteKeys(all, records);
+  for (const host of backgroundShared.siteFamilyDefaultExcludedHosts(activeRecords.concat(Array.from(legacyKeys)), { globalDefault })) {
+    if (excludedHosts.indexOf(host) === -1) excludedHosts.push(host);
   }
   const isCoveredByExclusion = (siteKey) => backgroundShared.isHostExcluded(siteKey, excludedHosts);
 
@@ -509,7 +529,7 @@ async function deriveContentScriptRegistration() {
   const legacyWildcard = [];
   /** @type {string[]} */
   const legacyExact = [];
-  for (const siteKey of collectLegacyEnabledSiteKeys(all, records)) {
+  for (const siteKey of legacyKeys) {
     if (isCoveredByExclusion(siteKey)) continue;
     const wouldOverlap = excludedHosts.some((excludedKey) => (
       excludedKey !== siteKey && backgroundShared.hostMatchesSiteKey(excludedKey, siteKey)
@@ -586,8 +606,16 @@ function registrationMatchesDerivation(current, wanted) {
  */
 async function applyRegistrationOnce() {
   if (!chrome.scripting || typeof chrome.scripting.registerContentScripts !== 'function') return;
-  const derived = await deriveContentScriptRegistration();
-  if (derived.seq < lastAppliedRegistrationSeq) return;
+  let derived = await deriveContentScriptRegistration();
+  if (derived.seq < lastAppliedRegistrationSeq) {
+    invalidateStorageSnapshot();
+    const confirmed = await deriveContentScriptRegistration();
+    if (confirmed.seq < lastAppliedRegistrationSeq) {
+      derived = confirmed;
+    } else {
+      return;
+    }
+  }
   const { matches, excludeMatches } = derived;
   // Both descriptors consume the SAME derivation: identical exact+www matches
   // and identical exclusions. The ISOLATED pair drives state; the MAIN hook
@@ -740,6 +768,12 @@ function tabMatchesSiteKey(tabUrl, siteKey) {
     || backgroundShared.getLegacySiteKey(hostname) === siteKey;
 }
 
+function tabMatchesSiteForControl(tabKey, siteKey) {
+  if (!tabKey || !siteKey) return false;
+  if (backgroundShared.isSiteFamilyDefaultExcluded(tabKey) && tabKey !== siteKey) return false;
+  return tabKey === siteKey || backgroundShared.hostMatchesSiteKey(tabKey, siteKey);
+}
+
 const pendingBroadcastSites = new Set();
 /** @type {ReturnType<typeof setTimeout> | null} */
 let broadcastFlushTimer = null;
@@ -768,17 +802,19 @@ function flushSiteBroadcast(siteKey) {
       } catch {
         return;
       }
-      const effectiveEnabled = backgroundShared.getEffectiveSiteEnabled(current, globalDefault);
+      const effectiveEnabled = backgroundShared.getSiteEffectiveEnabled(current, globalDefault, siteKey, await isSiteBlocked(siteKey));
       tabs.forEach(tab => {
         if (!tab.url || !tab.id) return;
         const tabKey = getTabSiteKey(tab);
         if (!tabKey) return;
-        if (tabKey !== siteKey && !backgroundShared.hostMatchesSiteKey(tabKey, siteKey)) return;
+        if (!tabMatchesSiteForControl(tabKey, siteKey)) return;
         chrome.tabs.sendMessage(tab.id, {
           type: 'TOGGLE_CHANGED',
           siteKey,
           enabled: effectiveEnabled,
           gainDb: current.gainDb,
+          targetLufs: current.targetLufs,
+          ceilingDb: current.ceilingDb,
           excluded: current.excluded,
         }).catch(() => {});
       });
@@ -959,6 +995,8 @@ async function tryApplyPendingSessionState(tabId, tab) {
       siteKey: entry.siteKey,
       enabled: Boolean(entry.enabled),
       gainDb: entry.gainDb,
+      targetLufs: entry.targetLufs,
+      ceilingDb: entry.ceilingDb,
       transient: true,
     }, { frameId: 0 });
     await setPendingSessionState(tabId, null);
@@ -981,11 +1019,14 @@ async function armGlobalDefaultTabs() {
     const siteKey = getTabSiteKey(tab);
     if (!siteKey || await isSiteBlocked(siteKey)) continue;
     const { record } = await readSiteRecord(siteKey);
-    if (backgroundShared.getEffectiveSiteEnabled(record, true) !== true) continue;
+    if (backgroundShared.isSiteFamilyDefaultExcluded(siteKey) && record.enabled !== true) continue;
+    if (backgroundShared.getSiteEffectiveEnabled(record, true, siteKey) !== true) continue;
     await setPendingSessionState(tab.id, {
       siteKey,
       enabled: true,
       gainDb: record.gainDb,
+      targetLufs: record.targetLufs,
+      ceilingDb: record.ceilingDb,
       source: 'global-default',
     });
     await tryApplyPendingSessionState(tab.id, tab);
@@ -1059,7 +1100,7 @@ async function syncExistingTabsForSite(siteKey, options = {}) {
     const tabSiteKey = getTabSiteKey(tab);
     if (!tab.id || !tabSiteKey) return false;
     if (tabSiteKey === siteKey) return true;
-    return includeDescendants && backgroundShared.hostMatchesSiteKey(tabSiteKey, siteKey);
+    return includeDescendants && tabMatchesSiteForControl(tabSiteKey, siteKey);
   });
 
   await Promise.all(matchingTabs.map(async (tab) => {
@@ -1099,30 +1140,34 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!hostname) throw new Error('Missing hostname.');
 
         const siteKey = backgroundShared.getSiteKey(hostname);
-        /** @type {{ seq: number, nextEnabled: boolean, gainDb: number, excluded: boolean }} */
+        /** @type {{ seq: number, nextEnabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, excluded: boolean }} */
         const outcome = await withStorageWrite(async () => {
           const globalDefault = backgroundShared.normalizeGlobalDefault(
             (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
           );
           const { record: storedRec } = await readSiteRecord(siteKey);
-          const nextEnabled = !backgroundShared.getEffectiveSiteEnabled(storedRec, globalDefault);
+          const nextEnabled = !backgroundShared.getSiteEffectiveEnabled(storedRec, globalDefault, siteKey, await isSiteBlocked(siteKey));
           const nextSeq = storedRec.seq + 1;
           const next = backgroundShared.normalizeSiteRecord({
             enabled: nextEnabled,
             gainDb: storedRec.gainDb,
+            targetLufs: storedRec.targetLufs,
+            ceilingDb: storedRec.ceilingDb,
             seq: nextSeq,
             mirror: nextEnabled,
             excluded: storedRec.excluded,
             seen: storedRec.seen || nextEnabled || globalDefault,
-          });
+          }, siteKey);
           await writeSiteRecord(siteKey, next);
-          return { seq: nextSeq, nextEnabled, gainDb: next.gainDb, excluded: next.excluded };
+          return { seq: nextSeq, nextEnabled, gainDb: next.gainDb, targetLufs: next.targetLufs, ceilingDb: next.ceilingDb, excluded: next.excluded };
         });
         console.log('[bg] stored toggle:', siteKey, outcome.nextEnabled);
         return {
           ok: true,
           enabled: outcome.nextEnabled,
           gainDb: outcome.gainDb,
+          targetLufs: outcome.targetLufs,
+          ceilingDb: outcome.ceilingDb,
           excluded: outcome.excluded,
           siteKey,
           seq: outcome.seq,
@@ -1136,7 +1181,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const persist = message.persist !== false;
         const intent = extractIntentSet(/** @type {Record<string, unknown>} */ (message));
 
-        /** @type {{ seq: number, enabled: boolean, gainDb: number, enabledApplied: boolean, excluded: boolean, exclusionChanged: boolean, previousExcluded: boolean, wasSeen: boolean, seen: boolean }} */
+        /** @type {{ seq: number, enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, enabledApplied: boolean, excluded: boolean, exclusionChanged: boolean, previousExcluded: boolean, wasSeen: boolean, seen: boolean }} */
         const applied = await withStorageWrite(async () => {
           const globalDefault = backgroundShared.normalizeGlobalDefault(
             (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
@@ -1144,6 +1189,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const { record: storedRec } = await readSiteRecord(siteKey);
           let enabled = storedRec.enabled;
           let gainDb = storedRec.gainDb;
+          let targetLufs = storedRec.targetLufs;
+          let ceilingDb = storedRec.ceilingDb;
           let excluded = storedRec.excluded;
           let enabledApplied = false;
           if (Object.prototype.hasOwnProperty.call(intent, 'enabled')) {
@@ -1151,6 +1198,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             enabledApplied = true;
           }
           if (Object.prototype.hasOwnProperty.call(intent, 'gainDb')) gainDb = backgroundShared.clampGainDb(intent.gainDb);
+          if (Object.prototype.hasOwnProperty.call(intent, 'targetLufs')) targetLufs = backgroundShared.clampTargetLufs(intent.targetLufs, storedRec.targetLufs);
+          if (Object.prototype.hasOwnProperty.call(intent, 'ceilingDb')) ceilingDb = backgroundShared.clampCeilingDb(intent.ceilingDb, storedRec.ceilingDb);
           const exclusionChanged = Object.prototype.hasOwnProperty.call(intent, 'excluded')
             && Boolean(intent.excluded) !== storedRec.excluded;
           if (Object.prototype.hasOwnProperty.call(intent, 'excluded')) {
@@ -1161,11 +1210,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const next = backgroundShared.normalizeSiteRecord({
             enabled,
             gainDb,
+            targetLufs,
+            ceilingDb,
             seq: nextSeq,
             mirror: requestedEnabledChange ? enabled : storedRec.mirror,
             excluded,
             seen: storedRec.seen || enabled || (globalDefault && enabledApplied),
-          });
+          }, siteKey);
 
           if (persist) {
             await writeSiteRecord(siteKey, next);
@@ -1175,6 +1226,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             seq: persist ? nextSeq : storedRec.seq,
             enabled: next.enabled,
             gainDb: next.gainDb,
+            targetLufs: next.targetLufs,
+            ceilingDb: next.ceilingDb,
             enabledApplied,
             excluded: next.excluded,
             exclusionChanged,
@@ -1191,6 +1244,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
               siteKey,
               enabled: applied.enabled,
               gainDb: applied.gainDb,
+              targetLufs: applied.targetLufs,
+              ceilingDb: applied.ceilingDb,
             },
           );
         }
@@ -1220,6 +1275,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           ok: true,
           enabled: applied.enabled,
           gainDb: applied.gainDb,
+          targetLufs: applied.targetLufs,
+          ceilingDb: applied.ceilingDb,
           excluded: applied.excluded,
           siteKey,
           seq: applied.seq,
@@ -1229,7 +1286,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       case 'GET_SITE_STATE': {
         const hostname = String(message.hostname || message.siteKey || '');
-        if (!hostname) return { ok: true, enabled: false, gainDb: 0 };
+        if (!hostname) return { ok: true, enabled: false, gainDb: 0, targetLufs: backgroundShared.DEFAULT_TARGET_LUFS, ceilingDb: backgroundShared.DEFAULT_CEILING_DB };
         const siteKey = backgroundShared.getSiteKey(hostname);
 
         const reconciled = await withStorageWrite(async () => {
@@ -1242,11 +1299,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const globalDefault = backgroundShared.normalizeGlobalDefault(
           (await readStorageSnapshot())[backgroundShared.GLOBAL_DEFAULT_KEY],
         );
+        const ancestorBlocked = await isSiteBlocked(siteKey);
         return {
           ok: true,
-          enabled: backgroundShared.getEffectiveSiteEnabled(reconciled, globalDefault),
+          enabled: backgroundShared.getSiteEffectiveEnabled(reconciled, globalDefault, siteKey, ancestorBlocked),
           gainDb: reconciled.gainDb,
-          excluded: reconciled.excluded,
+          targetLufs: reconciled.targetLufs,
+          ceilingDb: reconciled.ceilingDb,
+          excluded: ancestorBlocked ? true : reconciled.excluded,
           siteKey,
           seq: reconciled.seq,
         };
@@ -1260,6 +1320,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const senderUrl = String(_sender?.url || _sender?.tab?.url || '');
         const siteKey = backgroundShared.getSiteKey(backgroundShared.extractHostname(senderUrl));
         const action = String(message.action || 'status');
+        if (backgroundShared.isSiteFamilyDefaultExcluded(siteKey)) {
+          const { record: ownRecord } = await readSiteRecord(siteKey);
+          if (ownRecord.enabled !== true) {
+            await controlHookFrame(tabId, frameId, 'destroy', {});
+            return { ok: false, alive: false, active: false, error: 'Site is excluded.' };
+          }
+        }
         if (await isSiteBlocked(siteKey)) {
           await controlHookFrame(tabId, frameId, 'destroy', {});
           return { ok: false, alive: false, active: false, error: 'Site is excluded.' };
@@ -1322,7 +1389,7 @@ chrome.runtime.onStartup.addListener(async () => {
     const enabledKeys = new Set();
     for (const [key, value] of Object.entries(all || {})) {
       if (backgroundShared.isSiteStorageKey(key) && value && typeof value === 'object') {
-        const rec = backgroundShared.normalizeSiteRecord(value);
+        const rec = backgroundShared.normalizeSiteRecord(value, backgroundShared.siteKeyFromStorageKey(key));
         if (rec.enabled) enabledKeys.add(backgroundShared.siteKeyFromStorageKey(key));
       }
     }
@@ -1389,7 +1456,7 @@ async function reinjectHooksForEnabledSites() {
   for (const tab of tabs) {
     if (!tab.id || !canAccessTabUrl(tab.url)) continue;
     const tabKey = getTabSiteKey(tab);
-    if (!enabledKeys.some((key) => tabKey === key || backgroundShared.hostMatchesSiteKey(tabKey, key))) continue;
+    if (!enabledKeys.some((key) => tabMatchesSiteForControl(tabKey, key))) continue;
     try {
       await teardownTabHook(tab.id, 'destroy');
       await armAllFramesWithPageHook(tab.id);
@@ -1429,12 +1496,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
             const { record } = await readSiteRecord(backgroundShared.getSiteKey(siteKey) || siteKey);
             if (record.enabled !== Boolean(newToggles[siteKey])) return;
             tabs.forEach(tab => {
-              if (tab.url && tab.id && tabMatchesSiteKey(tab.url, siteKey)) {
+              if (tab.url && tab.id && tabMatchesSiteKey(tab.url, siteKey) && tabMatchesSiteForControl(getTabSiteKey(tab), backgroundShared.getSiteKey(siteKey))) {
                 chrome.tabs.sendMessage(tab.id, {
                   type: 'TOGGLE_CHANGED',
                   siteKey,
                   enabled: newToggles[siteKey],
                   gainDb: record.gainDb,
+                  targetLufs: record.targetLufs,
+                  ceilingDb: record.ceilingDb,
                   excluded: record.excluded,
                 }, { frameId: 0 }).catch(() => {});
               }
@@ -1449,12 +1518,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const siteKey = backgroundShared.siteKeyFromStorageKey(key);
     if (!siteKey) continue;
     const oldRec = change.oldValue && typeof change.oldValue === 'object'
-      ? backgroundShared.normalizeSiteRecord(change.oldValue)
+      ? backgroundShared.normalizeSiteRecord(change.oldValue, siteKey)
       : null;
     const newRec = change.newValue && typeof change.newValue === 'object'
-      ? backgroundShared.normalizeSiteRecord(change.newValue)
+      ? backgroundShared.normalizeSiteRecord(change.newValue, siteKey)
       : null;
-    if (!newRec) continue;
+    if (!newRec) {
+      scheduleRegistrationSync();
+      continue;
+    }
     if (!oldRec
       || oldRec.enabled !== newRec.enabled
       || oldRec.excluded !== newRec.excluded
@@ -1469,6 +1541,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
     if (oldRec && oldRec.enabled === newRec.enabled
       && oldRec.gainDb === newRec.gainDb
+      && oldRec.targetLufs === newRec.targetLufs
+      && oldRec.ceilingDb === newRec.ceilingDb
       && oldRec.excluded === newRec.excluded) continue;
     scheduleSiteBroadcast(siteKey);
   }

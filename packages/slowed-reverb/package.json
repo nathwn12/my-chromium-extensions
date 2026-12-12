@@ -1,9 +1,9 @@
 {
   "name": "slowed-reverb",
-  "version": "1.4.13",
+  "version": "1.4.14",
   "license": "MIT",
   "scripts": {
-    "lint": "eslint .",
+    "lint": "eslint . --cache",
     "test": "node ../../scripts/run-tests.mjs test"
   },
   "devDependencies": {

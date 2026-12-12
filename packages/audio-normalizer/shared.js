@@ -11,11 +11,37 @@
   const MIN_GAIN_DB = -12;
   const MAX_GAIN_DB = 12;
   const GAIN_STEP_DB = 0.5;
+  const DEFAULT_TARGET_LUFS = -16;
+  const MIN_TARGET_LUFS = -23;
+  const MAX_TARGET_LUFS = -11;
+  const DEFAULT_CEILING_DB = -1;
+  const MIN_CEILING_DB = -6;
+  const MAX_CEILING_DB = -0.5;
   const GLOBAL_DEFAULT_KEY = 'globalDefaultEnabled';
   const MULTI_LABEL_SUFFIXES = new Set([
     'co.uk', 'co.jp', 'com.au', 'com.br', 'com.mx', 'com.tr',
     'net.au', 'org.au', 'org.uk', 'ac.uk',
   ]);
+
+  /**
+   * The ONE site-family registry. A family is one product served from several
+   * landing hosts: the root key holds the record, the member hosts are armed
+   * by the same record, and members are matched as exact hosts (never as a
+   * '*.' wildcard). Every consumer — dynamic registration, content-script
+   * config read, hook diagnostics — derives from this list; none restates it.
+   * `defaultExcluded` members are off unless the user enables them by name.
+   */
+  const SITE_FAMILIES = [
+    { key: 'tiktok.com', members: ['m.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'], defaultTargetLufs: -16 },
+    { key: 'x.com', members: ['twitter.com'], defaultTargetLufs: -16 },
+    { key: 'reddit.com', members: ['old.reddit.com'], defaultTargetLufs: -16 },
+    { key: 'facebook.com', members: ['m.facebook.com'], defaultTargetLufs: -16 },
+    { key: 'youtube.com', members: ['m.youtube.com'], defaultExcluded: ['music.youtube.com'], defaultTargetLufs: -16 },
+    { key: 'instagram.com', members: [], defaultTargetLufs: -16 },
+    { key: 'twitch.tv', members: ['player.twitch.tv'], defaultTargetLufs: -16 },
+    { key: 'vimeo.com', members: [], defaultTargetLufs: -16 },
+    { key: 'dailymotion.com', members: [], defaultTargetLufs: -16 },
+  ];
 
   function extractHostname(url) {
     try {
@@ -78,15 +104,43 @@
     return Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, Math.round(numeric / GAIN_STEP_DB) * GAIN_STEP_DB));
   }
 
+  function clampTargetLufs(value, fallback) {
+    const fallbackNumeric = Number(fallback);
+    const resolvedFallback = Number.isFinite(fallbackNumeric)
+      ? Math.max(MIN_TARGET_LUFS, Math.min(MAX_TARGET_LUFS, Math.round(fallbackNumeric)))
+      : DEFAULT_TARGET_LUFS;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return resolvedFallback;
+    return Math.max(MIN_TARGET_LUFS, Math.min(MAX_TARGET_LUFS, Math.round(numeric)));
+  }
+
+  function clampCeilingDb(value, fallback) {
+    const fallbackNumeric = Number(fallback);
+    const resolvedFallback = Number.isFinite(fallbackNumeric)
+      ? Math.max(MIN_CEILING_DB, Math.min(MAX_CEILING_DB, Math.round(fallbackNumeric * 2) / 2))
+      : DEFAULT_CEILING_DB;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return resolvedFallback;
+    return Math.max(MIN_CEILING_DB, Math.min(MAX_CEILING_DB, Math.round(numeric * 2) / 2));
+  }
+
+  function defaultTargetLufsForSite(hostnameOrSiteKey) {
+    const family = getSiteFamily(hostnameOrSiteKey);
+    if (family && Number.isFinite(Number(family.defaultTargetLufs))) return clampTargetLufs(family.defaultTargetLufs);
+    return DEFAULT_TARGET_LUFS;
+  }
+
   function normalizeSiteSettings(value) {
     if (value === true) {
-      return { enabled: true, gainDb: DEFAULT_GAIN_DB };
+      return { enabled: true, gainDb: DEFAULT_GAIN_DB, targetLufs: DEFAULT_TARGET_LUFS, ceilingDb: DEFAULT_CEILING_DB };
     }
 
     const raw = value && typeof value === 'object' ? value : {};
     return {
       enabled: Boolean(raw.enabled),
       gainDb: clampGainDb(raw.gainDb),
+      targetLufs: clampTargetLufs(raw.targetLufs),
+      ceilingDb: clampCeilingDb(raw.ceilingDb),
     };
   }
 
@@ -132,6 +186,101 @@
       if (hostMatchesSiteKey(hostname, key)) return true;
     }
     return false;
+  }
+
+  /**
+   * Resolve the site family a host belongs to: its root key equals a family
+   * key or one of that family's member hosts (www- and subdomain-insensitive
+   * on the member itself). Returns null for a host no family names.
+   * @param {string} hostnameOrSiteKey
+   * @returns {{ key: string, members: string[], defaultExcluded: string[], defaultTargetLufs: number } | null}
+   */
+  function getSiteFamily(hostnameOrSiteKey) {
+    const host = getSiteKey(hostnameOrSiteKey);
+    if (!host) return null;
+    if (isSiteFamilyDefaultExcluded(host)) {
+      return {
+        key: host,
+        members: [host],
+        defaultExcluded: [],
+        defaultTargetLufs: DEFAULT_TARGET_LUFS,
+      };
+    }
+    for (const family of SITE_FAMILIES) {
+      for (const member of [family.key].concat(family.members)) {
+        if (host === member || host.endsWith('.' + member)) {
+          return {
+            key: family.key,
+            members: [family.key].concat(family.members),
+            defaultExcluded: (family.defaultExcluded || []).slice(),
+            defaultTargetLufs: typeof family.defaultTargetLufs === 'number' ? family.defaultTargetLufs : DEFAULT_TARGET_LUFS,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The storage keys that may hold this host's record: its own canonical key
+   * plus every family member's key, root first. Read-only fallback order.
+   * @param {string} hostnameOrSiteKey
+   */
+  function siteFamilyStorageKeys(hostnameOrSiteKey) {
+    const own = siteStorageKey(hostnameOrSiteKey);
+    const family = getSiteFamily(hostnameOrSiteKey);
+    if (!own || !family) return own ? [own] : [];
+    const out = [own];
+    const ownKey = siteKeyFromStorageKey(own);
+    for (const member of family.members) {
+      const key = siteStorageKey(member);
+      if (!key || key === own) continue;
+      if (siteKeyFromStorageKey(key) === ownKey) continue;
+      out.push(key);
+    }
+    return out;
+  }
+
+  /**
+   * True for a host the families exclude by default (music.youtube.com).
+   * @param {string} hostnameOrSiteKey
+   */
+  function isSiteFamilyDefaultExcluded(hostnameOrSiteKey) {
+    const host = getSiteKey(hostnameOrSiteKey);
+    if (!host) return false;
+    for (const family of SITE_FAMILIES) {
+      for (const excluded of family.defaultExcluded || []) {
+        if (host === excluded) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The default-excluded family hosts that must stay out of a registration:
+   * every family named by an enabled key, or by every host when the global
+   * default is on, minus any host the user enabled by name.
+   * @param {string[]} enabledSiteKeys
+   * @param {{ globalDefault?: boolean }} [options]
+   * @returns {string[]}
+   */
+  function siteFamilyDefaultExcludedHosts(enabledSiteKeys, options) {
+    const globalDefault = Boolean(options && options.globalDefault);
+    const enabled = new Set((enabledSiteKeys || []).map((key) => getSiteKey(key)).filter(Boolean));
+    const out = [];
+    for (const family of SITE_FAMILIES) {
+      const excludes = family.defaultExcluded || [];
+      if (excludes.length === 0) continue;
+      const familyActive = globalDefault
+        || enabled.has(family.key)
+        || family.members.some((member) => enabled.has(member));
+      if (!familyActive) continue;
+      for (const host of excludes) {
+        if (enabled.has(host)) continue;
+        if (out.indexOf(host) === -1) out.push(host);
+      }
+    }
+    return out;
   }
 
   function ancestorSiteKeys(hostname) {
@@ -191,12 +340,26 @@
     return patternsFor(siteKeys, siteExcludeMatchPattern);
   }
 
+  /**
+   * Exact-host match patterns for the given site keys: the key, its www alias,
+   * and every family member host. Exact hosts only — no '*.' wildcard — so a
+   * record never arms an unrelated subdomain.
+   * @param {string[]} siteKeys
+   */
   function siteHostMatchPatterns(siteKeys) {
     const out = [];
     const seen = new Set();
     for (const key of siteKeys || []) {
+      const candidates = [key];
       const alias = wwwAliasSiteKey(key);
-      for (const candidate of alias ? [key, alias] : [key]) {
+      if (alias) candidates.push(alias);
+      const family = getSiteFamily(key);
+      if (family) {
+        for (const member of family.members) {
+          if (candidates.indexOf(member) === -1) candidates.push(member);
+        }
+      }
+      for (const candidate of candidates) {
         const pattern = normalizedHostMatchPattern(candidate, false);
         if (!pattern || seen.has(pattern)) continue;
         seen.add(pattern);
@@ -229,8 +392,9 @@
    * write so the two can never part across a crash. Legacy `at*` clock
    * fields are ignored when present and never written back.
    * @param {unknown} value
+   * @param {string} [hostnameOrSiteKey]
    */
-  function normalizeSiteRecord(value) {
+  function normalizeSiteRecord(value, hostnameOrSiteKey) {
     const raw = /** @type {Record<string, unknown>} */ (value && typeof value === 'object' ? value : {});
     const enabled = Boolean(raw.enabled);
     const seqRaw = Number(raw.seq);
@@ -238,9 +402,14 @@
     const mirrorRaw = Object.prototype.hasOwnProperty.call(raw, 'mirror')
       ? raw.mirror
       : enabled;
+    const siteHint = hostnameOrSiteKey
+      || (typeof raw.siteKey === 'string' ? raw.siteKey : '')
+      || (typeof raw.hostname === 'string' ? raw.hostname : '');
     return {
       enabled,
       gainDb: clampGainDb(raw.gainDb),
+      targetLufs: clampTargetLufs(raw.targetLufs, defaultTargetLufsForSite(siteHint)),
+      ceilingDb: clampCeilingDb(raw.ceilingDb),
       seq,
       mirror: Boolean(mirrorRaw),
       excluded: Boolean(raw.excluded),
@@ -271,6 +440,7 @@
     const siteKey = getSiteKey(hostnameOrSiteKey);
     if (!siteKey) return null;
     const legacyKey = getLegacySiteKey(hostnameOrSiteKey);
+    const isolated = isSiteFamilyDefaultExcluded(siteKey);
     const toggles = siteToggles && typeof siteToggles === 'object' ? siteToggles : {};
     const settings = siteSettings && typeof siteSettings === 'object' ? siteSettings : {};
     const actives = activeSites && typeof activeSites === 'object' ? activeSites : {};
@@ -286,7 +456,7 @@
         if (getSiteKey(rawKey) === siteKey) { hasSettings = true; break; }
       } catch {}
     }
-    if (!hasSettings) {
+    if (!hasSettings && !isolated) {
       for (const [rawKey, value] of Object.entries(settings)) {
         try {
           if (getLegacySiteKey(rawKey) === legacyKey) { hasSettings = true; break; }
@@ -299,7 +469,7 @@
         if (getSiteKey(rawKey) === siteKey) {
           hasToggle = true;
           normalizedToggle = value;
-        } else if (normalizedToggle === null && getLegacySiteKey(rawKey) === legacyKey) {
+        } else if (!isolated && normalizedToggle === null && getLegacySiteKey(rawKey) === legacyKey) {
           hasToggle = true;
           legacyToggle = value;
         }
@@ -313,7 +483,7 @@
         if (getSiteKey(rawKey) === siteKey && Boolean(value)) { hasActive = true; break; }
       } catch {}
     }
-    if (!hasActive) {
+    if (!hasActive && !isolated) {
       for (const [rawKey, value] of Object.entries(actives)) {
         try {
           if (getLegacySiteKey(rawKey) === legacyKey && Boolean(value)) { hasActive = true; break; }
@@ -325,14 +495,18 @@
     let enabled = base.enabled;
     if (hasToggle && normalizedToggle !== null) {
       enabled = Boolean(normalizedToggle);
+    } else if (isolated && hasActive) {
+      enabled = true;
     }
     return normalizeSiteRecord({
       enabled,
       gainDb: base.gainDb,
+      targetLufs: base.targetLufs,
+      ceilingDb: base.ceilingDb,
       seq: 0,
       mirror: enabled,
       seen: enabled,
-    });
+    }, siteKey);
   }
 
   function migrateSiteSettings(siteSettings, activeSites) {
@@ -354,6 +528,8 @@
       const merged = { ...prev };
       if (Object.prototype.hasOwnProperty.call(raw, 'enabled')) merged.enabled = Boolean(raw.enabled);
       if (Object.prototype.hasOwnProperty.call(raw, 'gainDb')) merged.gainDb = clampGainDb(raw.gainDb);
+      if (Object.prototype.hasOwnProperty.call(raw, 'targetLufs')) merged.targetLufs = clampTargetLufs(raw.targetLufs);
+      if (Object.prototype.hasOwnProperty.call(raw, 'ceilingDb')) merged.ceilingDb = clampCeilingDb(raw.ceilingDb);
       next[siteKey] = normalizeSiteSettings(merged);
     }
 
@@ -376,12 +552,28 @@
     const migrated = migrateSiteSettings(siteSettings, activeSites);
 
     if (!siteKey) {
-      return { siteKey: '', enabled: false, gainDb: DEFAULT_GAIN_DB };
+      return { siteKey: '', enabled: false, gainDb: DEFAULT_GAIN_DB, targetLufs: DEFAULT_TARGET_LUFS, ceilingDb: DEFAULT_CEILING_DB };
     }
 
+    const isolated = isSiteFamilyDefaultExcluded(siteKey);
+    let rawConfig = isolated ? migrated[siteKey] : (migrated[siteKey] ?? migrated[legacyKey]);
+    if (isolated) {
+      for (const [rawKey, value] of Object.entries(siteSettings || {})) {
+        if (getSiteKey(rawKey) !== siteKey) continue;
+        if (value === true || (value && typeof value === 'object')) rawConfig = value;
+      }
+    }
+    const base = normalizeSiteSettings(rawConfig);
+    let explicitTarget;
+    for (const [rawKey, value] of Object.entries(siteSettings || {})) {
+      if (!value || typeof value !== 'object') continue;
+      if (!Object.prototype.hasOwnProperty.call(value, 'targetLufs')) continue;
+      if (getSiteKey(rawKey) === siteKey || (!isolated && getLegacySiteKey(rawKey) === legacyKey)) explicitTarget = value.targetLufs;
+    }
     return {
       siteKey,
-      ...normalizeSiteSettings(migrated[siteKey] ?? migrated[legacyKey]),
+      ...base,
+      targetLufs: clampTargetLufs(explicitTarget, defaultTargetLufsForSite(siteKey)),
     };
   }
 
@@ -438,12 +630,33 @@
     return normalizeGlobalDefault(globalDefaultEnabled);
   }
 
+  function getSiteEffectiveEnabled(record, globalDefaultEnabled, hostnameOrSiteKey, ancestorExcluded) {
+    if (ancestorExcluded === true) return false;
+    if (record && record.excluded === true) return false;
+    const host = hostnameOrSiteKey ? getSiteKey(hostnameOrSiteKey) : '';
+    if (host && isSiteFamilyDefaultExcluded(host)) {
+      return Boolean(record && record.enabled === true);
+    }
+    return getEffectiveSiteEnabled(record, globalDefaultEnabled);
+  }
+
   return {
     DEFAULT_GAIN_DB,
+    DEFAULT_TARGET_LUFS,
+    MIN_TARGET_LUFS,
+    MAX_TARGET_LUFS,
+    DEFAULT_CEILING_DB,
+    MIN_CEILING_DB,
+    MAX_CEILING_DB,
+    clampTargetLufs,
+    clampCeilingDb,
+    defaultTargetLufsForSite,
+    getDefaultTargetLufs: defaultTargetLufsForSite,
     GLOBAL_DEFAULT_KEY,
     normalizeGlobalDefault,
     hasSiteOverride,
     getEffectiveSiteEnabled,
+    getSiteEffectiveEnabled,
     clampGainDb,
     extractHostname,
     getSiteKey,
@@ -460,6 +673,11 @@
     siteKeyFromStorageKey,
     hostMatchesSiteKey,
     isHostExcluded,
+    SITE_FAMILIES,
+    getSiteFamily,
+    siteFamilyStorageKeys,
+    isSiteFamilyDefaultExcluded,
+    siteFamilyDefaultExcludedHosts,
     ancestorSiteKeys,
     siteExcludeMatchPattern,
     siteExcludeMatchPatterns,

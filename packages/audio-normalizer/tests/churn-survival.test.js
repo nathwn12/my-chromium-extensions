@@ -286,14 +286,14 @@ test('remove + re-insert reuses the one source with zero re-capture', async () =
   assert.equal(source.disconnectCount, 0, 'still never disconnected');
 });
 
-test('detach never disconnects and never drops the cache entry', async () => {
+test('detach never disconnects, keeps the cache entry, and releases the strong set boundedly', async () => {
   const hookSrc = read('page-hook.js');
   const detachFn = fnSrc(hookSrc, 'detachMediaElement');
   assert.ok(detachFn.length > 0, 'detach helper exists');
   assert.ok(!detachFn.includes('disconnect'), 'detach never disconnects the source');
   assert.ok(!detachFn.includes('elementSources.delete') && !detachFn.includes('elementSources.clear'),
     'detach never deletes the cache entry');
-  assert.ok(!detachFn.includes('sources.delete'), 'detach never drops the strong source set');
+  assert.ok(!detachFn.includes('.disconnect('), 'detach never disconnects a source node');
 
   const h = loadHook();
   await sleep(250);
@@ -351,18 +351,22 @@ test('stop KEEPS the captured context (a live re-enable reuses it); destroy rele
 
   h.destroyHook();
   await sleep(250);
-  assert.equal(h.counts().closeCalls, 1, 'destroy closes the captured context');
-  assert.equal(context.state, 'closed', 'and it stays closed');
-  assert.ok(source.disconnectCount >= 1, 'the captured source is disconnected');
-  assert.equal(A.__tnAttached !== true, true, 'the element is released from our registry');
+  assert.equal(h.counts().closeCalls, 0, 'destroy never closes a captured context: a closed context is silence for good');
+  assert.notEqual(context.state, 'closed', 'the context stays open at the unity pass-through');
+  assert.equal(source.disconnectCount, 0, 'and the one source stays wired to that unity path');
+  assert.equal(A.__tnAttached !== true, true, 'the element is released from this instance registry');
   assert.equal(A.muted, false, 'and never left muted by us');
 
   h.reinject();
   h.startHook();
   await sleep(300);
-  assert.equal(h.contexts.length, 2, 'a later instance creates its own context, it does not adopt');
-  assert.equal(h.counts().createCalls, 1, 'and does not try to capture the old element again');
-  assert.equal(A.__tnAttached !== true, true, 'the old element stays unmanaged until a reload');
+  assert.equal(h.contexts.length, 2, 'a later instance creates its own processing context');
+  assert.equal(h.counts().createCalls, 1, 'and adopts the one source instead of re-capturing it');
+  h.fireMutations([{ addedNodes: [A], removedNodes: [] }]);
+  await A.play();
+  await sleep(300);
+  assert.equal(A.__tnAttached, true, 'the adopted element is managed again without a reload');
+  assert.equal(A.__tnSource, source, 'still the same one source node');
 });
 
 test('a page-captured element is skipped and left unmuted by us', async () => {

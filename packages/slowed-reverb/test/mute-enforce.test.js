@@ -82,7 +82,7 @@ function createContentEnv() {
       this.pauseCalled = false;
       this.ended = false;
       this.readyState = 4;
-      this.currentSrc = 'https://www.youtube.com/watch?v=stub';
+      this.currentSrc = 'https://music.youtube.com/stream/stub';
       this.srcObject = null;
       this.isConnected = true;
       this.mutedWrites = [];

@@ -109,6 +109,26 @@ export const TOTALS_SESSION_GAP_MS = 10 * 60 * 1000;
 export const TOTALS_HALF_LIFE_DAYS = 90;
 /** At most one local-storage write of the totals map per this interval. */
 export const TOTALS_WRITE_INTERVAL_MS = 5000;
+/**
+ * A timed card whose end passed this long ago cannot still be playing: a live
+ * player turns the page or loops and reports, and a stopped one has no pair.
+ * Kept as a grace so a report in flight at the boundary still lands first.
+ */
+export const EXPIRED_CARD_GRACE_MS = 30_000;
+
+/**
+ * True for a card that carries an end well in the past. Minimal and paused
+ * cards carry no end, so they are never expired; a live mid-song pair is not
+ * either. The worker drops such a card instead of storing presence a host
+ * would refuse to replay and Discord would freeze at the end.
+ */
+export function isExpiredCard(card, at, graceMs = EXPIRED_CARD_GRACE_MS) {
+  const timestamps = card && typeof card === "object" ? card.timestamps : null;
+  if (!timestamps || typeof timestamps !== "object") return false;
+  const end = Number(timestamps.end);
+  if (!Number.isFinite(end) || end <= 0) return false;
+  return end * 1000 + graceMs < at;
+}
 export const BACKOFF_MIN_MS = 500;
 export const BACKOFF_MAX_MS = 8000;
 export const SOURCE_LIST = SOURCES;
@@ -1415,11 +1435,19 @@ export function createWorker({
       : youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock, Boolean(bestYoutube.restored));
     const crunchyCard = stage === "clear" || !crunchyUsable ? null
       : crunchyActivity(crunchyPresence, at, Boolean(bestCrunchy.restored));
+    /**
+     * A silent source cannot keep an expired pair on the wire: the host
+     * refuses to replay it and the last frame freezes at its end. Dropping the
+     * card leaves the other source free to win and clears this one, and the
+     * next real sample republishes at once.
+     */
+    const youtubeLive = isExpiredCard(youtubeCard, at) ? null : youtubeCard;
+    const crunchyLive = isExpiredCard(crunchyCard, at) ? null : crunchyCard;
 
     const winner = pickWinner([
       {
         source: SOURCE_YOUTUBE_MUSIC,
-        card: youtubeCard,
+        card: youtubeLive,
         tabId: bestYoutube?.tabId,
         paused: !bestYoutube || bestYoutube.state.paused !== false || !tabAudible(bestYoutube.tabId),
         stamp: bestYoutube ? youtubeStamp(bestYoutube) : 0,
@@ -1429,7 +1457,7 @@ export function createWorker({
       },
       {
         source: SOURCE_CRUNCHY,
-        card: crunchyCard,
+        card: crunchyLive,
         tabId: bestCrunchy?.tabId,
         paused: !crunchyPresence || crunchyPresence.paused !== false || !tabAudible(bestCrunchy.tabId),
         stamp: bestCrunchy ? bestCrunchy.rankAt ?? bestCrunchy.updatedAt ?? 0 : 0,
@@ -1439,8 +1467,8 @@ export function createWorker({
       },
     ]);
 
-    desired[SOURCE_YOUTUBE_MUSIC] = enabled[SOURCE_YOUTUBE_MUSIC] && winner === SOURCE_YOUTUBE_MUSIC ? youtubeCard : null;
-    desired[SOURCE_CRUNCHY] = enabled[SOURCE_CRUNCHY] && winner === SOURCE_CRUNCHY ? crunchyCard : null;
+    desired[SOURCE_YOUTUBE_MUSIC] = enabled[SOURCE_YOUTUBE_MUSIC] && winner === SOURCE_YOUTUBE_MUSIC ? youtubeLive : null;
+    desired[SOURCE_CRUNCHY] = enabled[SOURCE_CRUNCHY] && winner === SOURCE_CRUNCHY ? crunchyLive : null;
 
     persist();
     push(firstClear);

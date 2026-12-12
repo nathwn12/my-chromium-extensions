@@ -262,7 +262,7 @@
       const media = event.target;
       if (!(media instanceof HTMLMediaElement)) return;
       const controller = trackMedia(media);
-      resetAttachBudget(controller);
+      if (!resetAttachBudget(controller, false, 'play')) return;
       resetMuteDampener(controller);
       state.workletRetryCount = 0;
       syncMediaController(controller);
@@ -276,7 +276,7 @@
     document.addEventListener('playing', (event) => {
       const media = event.target;
       if (!(media instanceof HTMLMediaElement)) return;
-      resetAttachBudget(trackMedia(media));
+      if (!resetAttachBudget(trackMedia(media), false, 'play')) return;
       const staleController = state.media.get(media);
       const playingGeneration = staleController ? staleController.generation : 0;
       void resumeContext().then(() => {
@@ -653,6 +653,36 @@
     return Boolean(controller && controller.attached && !controller.fallback);
   }
 
+  const captureBlockCache = new WeakMap();
+
+  function captureBlockReason(media) {
+    if (!media) return 'unsupported';
+    let source = '';
+    let crossOrigin = null;
+    try { source = String(media.currentSrc || media.src || ''); } catch { source = ''; }
+    try { crossOrigin = media.crossOrigin; } catch { crossOrigin = null; }
+    const signature = source + '\u0000' + String(crossOrigin);
+    const cached = captureBlockCache.get(media);
+    if (cached && cached.signature === signature) return cached.reason;
+    let reason = '';
+    if (source) {
+      let pageHref = '';
+      try { pageHref = String((globalThis.location && globalThis.location.href) || ''); } catch { pageHref = ''; }
+      let parsed;
+      try { parsed = new URL(source, pageHref || 'https://music.youtube.com/'); } catch { parsed = null; }
+      if (parsed) {
+        const local = parsed.protocol === 'blob:' || parsed.protocol === 'data:'
+          || parsed.protocol === 'mediastream:' || parsed.origin === 'null';
+        let pageOrigin = '';
+        try { pageOrigin = new URL(pageHref).origin; } catch { pageOrigin = ''; }
+        const remote = !local && Boolean(pageOrigin) && parsed.origin !== pageOrigin;
+        if (remote && (crossOrigin === null || crossOrigin === undefined)) reason = 'cors-preflight';
+      }
+    }
+    captureBlockCache.set(media, { signature, reason });
+    return reason;
+  }
+
   function isProtectedMedia(media) {
     try {
       return Boolean(media && (media.mediaKeys || (typeof media.encrypted === 'function' && media.encrypted())));
@@ -661,8 +691,54 @@
     }
   }
 
-  function enterFallback(controller, terminal = false) {
+  function stopTracks(stream) {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    for (const track of stream.getTracks()) {
+      try { track.stop(); } catch {}
+    }
+  }
+
+  function clearTrackWatchers(controller) {
+    if (!controller) return;
+    for (const watcher of controller.trackWatchers || []) {
+      try { watcher.track.removeEventListener('mute', watcher.onMute); } catch {}
+      try { watcher.track.removeEventListener('unmute', watcher.onUnmute); } catch {}
+    }
+    controller.trackWatchers = [];
+  }
+
+  function watchTrackState(controller, stream) {
+    clearTrackWatchers(controller);
+    if (!stream || typeof stream.getAudioTracks !== 'function') return;
+    for (const track of stream.getAudioTracks()) {
+      if (!track || typeof track.addEventListener !== 'function') continue;
+      const onMute = () => {
+        if (state.retired || controller.trackMuted) return;
+        controller.trackMuted = true;
+        if (controller.masterGain) rampToZero(controller.masterGain.gain);
+        enterFallback(controller, false, true);
+        debugRecord('cs', 'track.mute', '');
+        queueCriticalRecovery('track-muted');
+      };
+      const onUnmute = () => {
+        if (state.retired || !controller.trackMuted) return;
+        controller.trackMuted = false;
+        clearTrackWatchers(controller);
+        stopTracks(stream);
+        resetAttachBudget(controller, true);
+        queueCriticalRecovery('track-unmute');
+      };
+      try {
+        track.addEventListener('mute', onMute);
+        track.addEventListener('unmute', onUnmute);
+        controller.trackWatchers.push({ track, onMute, onUnmute });
+      } catch {}
+    }
+  }
+
+  function enterFallback(controller, terminal = false, keepTracks = false, reason = '') {
     if (!controller || controller.teardownPending) return;
+    if (!keepTracks) clearTrackWatchers(controller);
     if (controller.attached || controller.source || controller.dryGain || controller.reverbCompGain || controller.masterGain || controller.limiter || controller.dattorroNode) {
       bumpGeneration(controller);
       disconnectNode(controller.source);
@@ -671,19 +747,12 @@
       disconnectNode(controller.masterGain);
       disconnectNode(controller.limiter);
       disconnectNode(controller.dattorroNode);
-      if (controller.stream) {
-        controller.stream.getTracks().forEach((track) => {
-          try {
-            track.stop();
-          } catch {
-          }
-        });
-      }
+      if (controller.stream && !keepTracks) stopTracks(controller.stream);
       controller.attached = false;
       controller.attachedSrc = '';
       controller.sourceStale = false;
       controller.lastPostedParams = null;
-      controller.stream = null;
+      if (!keepTracks) controller.stream = null;
       controller.source = null;
       controller.dryGain = null;
       controller.reverbCompGain = null;
@@ -693,6 +762,7 @@
     }
     controller.fallback = true;
     controller.fallbackTerminal = Boolean(terminal);
+    controller.fallbackReason = terminal ? (reason || 'terminal') : '';
     controller.failed = false;
     state.lastError = '';
     writeIntendedRate(controller, state.settings.slow, state.settings.lockPitch);
@@ -703,6 +773,7 @@
   function exitFallback(controller) {
     if (!controller) return;
     controller.fallbackTerminal = false;
+    controller.fallbackReason = '';
     if (!controller.fallback) return;
     controller.fallback = false;
     writeIntendedRate(controller, 1, false);
@@ -1340,6 +1411,11 @@
       ratePending: false,
       lastRateCorrectionAt: 0,
       attachCount: 0,
+      trackWatchers: [],
+      trackMuted: false,
+      fallbackReason: '',
+      captureProbeCount: 0,
+      captureProbeSource: '',
     };
 
     function applyRateCorrection() {
@@ -1426,6 +1502,12 @@
 
   function markTapStale(controller) {
     resetAttachBudget(controller);
+    clearTrackWatchers(controller);
+    if (controller.trackMuted) {
+      controller.trackMuted = false;
+      stopTracks(controller.stream);
+      controller.stream = null;
+    }
     if (controller.teardownPending) return;
     if (!controller.attached) {
       resetMuteDampener(controller);
@@ -1497,15 +1579,32 @@
       controller.budgetBypassedUntil = 0;
     }
 
-    if (controller.fallback && (controller.fallbackTerminal || origin === 'safety')) {
+    if (isProtectedMedia(controller.media) || captureBlockReason(controller.media)) {
+      cancelAttachRetry(controller);
+      enterFallback(controller, true, false, 'blocked');
+      return;
+    }
+
+    let terminalRecovered = false;
+    if (controller.fallback && controller.fallbackTerminal) {
+      if (origin !== 'safety' || controller.fallbackReason !== 'blocked') {
+        const cleanSlow = parseFloat(state.settings.slow.toFixed(2));
+        setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
+        return;
+      }
+      controller.fallbackTerminal = false;
+      controller.attachAttempts = 0;
+      controller.attachBudgetExhausted = false;
+      terminalRecovered = true;
+    }
+    if (controller.fallback && origin === 'safety' && !terminalRecovered) {
       const cleanSlow = parseFloat(state.settings.slow.toFixed(2));
       setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
       return;
     }
-
-    if (isProtectedMedia(controller.media)) {
-      cancelAttachRetry(controller);
-      enterFallback(controller, true);
+    if (controller.trackMuted) {
+      const cleanSlow = parseFloat(state.settings.slow.toFixed(2));
+      setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
       return;
     }
 
@@ -1546,14 +1645,21 @@
     setMediaPlaybackState(controller, cleanSlow, state.settings.lockPitch);
   }
 
-  function resetAttachBudget(controller) {
+  function resetAttachBudget(controller, force = false, reason = '') {
     if (!controller) return;
+    const probeSource = String((controller.media && (controller.media.currentSrc || controller.media.src)) || '');
+    const sameSource = controller.captureProbeSource === probeSource;
+    if (!force && reason === 'play' && sameSource && controller.captureProbeCount > 0
+      && !controller.attachBudgetExhausted && !controller.sourceStale && controller.fallback) return false;
+    controller.captureProbeCount = 0;
+    controller.captureProbeSource = probeSource;
     controller.attachAttempts = 0;
     controller.processorFailures = 0;
     controller.lastAttachReset = Date.now();
     controller.attachBudgetExhausted = false;
     controller.fallbackTerminal = false;
     if (controller.fallback) exitFallback(controller);
+    return true;
   }
 
   function resetBudgetOnSustainedSuccess(controller) {
@@ -1650,11 +1756,22 @@
     let stream = null;
     let source = null;
     try {
+      const probeSource = String(controller.media.currentSrc || controller.media.src || '');
+      controller.captureProbeCount = probeSource === controller.captureProbeSource
+        ? controller.captureProbeCount + 1 : 1;
+      controller.captureProbeSource = probeSource;
       stream = captureMediaStream(controller.media);
       if (!stream) {
         throw new Error('captureStream unavailable for this media element.');
       }
 
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.some((track) => track && track.muted === true)) {
+        controller.trackMuted = true;
+        watchTrackState(controller, stream);
+        enterFallback(controller, false, true);
+        return false;
+      }
       if (!stream.getAudioTracks().length) {
         stream.addEventListener('addtrack', function onTrack(event) {
           if (event.track.kind === 'audio') {
@@ -1678,6 +1795,7 @@
         return false;
       }
 
+      watchTrackState(controller, stream);
       source = context.createMediaStreamSource(stream);
       const dryGain = context.createGain();
       const reverbCompGain = context.createGain();
@@ -1780,13 +1898,26 @@
         controller.internalMuteWrite = false;
       });
 
+      const probeSource = String(controller.media.currentSrc || controller.media.src || '');
+      controller.captureProbeCount = probeSource === controller.captureProbeSource
+        ? controller.captureProbeCount + 1 : 1;
+      controller.captureProbeSource = probeSource;
       const stream = captureMediaStream(controller.media);
       if (!stream) {
         throw new Error('captureStream unavailable for this media element.');
       }
       capturedStream = stream;
 
-      if (!stream.getAudioTracks().length) {
+      const rebuildTracks = stream.getAudioTracks();
+      if (rebuildTracks.some((track) => track && track.muted === true)) {
+        controller.trackMuted = true;
+        watchTrackState(controller, stream);
+        stopTracks(controller.stream);
+        controller.stream = stream;
+        enterFallback(controller, false, true);
+        return false;
+      }
+      if (!rebuildTracks.length) {
         stream.getTracks().forEach((track) => {
           try {
             track.stop();
@@ -1812,6 +1943,7 @@
       const previousSource = controller.source;
       const previousStream = controller.stream;
 
+      watchTrackState(controller, stream);
       controller.source = source;
       controller.stream = stream;
       controller.attachedSrc = controller.media.currentSrc;
@@ -2331,6 +2463,8 @@
 
     const finish = () => {
       clearTeardownTimer(controller);
+      clearTrackWatchers(controller);
+      controller.trackMuted = false;
       disconnectNode(controller.source);
       disconnectNode(controller.dryGain);
       disconnectNode(controller.reverbCompGain);

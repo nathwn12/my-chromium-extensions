@@ -61,6 +61,14 @@ export function slug(name) {
     .replace(/^-+|-+$/g, "");
 }
 
+/** Install-dir name to release product id, where a display rename split them. */
+export const RELEASE_IDS = new Map([["audio-suite", "audio-normalizer"]]);
+
+function installDirName(manifest) {
+  const slugName = slug(manifest.name);
+  return RELEASE_IDS.get(slugName) ?? slugName;
+}
+
 function isFile(target) {
   try {
     return statSync(target).isFile();
@@ -103,7 +111,8 @@ function resolvePackageDir(root, pkg) {
   if (isFile(path.join(inRepo, "manifest.json"))) return inRepo;
   if (isFile(path.join(root, "manifest.json"))) {
     const manifest = JSON.parse(readFileSync(path.join(root, "manifest.json"), "utf8"));
-    if (slug(manifest.name) === pkg) return root;
+    const slugName = slug(manifest.name);
+    if (slugName === pkg || RELEASE_IDS.get(slugName) === pkg) return root;
   }
   throw new Error(`cannot find manifest.json for ${pkg} under ${root}`);
 }
@@ -237,7 +246,7 @@ export async function installExtension({
 } = {}) {
   const pkgDir = resolvePackageDir(root, pkg);
   const { manifestPath, manifest } = readManifest(pkgDir);
-  const name = slug(manifest.name);
+  const name = installDirName(manifest);
   const dir = localAppDataDir(localAppData, name);
   const files = resolvePayload(pkgDir);
 
@@ -277,7 +286,7 @@ export function checkExtension({
 } = {}) {
   const pkgDir = resolvePackageDir(root, pkg);
   const { manifestPath, manifest } = readManifest(pkgDir);
-  const name = slug(manifest.name);
+  const name = installDirName(manifest);
   const dir = localAppDataDir(localAppData, name);
   const checks = [];
   const add = (check, ok, detail) => checks.push({ name: check, ok, detail });
@@ -334,7 +343,7 @@ export async function uninstallExtension({
 } = {}) {
   const pkgDir = resolvePackageDir(root, pkg);
   const { manifest } = readManifest(pkgDir);
-  const name = slug(manifest.name);
+  const name = installDirName(manifest);
   const dir = localAppDataDir(localAppData, name);
   await rm(dir, { recursive: true, force: true });
   return { pkg, name, dir };

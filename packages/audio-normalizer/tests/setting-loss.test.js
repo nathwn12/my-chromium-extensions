@@ -184,6 +184,10 @@ function loadPopup({ tabUrl, runtimeSendMessage, tabsSendMessage }) {
     toggle: makeFakeEl('toggle'),
     'gain-slider': makeFakeEl('gain-slider'),
     'gain-value': makeFakeEl('gain-value'),
+    'target-slider': makeFakeEl('target-slider'),
+    'target-value': makeFakeEl('target-value'),
+    'ceiling-slider': makeFakeEl('ceiling-slider'),
+    'ceiling-value': makeFakeEl('ceiling-value'),
     hostname: makeFakeEl('hostname'),
     'status-dot': makeFakeEl('status-dot'),
     'status-text': makeFakeEl('status-text'),
@@ -485,7 +489,7 @@ test('defect3b: closing the popup cannot lose work (release persist lands after 
   assert.equal(stored['site:youtube.com'].gainDb, 6, 'release value lands in storage after simulated teardown');
 });
 
-test('defect3c-reset: reset from a non-zero gain is one write carrying only gainDb: 0', async () => {
+test('defect3c-reset: reset is one write carrying trim 0 plus family-default target and ceiling', async () => {
   const storage = createFakeStorage({
     'site:youtube.com': { enabled: true, gainDb: 6, seq: 1, mirror: true },
   });
@@ -510,12 +514,14 @@ test('defect3c-reset: reset from a non-zero gain is one write carrying only gain
   await popup.els['reset-btn'].fire('click');
   await settle(60);
   assert.equal(sent.length, 1, 'reset sends exactly one SET_SITE_STATE');
-  assert.deepEqual(sent[0].set, { gainDb: 0 }, 'the intent carries only gainDb: 0');
+  assert.deepEqual(sent[0].set, { gainDb: 0, targetLufs: -16, ceilingDb: -1 }, 'reset intent: trim 0, default target -16, ceiling -1');
   const writes = storage._setCalls.slice(writesBefore).filter((w) => w['site:youtube.com']);
   assert.equal(writes.length, 1, 'reset performs exactly ONE per-site storage write');
   const rec = writes[0]['site:youtube.com'];
   assert.equal(rec.gainDb, 0);
-  assert.equal(rec.enabled, true, 'reset touches only gain, never enabled');
+  assert.equal(rec.targetLufs, -16, 'reset restores the -16 default target');
+  assert.equal(rec.ceilingDb, -1, 'reset restores the default ceiling');
+  assert.equal(rec.enabled, true, 'reset never touches enabled');
   assert.ok(Object.keys(writes[0]).length === 1 && writes[0]['site:youtube.com'], 'single top-level per-site key');
 });
 
@@ -697,8 +703,8 @@ test('legacy www-only siteSettings upgrade preserves gain', async () => {
   const frame = await loadContentFrame('https://music.youtube.com/watch', storage);
   await settle();
   const status = await frame.sendMessage({ type: 'GET_DOCUMENT_STATUS' });
-  assert.equal(status.enabled, true);
-  assert.equal(status.gainDb, 4);
+  assert.notEqual(status.enabled, true, 'music frame does not adopt the youtube legacy record');
+  assert.ok(!frame.postedToPage.some((m) => m.type === 'START'), 'no START issued on the music frame');
 });
 
 test('legacy sibling-subdomain activeSites enables the canonical site', async () => {
@@ -1199,7 +1205,10 @@ test('legacy-only store (siteSettings/siteToggles/activeSites, no per-site key) 
   storage.set = async (...a) => { writes++; return origSet(...a); };
   const frame = await loadContentFrame('https://music.youtube.com/watch', storage);
   await settle(60);
-  assert.equal(frame.runtimeListeners(), 0, 'a disabled site installs no runtime listener');
+  assert.equal(frame.runtimeListeners(), 1, 'explicit legacy music enable arms its own frame listener');
+  const musicStatus = await frame.sendMessage({ type: 'GET_DOCUMENT_STATUS' });
+  assert.equal(musicStatus.enabled, true, 'legacy music activeSites entry enables music itself');
+  assert.equal(musicStatus.gainDb, 0, 'music does not adopt the youtube legacy gain 4');
   assert.equal(frame.storageListeners.length, 1, 'only the one inert storage surface');
   assert.equal(writes, 0, 'content-script read path writes nothing');
 });
@@ -1221,4 +1230,151 @@ test('startup migration preserves the legacy audit sequence like the ordinary re
   assert.ok(snap['site:youtube.com'], 'startup migration persists a per-site record');
   assert.equal(snap['site:youtube.com'].seq, 41, 'startup migration adopts the same legacy siteSeq');
   assert.equal(snap['site:youtube.com'].gainDb, 4, 'settings survive alongside the sequence');
+});
+
+test('knobs: target and ceiling sliders persist per site like gain', async () => {
+  const storage = createFakeStorage({
+    'site:youtube.com': { enabled: true, gainDb: 2, targetLufs: -14, ceilingDb: -1, seq: 1, mirror: true },
+  });
+  const bg = loadBackground(storage);
+  const runtimeSendMessage = async (msg) => bg.sendMessage(msg);
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage,
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  popup.els['target-slider'].disabled = false;
+  popup.els.toggle.checked = true;
+  popup.els['target-slider'].value = '-20';
+  await popup.els['target-slider'].fire('change');
+  await settle(60);
+  let stored = await storage.get(['site:youtube.com']);
+  assert.equal(stored['site:youtube.com'].targetLufs, -20, 'target persists');
+  assert.equal(stored['site:youtube.com'].gainDb, 2, 'target write leaves trim untouched');
+  assert.equal(popup.els['target-slider'].value, '-20');
+  assert.equal(popup.els['target-value'].textContent, '-20 LUFS');
+  popup.els['ceiling-slider'].disabled = false;
+  popup.els['ceiling-slider'].value = '-3';
+  await popup.els['ceiling-slider'].fire('change');
+  await settle(60);
+  stored = await storage.get(['site:youtube.com']);
+  assert.equal(stored['site:youtube.com'].ceilingDb, -3, 'ceiling persists');
+  assert.equal(stored['site:youtube.com'].targetLufs, -20, 'ceiling write leaves target untouched');
+  assert.equal(popup.els['ceiling-value'].textContent, '-3.0 dB');
+});
+
+test('knobs: dragging target previews live to the document before persist', async () => {
+  const storage = createFakeStorage({
+    'site:youtube.com': { enabled: true, gainDb: 0, targetLufs: -14, ceilingDb: -1, seq: 1, mirror: true },
+  });
+  const bg = loadBackground(storage);
+  const runtimeSendMessage = async (msg) => bg.sendMessage(msg);
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage,
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  popup.els['target-slider'].disabled = false;
+  popup.els.toggle.checked = true;
+  popup.els['target-slider'].value = '-21';
+  await popup.els['target-slider'].fire('input');
+  await settle(40);
+  const previews = popup.tabsCalls.filter((c) => c.msg?.type === 'SET_DOCUMENT_STATE' && c.msg?.transient === true);
+  assert.ok(previews.some((c) => c.msg.targetLufs === -21), 'input previews the target live');
+  assert.equal(popup.els['target-value'].textContent, '-21 LUFS', 'readout follows the drag');
+  const stored = await storage.get(['site:youtube.com']);
+  assert.equal(stored['site:youtube.com'].targetLufs, -14, 'preview alone does not persist');
+});
+
+test('knobs: reset from custom knobs restores family defaults in one write', async () => {
+  const storage = createFakeStorage({
+    'site:youtube.com': { enabled: true, gainDb: 6, targetLufs: -20, ceilingDb: -3, seq: 1, mirror: true },
+  });
+  const bg = loadBackground(storage);
+  const sent = [];
+  const runtimeSendMessage = async (msg) => {
+    if (msg.type === 'SET_SITE_STATE') sent.push(clone(msg));
+    return bg.sendMessage(msg);
+  };
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage,
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  popup.els['gain-slider'].disabled = false;
+  popup.els.toggle.checked = true;
+  await popup.els['reset-btn'].fire('click');
+  await settle(60);
+  assert.equal(sent.length, 1, 'reset sends exactly one SET_SITE_STATE');
+  assert.deepEqual(sent[0].set, { gainDb: 0, targetLufs: -16, ceilingDb: -1 });
+  const stored = await storage.get(['site:youtube.com']);
+  assert.equal(stored['site:youtube.com'].gainDb, 0);
+  assert.equal(stored['site:youtube.com'].targetLufs, -16);
+  assert.equal(stored['site:youtube.com'].ceilingDb, -1);
+  assert.equal(popup.els['target-slider'].value, '-16');
+  assert.equal(popup.els['ceiling-slider'].value, '-1');
+  assert.equal(popup.els['target-value'].textContent, '-16 LUFS');
+  assert.equal(popup.els['ceiling-value'].textContent, '-1.0 dB');
+});
+
+test('popup init: missing GET_SITE_STATE response fails closed', async () => {
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage: async (msg) => {
+      if (msg.type === 'GET_SITE_STATE') return undefined;
+      return { ok: true };
+    },
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  assert.equal(popup.els.toggle.disabled, true, 'toggle disabled on missing stored truth');
+  assert.equal(popup.els['gain-slider'].disabled, true, 'gain slider disabled on missing stored truth');
+  assert.equal(popup.intervals.length, 0, 'no status polling starts on missing stored truth');
+  assert.equal(popup.els['status-text'].textContent, 'Extension status unavailable.');
+});
+
+test('popup init: error GET_SITE_STATE response fails closed', async () => {
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage: async (msg) => {
+      if (msg.type === 'GET_SITE_STATE') return { ok: false, error: 'boom' };
+      return { ok: true };
+    },
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  assert.equal(popup.els.toggle.disabled, true, 'toggle disabled on error response');
+  assert.equal(popup.intervals.length, 0, 'no status polling starts on error response');
+});
+
+test('knobs: reset while off does not move sliders or send a write', async () => {
+  const storage = createFakeStorage({
+    'site:youtube.com': { enabled: false, gainDb: 6, targetLufs: -20, ceilingDb: -3, seq: 1, mirror: true },
+  });
+  const bg = loadBackground(storage);
+  const sent = [];
+  const runtimeSendMessage = async (msg) => {
+    if (msg.type === 'SET_SITE_STATE') sent.push(clone(msg));
+    return bg.sendMessage(msg);
+  };
+  const popup = loadPopup({
+    tabUrl: 'https://youtube.com/watch',
+    runtimeSendMessage,
+    tabsSendMessage: async () => ({ ok: true }),
+  });
+  await settle(50);
+  const gainBefore = popup.els['gain-slider'].value;
+  const targetBefore = popup.els['target-slider'].value;
+  const ceilingBefore = popup.els['ceiling-slider'].value;
+  popup.els.toggle.checked = false;
+  popup.els['gain-slider'].disabled = false;
+  await popup.els['reset-btn'].fire('click');
+  await settle(40);
+  assert.equal(popup.els['gain-slider'].value, gainBefore, 'trim slider untouched while off');
+  assert.equal(popup.els['target-slider'].value, targetBefore, 'target slider untouched while off');
+  assert.equal(popup.els['ceiling-slider'].value, ceilingBefore, 'ceiling slider untouched while off');
+  assert.equal(sent.length, 0, 'no write sent while off');
 });

@@ -1,6 +1,7 @@
 (() => {
   const HOOK_TIMEOUT_MS = 1000;
   const HOOK_FRESH_MS = 3000;
+const METER_FRESH_MS = 150;
   const INJECT_TIMEOUT_MS = 5000;
   const ACTIVATE_RETRY_COUNT = 5;
   const ACTIVATE_RETRY_MS = 250;
@@ -57,18 +58,19 @@
   }
 
   /** @type {{
-   *   hostname: string, siteKey: string, hostKeyChanged: boolean, enabled: boolean, gainDb: number,
+   *   hostname: string, siteKey: string, hostKeyChanged: boolean, enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number,
    *   excluded: boolean, seen: boolean,
    *   injected: boolean, hookAlive: boolean, hookPresent: boolean,
    *   hookActive: boolean, hookProcessing: boolean, unprocessed: number, injecting: boolean, injectStartedAt: number,
    *   lastError: string, lastStatusAt: number,
-   *   transient: ({ enabled: boolean, gainDb: number } | null),
+   *   transient: ({ enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number } | null),
    *   syncInFlight: boolean, queuedSyncReason: string,
    *   activeSync: (Promise<void> | null), initialSyncDone: boolean,
    *   bootstrapped: boolean, activationRetryTimer: (number | null),
    *   activationRetryCount: number, spaWatchTimer: (number | null),
    *   detached: boolean, stopSent: boolean,
-   *   runtimeListenerArmed: boolean, bootstrapError: string
+   *   runtimeListenerArmed: boolean, bootstrapError: string,
+   *   meter: (Record<string, unknown> | null)
    * }} */
   const state = {
     hostname: '',
@@ -76,6 +78,8 @@
     hostKeyChanged: false,
     enabled: false,
     gainDb: contentShared.DEFAULT_GAIN_DB,
+    targetLufs: contentShared.DEFAULT_TARGET_LUFS,
+    ceilingDb: contentShared.DEFAULT_CEILING_DB,
     excluded: false,
     seen: false,
     injected: false,
@@ -101,6 +105,7 @@
     stopSent: false,
     runtimeListenerArmed: false,
     bootstrapError: '',
+    meter: null,
   };
 
   /** @type {Array<() => void>} */
@@ -147,6 +152,7 @@
     state.hookActive = false;
     state.hookProcessing = false;
     state.unprocessed = 0;
+    state.meter = null;
     state.injecting = false;
     state.stopSent = false;
     await sendHookControl('destroy');
@@ -339,6 +345,16 @@
         teardown('excluded-storage');
         return;
       }
+      const knobChange = knobChangeForThisFrame(changes);
+      if (knobChange) {
+        state.targetLufs = knobChange.targetLufs;
+        state.ceilingDb = knobChange.ceilingDb;
+        if (state.transient) {
+          state.transient = { ...state.transient, targetLufs: knobChange.targetLufs, ceilingDb: knobChange.ceilingDb };
+        }
+        void postToPage('SET_TARGET_LUFS', { targetLufs: knobChange.targetLufs });
+        void postToPage('SET_CEILING_DB', { ceilingDb: knobChange.ceilingDb });
+      }
     };
     chrome.storage.onChanged.addListener(onStorageChanged);
   }
@@ -361,6 +377,28 @@
    * @param {Record<string, { oldValue?: unknown, newValue?: unknown }>} changes
    * @returns {string}
    */
+  /**
+   * @param {Record<string, { oldValue?: unknown, newValue?: unknown }>} changes
+   * @returns {{ targetLufs: number, ceilingDb: number } | null}
+   */
+  function knobChangeForThisFrame(changes) {
+    if (!state.siteKey) return null;
+    const ownKeys = contentShared.siteFamilyStorageKeys(state.siteKey);
+    for (const [key, change] of Object.entries(changes || {})) {
+      if (!contentShared.isSiteStorageKey(key)) continue;
+      const value = change && change.newValue;
+      if (!value || typeof value !== 'object') continue;
+      const changedKey = contentShared.siteKeyFromStorageKey(key);
+      const isOwn = ownKeys.indexOf(key) !== -1
+        || changedKey === state.siteKey;
+      if (!isOwn) continue;
+      const rec = contentShared.normalizeSiteRecord(value, state.siteKey);
+      if (rec.targetLufs === state.targetLufs && rec.ceilingDb === state.ceilingDb) return null;
+      return { targetLufs: rec.targetLufs, ceilingDb: rec.ceilingDb };
+    }
+    return null;
+  }
+
   function excludedKeyForThisFrame(changes) {
     if (!state.siteKey) return '';
     for (const [key, change] of Object.entries(changes || {})) {
@@ -436,7 +474,7 @@
    * (the same `h === key || h.endsWith('.' + key)` rule), so one `get` with a
    * handful of keys resolves a parent-level exclusion without scanning
    * storage.
-   * @returns {Promise<{ enabled: boolean, gainDb: number, excluded: boolean, known: boolean, seen: boolean }>}
+   * @returns {Promise<{ enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, excluded: boolean, known: boolean, seen: boolean }>}
    */
   async function readStoredConfig() {
     const perKey = contentShared.siteStorageKey(state.siteKey);
@@ -444,10 +482,15 @@
     const ancestorKeys = contentShared.ancestorSiteKeys(state.siteKey)
       .map((key) => contentShared.siteStorageKey(key))
       .filter(Boolean);
+    const familyKeys = contentShared.siteFamilyStorageKeys(state.siteKey)
+      .filter((key) => key !== perKey && key !== wwwKey);
     /** @type {string[]} */
     const keys = ['activeSites', 'siteSettings', 'siteToggles', contentShared.GLOBAL_DEFAULT_KEY, DEBUG_MODE_KEY];
     if (perKey) keys.push(perKey);
     if (wwwKey && wwwKey !== perKey) keys.push(wwwKey);
+    for (const key of familyKeys) {
+      if (keys.indexOf(key) === -1) keys.push(key);
+    }
     for (const key of ancestorKeys) {
       if (key !== perKey) keys.push(key);
     }
@@ -456,7 +499,7 @@
     const globalDefault = contentShared.normalizeGlobalDefault(stored[contentShared.GLOBAL_DEFAULT_KEY]);
     const withGlobalDefault = (base, known) => {
       if (base.excluded) return base;
-      const enabled = contentShared.getEffectiveSiteEnabled(known ? base : null, globalDefault);
+      const enabled = contentShared.getSiteEffectiveEnabled(known ? base : null, globalDefault, state.siteKey, ancestorExcluded);
       return { ...base, enabled, known: Boolean(known) || enabled, seen: base.seen };
     };
 
@@ -471,6 +514,8 @@
     const withExcluded = (rec, known) => ({
       enabled: ancestorExcluded ? false : rec.enabled,
       gainDb: rec.gainDb,
+      targetLufs: contentShared.clampTargetLufs(rec.targetLufs, contentShared.defaultTargetLufsForSite(state.siteKey)),
+      ceilingDb: contentShared.clampCeilingDb(rec.ceilingDb),
       excluded: ancestorExcluded || rec.excluded,
       known: Boolean(known) || ancestorExcluded,
       seen: ancestorExcluded ? false : Boolean(rec.seen) || Boolean(rec.enabled),
@@ -478,25 +523,32 @@
 
     const perValue = perKey ? stored[perKey] : undefined;
     if (perValue && typeof perValue === 'object') {
-      const rec = contentShared.normalizeSiteRecord(perValue);
+      const rec = contentShared.normalizeSiteRecord(perValue, state.siteKey);
       rememberExclusion(state.siteKey, rec.excluded);
       return withGlobalDefault(withExcluded(rec, true), true);
     }
     const wwwValue = wwwKey && wwwKey !== perKey ? stored[wwwKey] : undefined;
     if (wwwValue && typeof wwwValue === 'object') {
-      const rec = contentShared.normalizeSiteRecord(wwwValue);
+      const rec = contentShared.normalizeSiteRecord(wwwValue, state.siteKey);
+      rememberExclusion(state.siteKey, rec.excluded);
+      return withGlobalDefault(withExcluded(rec, true), true);
+    }
+    for (const familyKey of familyKeys) {
+      const familyValue = stored[familyKey];
+      if (!familyValue || typeof familyValue !== 'object') continue;
+      const rec = contentShared.normalizeSiteRecord(familyValue, state.siteKey);
       rememberExclusion(state.siteKey, rec.excluded);
       return withGlobalDefault(withExcluded(rec, true), true);
     }
     const legacyPerKey = contentShared.legacySiteStorageKey(state.siteKey);
-    if (legacyPerKey && legacyPerKey !== perKey) {
+    if (legacyPerKey && legacyPerKey !== perKey && !contentShared.isSiteFamilyDefaultExcluded(state.siteKey)) {
       let legacyValue = stored[legacyPerKey];
       if (legacyValue === undefined) {
         const legacyStored = await chrome.storage.local.get([legacyPerKey]);
         legacyValue = legacyStored[legacyPerKey];
       }
       if (legacyValue && typeof legacyValue === 'object') {
-        const rec = contentShared.normalizeSiteRecord(legacyValue);
+        const rec = contentShared.normalizeSiteRecord(legacyValue, state.siteKey);
         rememberExclusion(state.siteKey, rec.excluded);
         return withGlobalDefault(withExcluded(rec, true), true);
       }
@@ -509,7 +561,7 @@
     }
     const config = contentShared.getSiteConfig(stored.siteSettings, stored.activeSites, state.siteKey);
     return withGlobalDefault(
-      withExcluded({ enabled: config.enabled, gainDb: config.gainDb, excluded: false }, false),
+      withExcluded({ enabled: config.enabled, gainDb: config.gainDb, targetLufs: config.targetLufs, ceilingDb: config.ceilingDb, excluded: false }, false),
       false,
     );
   }
@@ -655,8 +707,9 @@
   }
 
   function postStart(reason) {
-    postToPage('START', { reason, gainDb: state.gainDb, workletUrl: getWorkletUrl() });
+    postToPage('START', { reason, gainDb: state.gainDb, targetLufs: state.targetLufs, ceilingDb: state.ceilingDb, workletUrl: getWorkletUrl() });
   }
+
 
   function scheduleLivenessResync(reason) {
     if (!state.enabled || !state.siteKey) return;
@@ -676,7 +729,7 @@
         return;
       }
 
-      postToPage('START', { reason, gainDb: state.gainDb, workletUrl: getWorkletUrl() });
+      postToPage('START', { reason, gainDb: state.gainDb, targetLufs: state.targetLufs, ceilingDb: state.ceilingDb, workletUrl: getWorkletUrl() });
       postToPage('SET_GAIN', { gainDb: state.gainDb });
 
       state.activationRetryCount += 1;
@@ -709,20 +762,30 @@
     }
     let enabled;
     let gainDb;
+    let targetLufs;
+    let ceilingDb;
     const hasEnabled = Object.prototype.hasOwnProperty.call(message, 'enabled');
     const hasGain = Object.prototype.hasOwnProperty.call(message, 'gainDb');
-    if (hasEnabled && hasGain) {
+    const hasTarget = Object.prototype.hasOwnProperty.call(message, 'targetLufs');
+    const hasCeiling = Object.prototype.hasOwnProperty.call(message, 'ceilingDb');
+    if (hasEnabled && hasGain && hasTarget && hasCeiling) {
       enabled = Boolean(message.enabled);
       gainDb = contentShared.clampGainDb(message.gainDb);
+      targetLufs = contentShared.clampTargetLufs(message.targetLufs, state.targetLufs);
+      ceilingDb = contentShared.clampCeilingDb(message.ceilingDb, state.ceilingDb);
     } else {
       const base = await readStoredConfig();
       if (state.detached || state.excluded) return { ok: false, error: 'frame inactive' };
       enabled = hasEnabled ? Boolean(message.enabled) : base.enabled;
       gainDb = hasGain ? contentShared.clampGainDb(message.gainDb) : base.gainDb;
+      targetLufs = hasTarget ? contentShared.clampTargetLufs(message.targetLufs, base.targetLufs) : base.targetLufs;
+      ceilingDb = hasCeiling ? contentShared.clampCeilingDb(message.ceilingDb, base.ceilingDb) : base.ceilingDb;
     }
-    state.transient = { enabled, gainDb };
+    state.transient = { enabled, gainDb, targetLufs, ceilingDb };
     state.enabled = enabled;
     state.gainDb = gainDb;
+    state.targetLufs = targetLufs;
+    state.ceilingDb = ceilingDb;
     if (enabled) state.stopSent = false;
 
     console.log('[cs] document-state (transient):', state.siteKey, 'enabled:', enabled, 'gainDb:', gainDb);
@@ -761,7 +824,7 @@
 
     if (action === 'start') {
       setPendingStart();
-      postToPage('START', { reason: 'document-state', gainDb, workletUrl: getWorkletUrl() });
+      postToPage('START', { reason: 'document-state', gainDb, targetLufs, ceilingDb, workletUrl: getWorkletUrl() });
       postToPage('SET_GAIN', { gainDb });
       scheduleActivationRetry('document-state');
       startSpaWatch();
@@ -783,6 +846,8 @@
     if (state.injected) {
       startSpaWatch();
       postToPage('SET_GAIN', { gainDb });
+      postToPage('SET_TARGET_LUFS', { targetLufs });
+      postToPage('SET_CEILING_DB', { ceilingDb });
       scheduleActivationRetry('document-state');
     }
     return { ok: true };
@@ -914,16 +979,22 @@
       const gainDb = config.excluded
         ? contentShared.DEFAULT_GAIN_DB
         : (state.transient ? state.transient.gainDb : config.gainDb);
+      const targetLufs = state.transient ? state.transient.targetLufs : config.targetLufs;
+      const ceilingDb = state.transient ? state.transient.ceilingDb : config.ceilingDb;
 
       if (config.excluded) {
         state.enabled = false;
         state.gainDb = gainDb;
+        state.targetLufs = targetLufs;
+        state.ceilingDb = ceilingDb;
         teardown('excluded-sync');
         return;
       }
 
       state.enabled = enabled;
       state.gainDb = gainDb;
+      state.targetLufs = targetLufs;
+      state.ceilingDb = ceilingDb;
       if (enabled) state.stopSent = false;
 
       console.log('[cs] sync:', state.siteKey, 'enabled:', enabled, 'gainDb:', gainDb, 'injected:', state.injected, 'hookAlive:', state.hookAlive, 'reason:', reason);
@@ -967,7 +1038,7 @@
 
       if (action === 'start') {
         setPendingStart();
-        postToPage('START', { reason, gainDb, workletUrl: getWorkletUrl() });
+        postToPage('START', { reason, gainDb, targetLufs, ceilingDb, workletUrl: getWorkletUrl() });
         postToPage('SET_GAIN', { gainDb });
         scheduleActivationRetry(reason);
         startSpaWatch();
@@ -996,6 +1067,8 @@
       if (enabled && state.injected) {
         startSpaWatch();
         postToPage('SET_GAIN', { gainDb });
+        postToPage('SET_TARGET_LUFS', { targetLufs });
+        postToPage('SET_CEILING_DB', { ceilingDb });
         scheduleActivationRetry(reason);
       }
     } finally {
@@ -1042,7 +1115,7 @@
         state.hookPresent = true;
         console.log('[cs] page-hook.js injected via background');
         if (state.enabled) {
-          postToPage('START', { reason: 'inject-onload', gainDb: state.gainDb, workletUrl: getWorkletUrl() });
+          postToPage('START', { reason: 'inject-onload', gainDb: state.gainDb, targetLufs: state.targetLufs, ceilingDb: state.ceilingDb, workletUrl: getWorkletUrl() });
           postToPage('SET_GAIN', { gainDb: state.gainDb });
           scheduleActivationRetry('inject-onload');
         }
@@ -1055,7 +1128,7 @@
       });
   }
 
-  const CONTROL_ACTIONS = { START: 'start', STOP: 'stop', SET_GAIN: 'setGain', SET_DEBUG: 'setDebug' };
+  const CONTROL_ACTIONS = { START: 'start', STOP: 'stop', SET_GAIN: 'setGain', SET_TARGET_LUFS: 'setTargetLufs', SET_CEILING_DB: 'setCeilingDb', SET_DEBUG: 'setDebug' };
 
   // Concurrent CONTROL_HOOK requests can resolve out of order: a delayed reply
   // for an older request must not reapply over a newer confirmed receipt.
@@ -1064,11 +1137,30 @@
   let statusSeq = 0;
   let appliedStatusSeq = 0;
 
+  /**
+   * Re-supply the pending-start attribute before every START. The hook consumes
+   * it once at load; a hook that loaded while the attribute was absent (or
+   * already consumed by an earlier instance) would otherwise fail closed on a
+   * missing pinned origin forever. The value is the extension's own getURL
+   * result, never page input; the hook still validates origin and path.
+   * @param {string} workletUrl
+   */
+  function publishWorkletUrl(workletUrl) {
+    if (!workletUrl) return;
+    try {
+      document.documentElement?.setAttribute('data-tn-worklet-url', workletUrl);
+    } catch {}
+  }
+
   function postToPage(type, payload) {
     const action = CONTROL_ACTIONS[type];
     if (!action) return Promise.resolve(null);
     const next = { ...(payload || {}) };
-    if (type === 'START') next.debug = debugMode;
+    if (type === 'START') {
+      next.debug = debugMode;
+      if (!next.workletUrl) next.workletUrl = getWorkletUrl();
+      publishWorkletUrl(next.workletUrl);
+    }
     return sendHookControl(action, next);
   }
 
@@ -1100,6 +1192,9 @@
       state.hookActive = Boolean(response.active);
       state.hookProcessing = Boolean(response.processing);
       state.unprocessed = Number(response.unprocessed) || 0;
+      state.meter = response.meter && typeof response.meter === 'object'
+        ? /** @type {Record<string, unknown>} */ (response.meter)
+        : null;
       state.lastError = state.enabled ? String(response.error || '') : '';
       state.lastStatusAt = Date.now();
       if (response.active && !state.enabled && !state.stopSent) {
@@ -1113,6 +1208,7 @@
       state.hookAlive = false;
       state.hookActive = false;
       state.hookProcessing = false;
+      state.meter = null;
       state.lastError = state.enabled ? String(response.error || '') : '';
       if (wasAlive) scheduleLivenessResync('hook-not-alive');
     }
@@ -1126,22 +1222,36 @@
     return Boolean(response && response.alive);
   }
 
+  let popupStatusInFlight = false;
+
+  function meterIsStale() {
+    if (state.hookProcessing !== true) return false;
+    const at = state.meter && typeof state.meter.at === 'number' ? state.meter.at : 0;
+    return (Date.now() - at) >= METER_FRESH_MS;
+  }
+
   function ensureFreshPopupStatus() {
     if (!state.enabled || state.detached) return Promise.resolve(false);
-    if (state.hookAlive && (Date.now() - state.lastStatusAt) < HOOK_FRESH_MS) {
+    if (state.hookAlive && (Date.now() - state.lastStatusAt) < HOOK_FRESH_MS && !meterIsStale()) {
       return Promise.resolve(true);
     }
-    return sendHookControl('status').then((response) => Boolean(response && response.alive));
+    if (popupStatusInFlight) return Promise.resolve(true);
+    popupStatusInFlight = true;
+    return sendHookControl('status')
+      .then((response) => Boolean(response && response.alive))
+      .finally(() => { popupStatusInFlight = false; });
   }
 
   async function getEffectiveDocumentState() {
     if (state.excluded) {
       state.enabled = false;
-      return { enabled: false, gainDb: state.gainDb, excluded: true };
+      return { enabled: false, gainDb: state.gainDb, targetLufs: state.targetLufs, ceilingDb: state.ceilingDb, excluded: true };
     }
     if (state.transient) {
       state.enabled = state.transient.enabled;
       state.gainDb = state.transient.gainDb;
+      state.targetLufs = state.transient.targetLufs;
+      state.ceilingDb = state.transient.ceilingDb;
       return { ...state.transient };
     }
     const config = await readStoredConfig();
@@ -1150,7 +1260,9 @@
     const enabled = config.excluded ? false : config.enabled;
     state.enabled = enabled;
     state.gainDb = config.gainDb;
-    return { enabled, gainDb: config.gainDb };
+    state.targetLufs = config.targetLufs;
+    state.ceilingDb = config.ceilingDb;
+    return { enabled, gainDb: config.gainDb, targetLufs: config.targetLufs, ceilingDb: config.ceilingDb };
   }
 
   async function getDocumentStatus() {
@@ -1169,7 +1281,8 @@
       if (!state.injected && !state.syncInFlight) {
         scheduleSync('popup-status');
       }
-      if (!state.hookAlive || (Date.now() - state.lastStatusAt) >= HOOK_FRESH_MS) {
+      if (!state.hookAlive || (Date.now() - state.lastStatusAt) >= HOOK_FRESH_MS
+        || meterIsStale()) {
         void ensureFreshPopupStatus();
       }
     }
@@ -1192,11 +1305,14 @@
       hostname: state.hostname,
       siteKey: state.siteKey,
       gainDb: state.gainDb,
+      targetLufs: state.targetLufs,
+      ceilingDb: state.ceilingDb,
       hookAlive: state.hookAlive,
       hookActive: state.hookActive,
       processing,
       hookPresent: state.hookPresent,
       unprocessed: state.unprocessed,
+      meter: enabled ? state.meter : null,
       activating: isActivationPending(),
       lastError: enabled ? state.lastError : '',
       bootstrapError: state.bootstrapError,

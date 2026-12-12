@@ -6,6 +6,11 @@ const hostnameEl = /** @type {HTMLElement} */ (document.getElementById('hostname
 const statusPillEl = /** @type {HTMLElement | null} */ (document.getElementById('status-pill'));
 const excludeBtnEl = /** @type {HTMLButtonElement | null} */ (document.getElementById('exclude-btn'));
 const statusTextEl = /** @type {HTMLElement} */ (document.getElementById('status-text'));
+const meterReadoutEl = /** @type {HTMLElement | null} */ (document.getElementById('meter-readout'));
+const targetSlider = /** @type {HTMLInputElement | null} */ (document.getElementById('target-slider'));
+const targetValueEl = /** @type {HTMLElement | null} */ (document.getElementById('target-value'));
+const ceilingSlider = /** @type {HTMLInputElement | null} */ (document.getElementById('ceiling-slider'));
+const ceilingValueEl = /** @type {HTMLElement | null} */ (document.getElementById('ceiling-value'));
 
 const popupShared = globalThis.TabNormalizerShared;
 
@@ -18,10 +23,16 @@ let lastHookActive = false;
 let statusRequestToken = 0;
 let saveInFlight = 0;
 let lastPersistedGain = null;
+let lastPersistedTarget = null;
+let lastPersistedCeiling = null;
 let lastLiveSent = null;
+let lastLiveTarget = null;
+let lastLiveCeiling = null;
 let livePreviewInFlight = false;
 /** @type {number | null} */
 let persistTargetGain = null;
+let persistTargetLufs = null;
+let persistTargetCeiling = null;
 let runtimeActivationState = 'idle';
 let runtimeActivationMessage = '';
 /** @type {Promise<void> | null} */
@@ -35,6 +46,7 @@ const RELOAD_NOTICE_TEXT = 'Enabled. Reload applies this.';
 const RELOADING_TEXT = 'Reloading to activate…';
 const PAGE_OWNED_TEXT = 'This page plays its audio through its own graph, so it cannot be normalized.';
 const ACTIVE_STALE_MS = 3000;
+const METER_PLACEHOLDER = '—';
 
 
 /**
@@ -65,9 +77,11 @@ async function revertToStoredTruth() {
   if (!state || state.ok !== true) {
     throw new Error(String((state && state.error) || 'read failed'));
   }
-  applyControlState({ enabled: state.enabled, gainDb: state.gainDb });
+  applyControlState({ enabled: state.enabled, gainDb: state.gainDb, targetLufs: state.targetLufs, ceilingDb: state.ceilingDb });
   lastPersistedGain = popupShared.clampGainDb(state.gainDb);
   lastLiveSent = null;
+  lastLiveTarget = null;
+  lastLiveCeiling = null;
   excluded = Boolean(state.excluded);
   applyExcludedState();
   return state;
@@ -108,10 +122,58 @@ gainSlider.addEventListener('pointerdown', () => {
   void requestSliderSoftWake();
 });
 
+if (targetSlider) {
+  targetSlider.addEventListener('input', () => {
+    if (targetSlider.disabled) return;
+    const targetLufs = popupShared.clampTargetLufs(targetSlider.value, popupShared.defaultTargetLufsForSite(siteKey));
+    targetSlider.value = String(targetLufs);
+    renderTarget(targetLufs);
+    void pumpLivePreview();
+  });
+  targetSlider.addEventListener('change', () => {
+    if (targetSlider.disabled) return;
+    void persistDragTarget();
+  });
+  targetSlider.addEventListener('pointerup', () => {
+    if (targetSlider.disabled) return;
+    void persistDragTarget();
+  });
+  targetSlider.addEventListener('pointerdown', () => {
+    void requestSliderSoftWake();
+  });
+}
+
+if (ceilingSlider) {
+  ceilingSlider.addEventListener('input', () => {
+    if (ceilingSlider.disabled) return;
+    const ceilingDb = popupShared.clampCeilingDb(ceilingSlider.value);
+    ceilingSlider.value = String(ceilingDb);
+    renderCeiling(ceilingDb);
+    void pumpLivePreview();
+  });
+  ceilingSlider.addEventListener('change', () => {
+    if (ceilingSlider.disabled) return;
+    void persistDragCeiling();
+  });
+  ceilingSlider.addEventListener('pointerup', () => {
+    if (ceilingSlider.disabled) return;
+    void persistDragCeiling();
+  });
+  ceilingSlider.addEventListener('pointerdown', () => {
+    void requestSliderSoftWake();
+  });
+}
+
 resetBtnEl.addEventListener('click', () => {
   if (gainSlider.disabled) return;
+  if (!toggle.checked) return;
   gainSlider.value = '0';
   renderGain(0);
+  const defaultTarget = popupShared.defaultTargetLufsForSite(siteKey);
+  if (targetSlider) targetSlider.value = String(defaultTarget);
+  renderTarget(defaultTarget);
+  if (ceilingSlider) ceilingSlider.value = String(popupShared.DEFAULT_CEILING_DB);
+  renderCeiling(popupShared.DEFAULT_CEILING_DB);
   void saveResetInner();
 });
 
@@ -148,12 +210,19 @@ async function init() {
     hostnameEl.textContent = hostname;
 
     const state = await chrome.runtime.sendMessage({ type: 'GET_SITE_STATE', hostname: siteKey });
+    if (!state || state.ok !== true || typeof state.enabled !== 'boolean' || !Number.isFinite(Number(state.gainDb))) {
+      disableAll('Extension status unavailable.');
+      return;
+    }
 
     toggle.checked = state ? Boolean(state.enabled) : false;
     gainSlider.value = String(popupShared.clampGainDb(state?.gainDb));
     renderGain(gainSlider.value);
     lastPersistedGain = popupShared.clampGainDb(state?.gainDb);
     lastLiveSent = null;
+    lastLiveTarget = null;
+    lastLiveCeiling = null;
+    applyControlState({ enabled: toggle.checked, gainDb: state?.gainDb, targetLufs: state?.targetLufs, ceilingDb: state?.ceilingDb });
     excluded = Boolean(state?.excluded);
     toggle.disabled = false;
     applyExcludedState();
@@ -179,7 +248,7 @@ function startStatusPolling() {
   statusPollStarted = true;
   setInterval(() => {
     void refreshDocumentStatus();
-  }, 1000);
+  }, 200);
   chrome.storage.onChanged?.addListener?.((changes, area) => {
     if (area !== 'local' || !changes) return;
     const key = 'site:' + siteKey;
@@ -203,6 +272,8 @@ function applyExcludedState() {
   if (excluded) {
     toggle.disabled = true;
     gainSlider.disabled = true;
+    if (targetSlider) targetSlider.disabled = true;
+    if (ceilingSlider) ceilingSlider.disabled = true;
     renderStatus({ indicator: 'gray', text: EXCLUDED_TEXT, excluded: true });
     return;
   }
@@ -228,7 +299,7 @@ async function toggleExclusion() {
       set: { excluded: wanted },
     });
     requireStoredTruth(res);
-    applyControlState({ enabled: res.enabled, gainDb: res.gainDb });
+    applyControlState({ enabled: res.enabled, gainDb: res.gainDb, targetLufs: res.targetLufs, ceilingDb: res.ceilingDb });
     excluded = Boolean(res.excluded);
     applyExcludedState();
     if (excluded) {
@@ -261,6 +332,8 @@ async function toggleExclusion() {
 function disableAll(statusText) {
   toggle.disabled = true;
   gainSlider.disabled = true;
+  if (targetSlider) targetSlider.disabled = true;
+  if (ceilingSlider) ceilingSlider.disabled = true;
   renderStatus({ indicator: 'gray', text: statusText });
 }
 
@@ -298,7 +371,7 @@ async function toggleSite() {
       set: { enabled: wanted },
     });
     requireStoredTruth(res);
-    applyControlState({ enabled: res.enabled, gainDb: res.gainDb });
+    applyControlState({ enabled: res.enabled, gainDb: res.gainDb, targetLufs: res.targetLufs, ceilingDb: res.ceilingDb });
 
     if (res.enabled) {
       const activation = res.activation && typeof res.activation === 'object'
@@ -348,6 +421,15 @@ async function toggleSite() {
 
 
 
+function currentTargetLufs(fallback) {
+  const base = fallback !== undefined ? fallback : popupShared.defaultTargetLufsForSite(siteKey);
+  return targetSlider ? popupShared.clampTargetLufs(targetSlider.value, base) : popupShared.clampTargetLufs(lastPersistedTarget, base);
+}
+
+function currentCeilingDb() {
+  return ceilingSlider ? popupShared.clampCeilingDb(ceilingSlider.value) : popupShared.clampCeilingDb(lastPersistedCeiling);
+}
+
 async function saveGainInner(gainDb) {
   if (!toggle.checked) return;
   reloadNoticePending = false;
@@ -367,12 +449,18 @@ async function saveGainInner(gainDb) {
     renderGain(nextGain);
     lastPersistedGain = nextGain;
     lastLiveSent = null;
+    lastLiveTarget = null;
+    lastLiveCeiling = null;
+    if (Number.isFinite(Number(res.targetLufs))) lastPersistedTarget = popupShared.clampTargetLufs(res.targetLufs, popupShared.defaultTargetLufsForSite(siteKey));
+    if (Number.isFinite(Number(res.ceilingDb))) lastPersistedCeiling = popupShared.clampCeilingDb(res.ceilingDb);
     if (tabId) {
       await chrome.tabs.sendMessage(tabId, {
         type: 'SET_DOCUMENT_STATE',
         siteKey,
         enabled: toggle.checked,
         gainDb: nextGain,
+        targetLufs: currentTargetLufs(lastPersistedTarget === null ? undefined : lastPersistedTarget),
+        ceilingDb: currentCeilingDb(),
       }, { frameId: 0 }).catch(() => {});
     }
   } catch {
@@ -400,24 +488,35 @@ async function pumpLivePreview() {
   livePreviewInFlight = true;
   try {
     const gainDb = popupShared.clampGainDb(gainSlider.value);
+    const targetLufs = currentTargetLufs(lastPersistedTarget === null ? undefined : lastPersistedTarget);
+    const ceilingDb = currentCeilingDb();
     lastLiveSent = gainDb;
+    lastLiveTarget = targetLufs;
+    lastLiveCeiling = ceilingDb;
     await chrome.tabs.sendMessage(tabId, {
       type: 'SET_DOCUMENT_STATE',
       siteKey,
       enabled: true,
       gainDb,
+      targetLufs,
+      ceilingDb,
       transient: true,
     }, { frameId: 0 }).catch(() => {});
   } finally {
     livePreviewInFlight = false;
   }
-  if (toggle.checked && popupShared.clampGainDb(gainSlider.value) !== lastLiveSent) {
+  if (toggle.checked && (popupShared.clampGainDb(gainSlider.value) !== lastLiveSent
+    || currentTargetLufs(lastPersistedTarget === null ? undefined : lastPersistedTarget) !== lastLiveTarget
+    || currentCeilingDb() !== lastLiveCeiling)) {
     void pumpLivePreview();
   }
 }
 
 function hasUnsavedPreview() {
-  return lastLiveSent !== null && lastLiveSent !== lastPersistedGain;
+  if (lastLiveSent !== null && lastLiveSent !== lastPersistedGain) return true;
+  if (lastLiveTarget !== null && lastLiveTarget !== lastPersistedTarget) return true;
+  if (lastLiveCeiling !== null && lastLiveCeiling !== lastPersistedCeiling) return true;
+  return false;
 }
 
 /**
@@ -435,20 +534,36 @@ async function saveResetInner() {
       type: 'SET_SITE_STATE',
       siteKey,
       tabId,
-      set: { gainDb: 0 },
+      set: { gainDb: 0, targetLufs: popupShared.defaultTargetLufsForSite(siteKey), ceilingDb: popupShared.DEFAULT_CEILING_DB },
     });
     requireStoredTruth(res);
     const nextGain = popupShared.clampGainDb(res.gainDb);
+    const nextTarget = Number.isFinite(Number(res.targetLufs))
+      ? popupShared.clampTargetLufs(res.targetLufs, popupShared.defaultTargetLufsForSite(siteKey))
+      : popupShared.defaultTargetLufsForSite(siteKey);
+    const nextCeiling = Number.isFinite(Number(res.ceilingDb))
+      ? popupShared.clampCeilingDb(res.ceilingDb)
+      : popupShared.DEFAULT_CEILING_DB;
     gainSlider.value = String(nextGain);
     renderGain(nextGain);
+    if (targetSlider) targetSlider.value = String(nextTarget);
+    renderTarget(nextTarget);
+    if (ceilingSlider) ceilingSlider.value = String(nextCeiling);
+    renderCeiling(nextCeiling);
     lastPersistedGain = nextGain;
+    lastPersistedTarget = nextTarget;
+    lastPersistedCeiling = nextCeiling;
     lastLiveSent = null;
+    lastLiveTarget = null;
+    lastLiveCeiling = null;
     if (tabId) {
       await chrome.tabs.sendMessage(tabId, {
         type: 'SET_DOCUMENT_STATE',
         siteKey,
         enabled: toggle.checked,
         gainDb: nextGain,
+        targetLufs: nextTarget,
+        ceilingDb: nextCeiling,
       }, { frameId: 0 }).catch(() => {});
     }
   } catch {
@@ -462,6 +577,108 @@ async function saveResetInner() {
     saveInFlight -= 1;
     if (saveInFlight === 0) persistTargetGain = null;
   }
+}
+
+async function saveTargetInner(targetLufs) {
+  if (!toggle.checked) return;
+  reloadNoticePending = false;
+  saveInFlight += 1;
+  const wanted = popupShared.clampTargetLufs(targetLufs, popupShared.defaultTargetLufsForSite(siteKey));
+  persistTargetLufs = wanted;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'SET_SITE_STATE',
+      siteKey,
+      tabId,
+      set: { targetLufs: wanted },
+    });
+    requireStoredTruth(res);
+    const next = Number.isFinite(Number(res.targetLufs))
+      ? popupShared.clampTargetLufs(res.targetLufs, popupShared.defaultTargetLufsForSite(siteKey))
+      : wanted;
+    if (targetSlider) targetSlider.value = String(next);
+    renderTarget(next);
+    lastPersistedTarget = next;
+    lastLiveTarget = null;
+    if (tabId) {
+      await chrome.tabs.sendMessage(tabId, {
+        type: 'SET_DOCUMENT_STATE',
+        siteKey,
+        enabled: toggle.checked,
+        gainDb: popupShared.clampGainDb(gainSlider.value),
+        targetLufs: next,
+        ceilingDb: currentCeilingDb(),
+      }, { frameId: 0 }).catch(() => {});
+    }
+  } catch {
+    let reverted = false;
+    try {
+      await revertToStoredTruth();
+      reverted = true;
+    } catch {}
+    reportWriteError(reverted ? 'Could not save target. Reverted.' : 'Could not save target. State unknown — reopen the popup and try again.');
+  } finally {
+    saveInFlight -= 1;
+    if (saveInFlight === 0) persistTargetLufs = null;
+  }
+}
+
+async function persistDragTarget() {
+  if (!toggle.checked || !targetSlider) return;
+  const targetLufs = popupShared.clampTargetLufs(targetSlider.value, popupShared.defaultTargetLufsForSite(siteKey));
+  if (targetLufs === lastPersistedTarget || targetLufs === persistTargetLufs) return;
+  await saveTargetInner(targetLufs);
+}
+
+async function saveCeilingInner(ceilingDb) {
+  if (!toggle.checked) return;
+  reloadNoticePending = false;
+  saveInFlight += 1;
+  const wanted = popupShared.clampCeilingDb(ceilingDb);
+  persistTargetCeiling = wanted;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'SET_SITE_STATE',
+      siteKey,
+      tabId,
+      set: { ceilingDb: wanted },
+    });
+    requireStoredTruth(res);
+    const next = Number.isFinite(Number(res.ceilingDb))
+      ? popupShared.clampCeilingDb(res.ceilingDb)
+      : wanted;
+    if (ceilingSlider) ceilingSlider.value = String(next);
+    renderCeiling(next);
+    lastPersistedCeiling = next;
+    lastLiveCeiling = null;
+    if (tabId) {
+      await chrome.tabs.sendMessage(tabId, {
+        type: 'SET_DOCUMENT_STATE',
+        siteKey,
+        enabled: toggle.checked,
+        gainDb: popupShared.clampGainDb(gainSlider.value),
+        targetLufs: currentTargetLufs(lastPersistedTarget === null ? undefined : lastPersistedTarget),
+        ceilingDb: next,
+      }, { frameId: 0 }).catch(() => {});
+    }
+  } catch {
+    let reverted = false;
+    try {
+      await revertToStoredTruth();
+      reverted = true;
+    } catch {}
+    reportWriteError(reverted ? 'Could not save ceiling. Reverted.' : 'Could not save ceiling. State unknown — reopen the popup and try again.');
+  } finally {
+    saveInFlight -= 1;
+    if (saveInFlight === 0) persistTargetCeiling = null;
+  }
+}
+
+async function persistDragCeiling() {
+  if (!toggle.checked || !ceilingSlider) return;
+  const ceilingDb = popupShared.clampCeilingDb(ceilingSlider.value);
+  if (ceilingDb === lastPersistedCeiling || ceilingDb === persistTargetCeiling) return;
+  await saveCeilingInner(ceilingDb);
 }
 
 async function requestSliderSoftWake() {
@@ -496,11 +713,13 @@ async function refreshDocumentStatus() {
   const requestToken = ++statusRequestToken;
 
   if (excluded) {
+    renderMeter(null);
     renderStatus({ indicator: 'gray', text: EXCLUDED_TEXT, excluded: true });
     return;
   }
 
   if (!toggle.checked && runtimeActivationState !== 'pending' && runtimeActivationState !== 'active') {
+    renderMeter(null);
     renderStatus({ indicator: 'gray', text: 'Off for this site.' });
     return;
   }
@@ -513,6 +732,7 @@ async function refreshDocumentStatus() {
   });
 
   if (!tabId) {
+    renderMeter(null);
     renderStatus({ indicator: fallbackIndicator, text: toggle.checked ? 'Waiting for tab status…' : 'Off for this site.' });
     return;
   }
@@ -532,11 +752,14 @@ async function refreshDocumentStatus() {
     const unprocessed = Number(doc?.unprocessed) || 0;
     const activating = Boolean(doc?.activating);
     const lastError = String(doc?.lastError || '');
+    renderMeter(doc?.meter);
 
     if (saveInFlight === 0 && !hasUnsavedPreview()) {
       applyControlState({
         enabled,
         gainDb: doc?.gainDb,
+        targetLufs: doc?.targetLufs,
+        ceilingDb: doc?.ceilingDb,
       });
     }
 
@@ -664,20 +887,67 @@ function renderStatus({ indicator, text, excluded: isExcluded }) {
   }
 }
 
+/**
+ * Short-term LUFS carries the readout: a 3 s window moves once a second
+ * without the 400 ms momentary jitter, and the same window feeds the target.
+ * @param {unknown} meter
+ */
+function formatMeter(meter) {
+  if (!meter || typeof meter !== 'object') return METER_PLACEHOLDER;
+  const fields = /** @type {Record<string, unknown>} */ (meter);
+  const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : NaN);
+  const lufs = finite(fields.shortTermLufs);
+  const gain = finite(fields.appliedGainDb);
+  const truePeak = finite(fields.truePeakDb);
+  if (!Number.isFinite(lufs)) return METER_PLACEHOLDER;
+  const parts = [lufs.toFixed(1) + ' LUFS'];
+  if (Number.isFinite(gain)) parts.push((gain > 0 ? '+' : '') + gain.toFixed(1) + ' dB');
+  if (Number.isFinite(truePeak)) parts.push(truePeak.toFixed(1) + ' TP');
+  return parts.join(' · ');
+}
+
+/** @param {unknown} meter */
+function renderMeter(meter) {
+  if (!meterReadoutEl) return;
+  meterReadoutEl.textContent = formatMeter(meter);
+}
+
 function renderGain(gainDb) {
   const numeric = popupShared.clampGainDb(gainDb);
   const prefix = numeric > 0 ? '+' : '';
   gainValueEl.textContent = `${prefix}${numeric.toFixed(1)} dB`;
 }
 
-function applyControlState({ enabled, gainDb }) {
+function renderTarget(targetLufs) {
+  if (!targetValueEl) return;
+  const numeric = popupShared.clampTargetLufs(targetLufs, popupShared.defaultTargetLufsForSite(siteKey));
+  targetValueEl.textContent = `${numeric} LUFS`;
+}
+
+function renderCeiling(ceilingDb) {
+  if (!ceilingValueEl) return;
+  const numeric = popupShared.clampCeilingDb(ceilingDb);
+  ceilingValueEl.textContent = `${numeric.toFixed(1)} dB`;
+}
+
+function applyControlState({ enabled, gainDb, targetLufs, ceilingDb }) {
   toggle.checked = Boolean(enabled);
   gainSlider.value = String(popupShared.clampGainDb(gainDb));
   renderGain(gainSlider.value);
   lastPersistedGain = popupShared.clampGainDb(gainDb);
+  const resolvedTarget = popupShared.clampTargetLufs(targetLufs, popupShared.defaultTargetLufsForSite(siteKey));
+  const resolvedCeiling = popupShared.clampCeilingDb(ceilingDb);
+  if (targetSlider) targetSlider.value = String(resolvedTarget);
+  renderTarget(resolvedTarget);
+  lastPersistedTarget = resolvedTarget;
+  if (ceilingSlider) ceilingSlider.value = String(resolvedCeiling);
+  renderCeiling(resolvedCeiling);
+  lastPersistedCeiling = resolvedCeiling;
   syncGainControlState();
 }
 
 function syncGainControlState() {
   gainSlider.disabled = toggle.disabled || !toggle.checked;
+  if (targetSlider) targetSlider.disabled = gainSlider.disabled;
+  if (ceilingSlider) ceilingSlider.disabled = gainSlider.disabled;
 }

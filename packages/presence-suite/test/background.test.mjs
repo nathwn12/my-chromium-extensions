@@ -337,7 +337,9 @@ test("detailed mode shows a cached album beside the artist when no artwork exist
   chrome.state.local[TOTALS_KEY] = {
     "youtube-music|abc12345678": { total: 100, at: BASE, plays: 1, album: "Album Name" },
   };
-  const worker = createWorker({ chrome: chrome.api });
+  // The sample is stamped at BASE, so the worker's clock must be BASE too:
+  // evaluated on the real clock the card would be correctly expired.
+  const worker = createWorker({ chrome: chrome.api, now: () => BASE });
   await worker.start();
   sendMusic(worker, musicState()); // no live album, no artwork
   const activity = worker.status().activities[SOURCE_YOUTUBE_MUSIC];

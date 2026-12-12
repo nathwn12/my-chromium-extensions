@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark" />
-  <title>Audio Normalizer</title>
+  <title>Audio Suite</title>
   <link rel="stylesheet" href="ui-kit/tokens.css" />
   <link rel="stylesheet" href="ui-kit/components.css" />
   <link rel="stylesheet" href="popup.css" />
@@ -36,7 +36,7 @@
           <path d="M5 7 L5 13 M10 3 L10 17 M15 5.5 L15 14.5"/>
         </svg>
       </span>
-      <h1>Audio Normalizer</h1>
+      <h1>Audio Suite</h1>
       <span id="status-pill" class="pill" data-state="idle">Waiting</span>
     </header>
 
@@ -49,10 +49,33 @@
 
     <div class="gain">
       <div class="gain-head">
-        <label for="gain-slider">Gain</label>
+        <label for="gain-slider">Output trim</label>
         <span id="gain-value" aria-live="polite">+0 dB</span>
       </div>
       <input type="range" id="gain-slider" min="-12" max="12" step="0.5" value="0">
+    </div>
+
+    <div class="gain">
+      <div class="gain-head">
+        <label for="target-slider">Loudness target</label>
+        <span id="target-value" aria-live="polite">-16 LUFS</span>
+      </div>
+      <input type="range" id="target-slider" min="-23" max="-11" step="1" value="-16">
+    </div>
+
+    <div class="gain">
+      <div class="gain-head">
+        <label for="ceiling-slider">Limiter ceiling</label>
+        <span id="ceiling-value" aria-live="polite">-1.0 dB</span>
+      </div>
+      <input type="range" id="ceiling-slider" min="-6" max="-0.5" step="0.5" value="-1">
+    </div>
+
+    <div class="gain">
+      <div class="gain-head">
+        <span>Meter</span>
+        <span id="meter-readout" class="meter-value">—</span>
+      </div>
     </div>
 
     <p id="status-text" class="detail" role="status">Checking…</p>
