@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.16] - 2026-12-13
+
+- Fix: a committed A-B section now stays latched to the track that is actually playing: From, To, Now and Clear commits save under the player-reported song and keep looping on the playing element even when the page link or URL disagrees or carries no song id, and a latched commit survives an identity invalidation. A genuine new playing song still releases the latch, and a read already in flight still refuses edits until it answers.
+
 ## [1.4.15] - 2026-12-12
 
 - Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
