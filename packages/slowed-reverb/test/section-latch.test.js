@@ -1725,3 +1725,144 @@ test('guard: a lost identity that resolves to a different song clears the range'
   assert.equal(next.currentTime, 75, 'the different song is not seeked to A');
   assert.equal(harness.backstop(), false, 'A is not armed on the other song');
 });
+
+
+function exposedStorage(sections) {
+  const data = { playerActions: { sections: sections || [] } };
+  return {
+    data: data,
+    sections() { return data.playerActions.sections; },
+    async get(key) { return { [key]: data[key] }; },
+    async set(items) { Object.assign(data, items); },
+    subscribe() { return () => {}; },
+  };
+}
+
+async function commitRange(harness, from, to) {
+  const fromNode = harness.panel('From');
+  fromNode.value = from;
+  fromNode.dispatchEvent('change');
+  await settle();
+  if (to !== null && to !== undefined) {
+    const toNode = harness.panel('To');
+    toNode.value = to;
+    toNode.dispatchEvent('change');
+    await settle();
+  }
+}
+
+test('anchor: a committed section stays latched to the playing song when the watch link moves to another song', async () => {
+  const storage = exposedStorage([]);
+  const harness = createHarness({ storage: storage });
+  await harness.start();
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  await commitRange(harness, '0:30', '1:00');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'the commit saves under the playing song');
+  assert.equal(harness.media().currentTime, 30, 'the From commit seeks the playing element');
+
+  harness.setHref(songUrl('song-b'));
+  harness.timers.tickIntervals();
+  await settle();
+  assert.equal(harness.fromValue(), '0:30', 'the linked song must not replace the playing range');
+  assert.equal(harness.backstop(), true, 'the latch keeps the backstop armed');
+  assert.equal(tickPass(harness), SECTION.startSeconds, 'the loop target remains the playing track');
+
+  harness.setHref('https://music.youtube.com/');
+  harness.timers.tickIntervals();
+  await settle();
+  assert.equal(timeupdatePass(harness), SECTION.startSeconds, 'a v-less link does not drop the latch');
+
+  harness.pushSong(null);
+  await settle();
+  assert.equal(timeupdatePass(harness), SECTION.startSeconds, 'a transient unreadable push does not drop the latch while the same source plays');
+
+  harness.setHref(songUrl('song-b'));
+  harness.pushSong('song-b', songUrl('song-b'));
+  await settle();
+  assert.equal(harness.fromValue(), '', 'a genuine new playing song releases the latch');
+  const media = harness.media();
+  media.currentTime = SECTION.endSeconds;
+  media.dispatchEvent('timeupdate');
+  assert.equal(media.currentTime, SECTION.endSeconds, 'the old range must not seek the new song');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'the stored range survives behind the scenes');
+});
+
+test('anchor: a commit made while the link already disagrees saves under the playing song, not the linked song', async () => {
+  const storage = exposedStorage([]);
+  const harness = createHarness({ storage: storage });
+  harness.setHref(songUrl('song-b'));
+  await harness.start();
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  const media = harness.media();
+  media.currentTime = 45;
+  await commitRange(harness, '0:30', '1:00');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'the save follows what is playing, not the link');
+  assert.equal(media.currentTime, 30, 'the From commit seeks the playing element');
+
+  harness.setHref('https://music.youtube.com/');
+  harness.timers.tickIntervals();
+  await settle();
+  assert.equal(timeupdatePass(harness), SECTION.startSeconds, 'the loop remains on the playing track after the link is removed');
+});
+
+test('anchor: a latched commit survives invalidation from a same-id read the link cannot corroborate', async () => {
+  const storage = exposedStorage([]);
+  const harness = createHarness({ storage: storage });
+  await harness.start();
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  await commitRange(harness, '0:30', '1:00');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'precondition: the commit is stored');
+
+  harness.setHref('https://music.youtube.com/');
+  harness.controller.invalidateSongIdentity();
+  await settle();
+  harness.controller.invalidateSongIdentity();
+  await settle();
+  harness.timers.tickIntervals();
+  await settle();
+  assert.equal(harness.backstop(), true, 'repeated invalidation must not tear down a latched commit');
+  assert.equal(timeupdatePass(harness), SECTION.startSeconds, 'the loop target remains the playing track');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'the stored range is untouched by invalidation');
+});
+
+test('anchor: a commit during a transient identity blip still saves under the playing source', async () => {
+  const storage = exposedStorage([]);
+  const harness = createHarness({ storage: storage });
+  await harness.start();
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  const media = harness.media();
+  media.currentTime = 45;
+  harness.pushSong(null);
+  await settle();
+  await commitRange(harness, '0:30', '1:00');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'the blip must not refuse the save');
+  assert.equal(media.currentTime, 30, 'the From commit seeks the playing element');
+});
+
+test('anchor: Clear releases the playing latch so the next song does not inherit the range', async () => {
+  const storage = exposedStorage([]);
+  const harness = createHarness({ storage: storage });
+  await harness.start();
+  harness.pushSong('song-a', songUrl('song-a'));
+  await settle();
+  await commitRange(harness, '0:30', '1:00');
+  assert.deepEqual(storage.sections(), [{ videoId: 'song-a', startSeconds: 30, endSeconds: 60 }], 'precondition: the commit is stored');
+
+  harness.panel('Clear section').dispatchEvent('click');
+  await settle();
+  assert.deepEqual(storage.sections(), [], 'Clear removes the stored range');
+  assert.equal(harness.backstop(), false, 'Clear stops the backstop');
+
+  harness.setHref(songUrl('song-b'));
+  harness.pushSong('song-b', songUrl('song-b'));
+  await settle();
+  assert.equal(harness.fromValue(), '', 'the next song does not inherit the cleared range');
+  const media = harness.media();
+  media.currentTime = SECTION.endSeconds;
+  media.dispatchEvent('timeupdate');
+  assert.equal(media.currentTime, SECTION.endSeconds, 'no seek on the next song');
+});

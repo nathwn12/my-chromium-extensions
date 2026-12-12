@@ -258,6 +258,12 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       displayKey: null,
       displayStartSeconds: null,
       displayEndSeconds: null,
+      latchedKey: null,
+      latchedSrc: '',
+      latchedMedia: null,
+      lastPlayingKey: null,
+      lastPlayingSrc: '',
+      lastPlayingMedia: null,
     };
   }
 
@@ -280,6 +286,9 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     session.identitySource = source === 'push' || source === 'url' ? source : null;
     session.confirmedKey = session.identitySource === 'push' || firstEver ? key : null;
     session.pressVouched = false;
+    session.latchedKey = null;
+    session.latchedSrc = '';
+    session.latchedMedia = null;
     return true;
   }
 
@@ -293,6 +302,9 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     session.restoreDeadlineAt = 0;
     session.confirmedKey = null;
     session.pressVouched = false;
+    session.latchedKey = null;
+    session.latchedSrc = '';
+    session.latchedMedia = null;
   }
 
   function songRestorePending(session, key) {
@@ -614,9 +626,58 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         && src === lastKnownSrc;
     }
 
+    function latchPlayingSong(key) {
+      session.latchedKey = key;
+      session.latchedMedia = media || null;
+      session.latchedSrc = media && typeof media.currentSrc === 'string' ? media.currentSrc : '';
+      session.lastPlayingKey = key;
+      session.lastPlayingMedia = session.latchedMedia;
+      session.lastPlayingSrc = session.latchedSrc;
+    }
+
+    function clearPlayingLatch() {
+      session.latchedKey = null;
+      session.latchedSrc = '';
+      session.latchedMedia = null;
+    }
+
+    function rememberLastPlaying(key) {
+      if (key === null || key === undefined || key === '') return;
+      session.lastPlayingKey = key;
+      session.lastPlayingMedia = media || null;
+      session.lastPlayingSrc = media && typeof media.currentSrc === 'string' ? media.currentSrc : '';
+    }
+
+    function mediaContinuityMatches(expectedMedia, expectedSrc) {
+      if (!media) return false;
+      if (expectedSrc && media.currentSrc === expectedSrc) return true;
+      if (!media.currentSrc && !expectedSrc && media === expectedMedia) return true;
+      return false;
+    }
+
+    function latchedStillPlaying() {
+      const key = session.latchedKey;
+      if (key === null || key === undefined || key === '') return false;
+      if (songIdPushed && pageSongId !== null) return pageSongId === key;
+      return mediaContinuityMatches(session.latchedMedia, session.latchedSrc);
+    }
+
+    function playingKeyAtCommit() {
+      if (songIdPushed && pageSongId !== null) return pageSongId;
+      if (latchedStillPlaying()) return session.latchedKey;
+      if (mediaContinuityMatches(session.lastPlayingMedia, session.lastPlayingSrc)) return session.lastPlayingKey;
+      if (songIdPushed && pageSongId === null && !session.lastPlayingSrc && session.lastPlayingKey !== null && media) {
+        return session.lastPlayingKey;
+      }
+      return null;
+    }
+
     function currentSongIdentity() {
       if (boundaryHoldId !== null) {
         return { key: session.songKey, source: 'blip' };
+      }
+      if (latchedStillPlaying()) {
+        return { key: session.latchedKey, source: 'latched' };
       }
       const fromUrl = songKeyFrom(currentHref());
       if (!songIdPushed) {
@@ -702,7 +763,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       clearBoundaryHold();
       clearSettleCheck();
       session.identityPending = true;
-      session.confirmedKey = null;
+      session.confirmedKey = latchedStillPlaying() ? session.latchedKey : null;
       session.pressVouched = false;
     }
 
@@ -710,6 +771,10 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       clearBoundaryHold();
       if (session.pressVouched) {
         session.pressVouched = false;
+        session.identityPending = false;
+        return;
+      }
+      if (latchedStillPlaying()) {
         session.identityPending = false;
         return;
       }
@@ -739,6 +804,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       clearBoundaryHold();
       session.identityPending = false;
       songIdPushed = true;
+      rememberLastPlaying(normalized);
       if (session.songKey === normalized && normalized !== null) {
         session.confirmedKey = normalized;
       }
@@ -873,6 +939,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       media = next || null;
       if (!media) return;
       everBound = true;
+      if (songIdPushed && pageSongId !== null) rememberLastPlaying(pageSongId);
 
       if (replaced) {
         clearBoundaryHold();
@@ -889,6 +956,9 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
           session.restoredSongKey = null;
           session.confirmedKey = null;
           session.identityKnown = false;
+          session.latchedKey = null;
+          session.latchedSrc = '';
+          session.latchedMedia = null;
           session.startSeconds = null;
           session.endSeconds = null;
           clearPendingRestore(session);
@@ -1805,6 +1875,20 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       if (live.startSeconds !== null || live.endSeconds !== null) active = true;
 
       let adoptedByPress = false;
+      if (source === 'clear') {
+        clearPlayingLatch();
+      } else {
+        const playingKey = playingKeyAtCommit();
+        if (playingKey !== null) {
+          if (session.songKey !== playingKey) adoptedByPress = true;
+          session.songKey = playingKey;
+          session.identityKnown = true;
+          session.confirmedKey = playingKey;
+          session.pressVouched = true;
+          session.identityPending = false;
+          latchPlayingSong(playingKey);
+        }
+      }
       if (session.songKey === null) {
         const identity = currentSongIdentity();
         if (identity.key !== null && identity.source !== 'lost') {
@@ -1814,6 +1898,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
           session.pressVouched = true;
           session.identityPending = false;
           adoptedByPress = true;
+          if (source !== 'clear') latchPlayingSong(identity.key);
         }
       }
       if (session.songKey !== null) markSongRestored(session, session.songKey);
@@ -1890,7 +1975,13 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
 
     function requestSave(options) {
       if (!ui) return;
-      const videoId = session.songKey;
+      let videoId = session.songKey;
+      if ((videoId === null || !session.identityKnown) && latchedStillPlaying()) {
+        videoId = session.latchedKey;
+        session.songKey = videoId;
+        session.identityKnown = true;
+        session.confirmedKey = videoId;
+      }
       if (videoId === null || !session.identityKnown) {
         notice = 'no-song';
         syncPanel();
