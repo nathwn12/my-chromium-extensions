@@ -54,7 +54,11 @@ function loadHook() {
     async resume() {}
     close() { this.state = 'closed'; return Promise.resolve(); }
     createGain() { const n = new FakeAudioNode(); n.context = this; return n; }
-    createMediaElementSource() { return { connect() {}, disconnect() {} }; }
+    createMediaElementSource() {
+      FakeAudioContext.createCalls++;
+      if (FakeAudioContext.throwInvalidState) throw new DOMException('already connected', 'InvalidStateError');
+      return { connect() {}, disconnect() {} };
+    }
     addEventListener() {}
     removeEventListener() {}
   }
@@ -103,8 +107,13 @@ function loadHook() {
       workletUrl: 'chrome-extension://test-id/audio/normalizer-worklet.js',
     });
   }
+  FakeAudioContext.throwInvalidState = false;
+  FakeAudioContext.createCalls = 0;
   return {
-    stats, scheduled, observedRoots, FakeElement,
+    stats, scheduled, observedRoots, FakeElement, FakeMediaElement,
+    setThrowInvalidState(v) { FakeAudioContext.throwInvalidState = v; },
+    createCalls: () => FakeAudioContext.createCalls,
+    control: (action, payload) => sandbox.__tnHookV6(action, payload || {}),
     fireMutations: (mutations) => { if (observerCallback) observerCallback(mutations); },
   };
 }
@@ -153,4 +162,123 @@ test('a 500-mutation burst drains within a bounded time with none lost', async (
   assert.equal(h.stats.avCalls, N * 2, 'every mutation processed exactly once across flushes (none dropped)');
   const requeued = h.scheduled.slice(mark).filter((t) => t.delay === 0);
   assert.ok(requeued.length > 0, 'the remainder is carried to a follow-up tick (capped flush, no unbounded sync loop)');
+});
+
+test('lifetime latch: src change on a genuinely page-owned element attempts no recapture', async () => {
+  const h = loadHook();
+  await sleep(150);
+  const el = new h.FakeMediaElement();
+  el.src = 'https://example.com/a.mp4';
+  h.setThrowInvalidState(true);
+  h.fireMutations([{ type: 'attributes', target: el, attributeName: 'src', addedNodes: [], removedNodes: [] }]);
+  await sleep(250);
+  assert.equal(el.__tnWebAudio, true, 'marked page-owned');
+  const before = h.createCalls();
+  el.src = 'https://example.com/b.mp4';
+  h.fireMutations([{ type: 'attributes', target: el, attributeName: 'src', addedNodes: [], removedNodes: [] }]);
+  await sleep(250);
+  assert.equal(h.createCalls(), before, 'no doomed recapture attempt after src change');
+  assert.notEqual(el.__tnAttached, true, 'still unattached');
+  assert.equal(el.muted, false, 'never muted by a doomed attempt');
+  const st = h.control('status', {});
+  assert.equal(st.reasons.pageOwned, 1, 'still reported page-owned while present');
+});
+
+test('lifetime latch: removal prunes status, reinsertion re-marks without recapture', async () => {
+  const h = loadHook();
+  await sleep(150);
+  const el = new h.FakeMediaElement();
+  el.src = 'https://example.com/a.mp4';
+  h.setThrowInvalidState(true);
+  h.fireMutations([{ type: 'attributes', target: el, attributeName: 'src', addedNodes: [], removedNodes: [] }]);
+  await sleep(250);
+  assert.equal(el.__tnWebAudio, true, 'marked page-owned');
+  const before = h.createCalls();
+  h.fireMutations([{ type: 'childList', addedNodes: [], removedNodes: [el] }]);
+  await sleep(200);
+  assert.equal(h.control('status', {}).unprocessed, 0, 'removed element leaves the unprocessed count');
+  h.fireMutations([{ type: 'childList', addedNodes: [el], removedNodes: [] }]);
+  await sleep(250);
+  assert.equal(h.createCalls(), before, 'reinsertion attempts no recapture of a latched element');
+  assert.notEqual(el.__tnAttached, true, 'still unattached after reinsertion');
+  assert.equal(el.__tnWebAudio, true, 'lifetime latch itself is never cleared');
+  assert.equal(h.control('status', {}).reasons.pageOwned, 1, 'present again means reported again');
+});
+test('mutation bursts: repeated class records on one root scan its subtree once per flush', async () => {
+  const h = loadHook();
+  await sleep(150);
+  const root = new h.FakeElement();
+  const before = h.stats.avCalls;
+  const mutations = [];
+  for (let i = 0; i < 50; i++) mutations.push({ type: 'attributes', target: root, attributeName: 'class', addedNodes: [], removedNodes: [] });
+  h.fireMutations(mutations);
+  await sleep(400);
+  const scans = h.stats.avCalls - before;
+  assert.ok(scans <= 2, 'one subtree scan per flush for a repeated root, got ' + scans + ' scans for 50 class records');
+});
+
+test('bounded retention: a removed CORS-blocked element leaves status counts', async () => {
+  const h = loadHook();
+  await sleep(150);
+  const el = new h.FakeMediaElement();
+  el.src = 'https://cdn.example.net/clip.mp4';
+  h.fireMutations([{ type: 'attributes', target: el, attributeName: 'src', addedNodes: [], removedNodes: [] }]);
+  await sleep(250);
+  let st = h.control('status', {});
+  assert.equal(st.unprocessed, 1, 'blocked element counted while present');
+  assert.equal(st.reasons.corsPreflight, 1, 'cors reason counted');
+  h.fireMutations([{ type: 'childList', addedNodes: [], removedNodes: [el] }]);
+  await sleep(200);
+  st = h.control('status', {});
+  assert.equal(st.unprocessed, 0, 'removed element no longer counted');
+  assert.equal(st.reasons.corsPreflight, 0, 'cors reason pruned on removal');
+});
+
+test('shadow detach: removing a host detaches media in nested open shadow roots', async () => {
+  const h = loadHook();
+  await sleep(150);
+  const innerMedia = new h.FakeMediaElement();
+  innerMedia.src = 'https://example.com/inner.mp4';
+  const innerRoot = { querySelectorAll(sel) { return sel === 'audio, video' ? [innerMedia] : []; } };
+  const innerHost = new h.FakeElement();
+  innerHost.shadowRoot = innerRoot;
+  const outerMedia = new h.FakeMediaElement();
+  outerMedia.src = 'https://example.com/outer.mp4';
+  const outerRoot = {
+    querySelectorAll(sel) {
+      if (sel === 'audio, video') return [outerMedia];
+      if (sel === '*') return [innerHost];
+      return [];
+    },
+  };
+  const host = new h.FakeElement();
+  host.shadowRoot = outerRoot;
+  h.fireMutations([{ type: 'childList', addedNodes: [host], removedNodes: [] }]);
+  await sleep(350);
+  assert.equal(outerMedia.__tnAttached, true, 'outer shadow media attached while host present');
+  assert.equal(innerMedia.__tnAttached, true, 'nested shadow media attached while host present');
+  h.fireMutations([{ type: 'childList', addedNodes: [], removedNodes: [host] }]);
+  await sleep(250);
+  assert.notEqual(outerMedia.__tnAttached, true, 'outer shadow media detached on host removal');
+  assert.notEqual(innerMedia.__tnAttached, true, 'nested shadow media detached on host removal');
+});
+
+test('shadow rescan bound: an already-observed root is not re-walked', async () => {
+  const h = loadHook();
+  await sleep(150);
+  let starCalls = 0;
+  const root = {
+    querySelectorAll(sel) {
+      if (sel === '*') starCalls++;
+      return [];
+    },
+  };
+  const host = new h.FakeElement();
+  host.shadowRoot = root;
+  h.fireMutations([{ type: 'childList', addedNodes: [host], removedNodes: [] }]);
+  await sleep(300);
+  const afterFirst = starCalls;
+  h.fireMutations([{ type: 'childList', addedNodes: [host], removedNodes: [] }]);
+  await sleep(300);
+  assert.equal(starCalls, afterFirst, 'second sighting of an observed root costs no descendant walk');
 });

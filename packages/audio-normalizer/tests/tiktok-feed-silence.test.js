@@ -264,7 +264,7 @@ test('site off KEEPS the captured graph and routes it at unity (live re-enable)'
   assert.equal(h.counts().createCalls, 1, 'no second createMediaElementSource, ever');
 });
 
-test('a captured context survives a stop and is closed only by destroy', async () => {
+test('a captured context survives stop and destroy: closing it would silence the element for good', async () => {
   const h = loadHook();
   await sleep(200);
   const A = new h.FakeMediaElement();
@@ -279,8 +279,9 @@ test('a captured context survives a stop and is closed only by destroy', async (
   assert.equal(A.__tnSource !== undefined, true, 'and the element keeps its source handle');
   h.control('destroy', {});
   await sleep(150);
-  assert.equal(h.contexts[0].state, 'closed', 'destroy closes the captured context');
-  assert.equal(A.__tnAttached !== true, true, 'and drops the element from the registry');
+  assert.notEqual(h.contexts[0].state, 'closed',
+    'destroy keeps the context open at the unity pass-through, never stranded silent');
+  assert.equal(A.__tnAttached !== true, true, 'and drops the element from this instance registry');
 });
 
 test('removal inside the debounce window is still detached', async () => {
@@ -300,7 +301,7 @@ test('removal inside the debounce window is still detached', async () => {
   assert.equal(B.__tnAttached, false, 'debounced removal still detached');
 });
 
-test('exclude (destroy) -> enable on a live document leaves the element unprocessed; a reload normalizes it', async () => {
+test('exclude (destroy) -> enable re-adopts the parked source and normalizes without a reload', async () => {
   const h = loadHook();
   await sleep(200);
   const A = new h.FakeMediaElement();
@@ -310,9 +311,10 @@ test('exclude (destroy) -> enable on a live document leaves the element unproces
   assert.equal(A.__tnAttached, true, 'the element is normalized while enabled');
   assert.equal(isRoutedThroughWorklet(h.edges, routeOf(h)), true, 'routed through the worklet');
 
-  h.control('destroy', {});       // exclusion/uninstall: releases everything for good
+  h.control('destroy', {});       // exclusion/uninstall: stop processing, keep the page audible
   await sleep(250);
-  assert.equal(A.__tnAttached !== true, true, 'released from our registry');
+  assert.equal(A.__tnAttached !== true, true, 'released from this instance registry');
+  assert.notEqual(h.contexts[0].state, 'closed', 'the parked context stays open at unity');
 
   h.reinject();
   h.start();
@@ -320,15 +322,17 @@ test('exclude (destroy) -> enable on a live document leaves the element unproces
   A.muted = false;
   await A.play();
   await sleep(300);
-  assert.equal(A.__tnAttached !== true, true, 'the old element is never adopted and never processed');
-  assert.equal(A.muted, false, 'and is left untouched by us');
-  assert.equal(A.__tnWebAudio, true, 'the one-source rule is recorded, not retried in a loop');
+  assert.equal(A.__tnAttached, true, 'the same element is adopted again, not stranded');
+  assert.equal(A.muted, false, 'and is never muted by us');
+  assert.notEqual(A.__tnWebAudio, true, 'it is still our source, not a page-owned one');
+  assert.equal(isRoutedThroughWorklet(h.edges, routeOf(h)), true, 'and it normalizes again through the worklet');
+  assert.equal(h.counts().createCalls, 1, 'without a second createMediaElementSource');
 
   const reloaded = loadHook();
   await sleep(200);
   const B = new reloaded.FakeMediaElement();
   await B.play();
   await sleep(300);
-  assert.equal(B.__tnAttached, true, 'a reloaded page captures and processes its element');
+  assert.equal(B.__tnAttached, true, 'a fresh document captures and processes its element');
   assert.equal(isRoutedThroughWorklet(reloaded.edges, routeOf(reloaded)), true, 'through the worklet');
 });

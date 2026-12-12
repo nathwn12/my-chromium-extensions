@@ -10,7 +10,7 @@
     },
     "packages/audio-normalizer": {
       "name": "audio-normalizer",
-      "version": "5.9.12",
+      "version": "5.11.0",
       "devDependencies": {
         "@types/chrome": "~0.3.8",
         "typescript": "^7.0.2",
@@ -22,11 +22,11 @@
     },
     "packages/presence-suite": {
       "name": "presence-suite",
-      "version": "1.4.16",
+      "version": "1.4.17",
     },
     "packages/slowed-reverb": {
       "name": "slowed-reverb",
-      "version": "1.4.13",
+      "version": "1.4.14",
       "devDependencies": {
         "eslint": "^10.15.0",
         "globals": "^17.13.0",

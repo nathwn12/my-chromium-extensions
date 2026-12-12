@@ -957,6 +957,8 @@ function parseWorkletConstants(source) {
   const tpGuardDb = num('TP_DETECTOR_GUARD_DB');
   return {
     targetDefault: num('TARGET_LUFS_DEFAULT'),
+    targetMinDb: num('TARGET_LUFS_MIN'),
+    targetMaxDb: num('TARGET_LUFS_MAX'),
     maxBoostDb: num('MAX_BOOST_DB'),
     maxCutDb: num('MAX_CUT_DB'),
     tpMarginDb,
@@ -1647,13 +1649,31 @@ function main() {
       });
     }
     const oracleTailT = (ff.present && tailPathT) ? runOracle(tailPathT) : { integratedLufs: NaN, lraLu: NaN, truePeakDbTp: NaN, command: 'n/a', exit: null, rawStderr: '' };
-    const clT = checkClosedLoop(oracleTailT.integratedLufs, TARGET_PROBE_LUFS, settleT.settled, settleT.tailSeconds);
-    let verdictT = clT.verdict;
+    const clampedProbe = Math.max(wc.targetMinDb, Math.min(wc.targetMaxDb, TARGET_PROBE_LUFS));
+    const clT = checkClosedLoop(oracleTailT.integratedLufs, clampedProbe, settleT.settled, settleT.tailSeconds);
+    const inRangeTarget = -20;
+    const rIn = renderThroughWorklet(Proc48, tPlanar[0], { targetLufs: inRangeTarget });
+    const settleIn = analyzeSettle(rIn.gainTrace);
+    const tailStartIn = Math.min(settleIn.settleQuantum * BLOCK, rIn.outL.length);
+    const tailIn = rIn.outL.subarray(tailStartIn);
+    let tailInLufs = NaN;
+    if (ff.present && tailIn.length >= Math.round(0.4 * SR)) {
+      const tailPathIn = path.join(OUT_DIR, `${tBase}.inrange.tail.wav`);
+      writeWavFloat32(tailPathIn, tailIn);
+      tailInLufs = runOracle(tailPathIn).integratedLufs;
+    }
+    const clIn = checkClosedLoop(tailInLufs, inRangeTarget, settleIn.settled, settleIn.tailSeconds);
+    let verdictT = (clT.verdict === 'FAIL' || clIn.verdict === 'FAIL') ? 'FAIL' : (clT.verdict === 'UNTESTED' || clIn.verdict === 'UNTESTED' ? 'UNTESTED' : 'PASS');
     if (!ff.present && verdictT === 'FAIL') verdictT = 'UNTESTED';
-    const stuckAt18 = checkClosedLoop(EFFECTIVE_TARGET, TARGET_PROBE_LUFS, true, 12);
+    const stuckAt18 = checkClosedLoop(EFFECTIVE_TARGET, clampedProbe, true, 12);
     targetRow = {
       fixture: tKey,
       probeTarget: TARGET_PROBE_LUFS,
+      clampedProbe,
+      inRangeTarget,
+      inRangeTailLufs: tailInLufs,
+      inRangeDelta: clIn.delta,
+      inRangeVerdict: clIn.verdict,
       settled: settleT.settled,
       tailSeconds: settleT.tailSeconds,
       tailLufs: oracleTailT.integratedLufs,
@@ -2767,7 +2787,7 @@ function main() {
   console.log('');
   console.log('MESSAGES (set-target-lufs + reset-meter):');
   if (targetRow) {
-    console.log(`set-target-lufs: fixture ${targetRow.fixture} probe target ${fmt(targetRow.probeTarget)} LUFS | tail ${fmt(targetRow.tailLufs)} LUFS | delta ${fmt(targetRow.delta)} LU | settled=${targetRow.settled} tail ${fmt(targetRow.tailSeconds)} s | verdict ${targetRow.verdict} (stuck-at-default would report ${targetRow.stuckCheck})`);
+    console.log(`set-target-lufs: fixture ${targetRow.fixture} probe target ${fmt(targetRow.probeTarget)} LUFS clamped-to ${fmt(targetRow.clampedProbe)} LUFS | tail ${fmt(targetRow.tailLufs)} LUFS | delta ${fmt(targetRow.delta)} LU | in-range ${fmt(targetRow.inRangeTarget)} LUFS tail ${fmt(targetRow.inRangeTailLufs)} LUFS delta ${fmt(targetRow.inRangeDelta)} LU verdict ${targetRow.inRangeVerdict} | settled=${targetRow.settled} tail ${fmt(targetRow.tailSeconds)} s | verdict ${targetRow.verdict} (stuck-at-default would report ${targetRow.stuckCheck})`);
   }
   if (resetRow) {
     console.log(`reset-meter: pre warm=${resetRow.preWarm} integrated=${fmt(resetRow.preIntegrated)} LUFS | post warm=${resetRow.postWarm} integrated=${fmt(resetRow.postIntegrated)} | re-acquired warm=${resetRow.reacqWarm} integrated=${fmt(resetRow.reacqIntegrated)} LUFS | cleared=${resetRow.cleared} reacquired=${resetRow.reacquired} | verdict ${resetRow.verdict}`);

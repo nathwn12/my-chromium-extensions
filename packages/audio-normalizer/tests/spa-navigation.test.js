@@ -196,3 +196,18 @@ test('dispose restores the page history wrapper', async () => {
   await sleep(40);
   assert.equal(w.mainHistory.pushState, original, 'dispose leaves the page history untouched');
 });
+
+test('MAIN replaceState query-only churn drives the content script', async () => {
+  const w = createWorld();
+  await sleep(80);
+  w.main.__tnHookV6('start', { gainDb: 0, workletUrl: WORKLET_URL });
+  await sleep(80);
+  const before = countSync(w.runtimeCalls);
+  const result = w.mainHistory.replaceState({ x: 2 }, '', '/watch?v=9&list=wl');
+  assert.equal(result, 'page-replace-result', 'the page keeps the original replace return value');
+  await sleep(80);
+  assert.ok(w.hrefHolder.value.includes('v=9'), 'query-only URL changed');
+  assert.ok(w.signals.some((m) => m && m.channel === 'tab-normalizer-v5' && m.type === 'tn-spa-navigation'),
+    'replaceState emitted the navigation signal');
+  assert.ok(countSync(w.runtimeCalls) > before, 'content script synced on query-only churn');
+});

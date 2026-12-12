@@ -2,7 +2,7 @@
 
 ## Ready
 
-- Extension name matches listing: `Audio Normalizer`
+- Extension name matches listing: `Audio Suite`
 - Icons present: 16, 32, 48, 128
 - No remote code loading
 - Audio processing stays local

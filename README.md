@@ -28,7 +28,7 @@ Three listed Chromium extensions, loaded unpacked from the repository for develo
 
 The native host is now one source under `packages/native-core` instead of drifting per-extension copies, gated against divergence. Details per listed package:
 
-- **Audio Normalizer** — follows URL changes at once, polls the popup less, and recovers from device interruptions and worker restarts. [Changelog](packages/audio-normalizer/CHANGELOG.md)
+- **Audio Suite** — follows URL changes at once, offers per-site output trim, loudness target and limiter ceiling sliders, and recovers from device interruptions and worker restarts. [Changelog](packages/audio-normalizer/CHANGELOG.md)
 - **Slowed Reverb** — zero reverb costs nothing, and miniplayer or Picture-in-Picture keeps the song and its saved sections. [Changelog](packages/slowed-reverb/CHANGELOG.md)
 - **Presence Suite** — stays within Discord's frame budget, saved application IDs work, and a worker restart keeps the card. [Changelog](packages/presence-suite/CHANGELOG.md)
 
@@ -52,7 +52,7 @@ The presence extension also needs a native messaging host, registered once. From
 
 | Extension | What it does | Version |
 | --- | --- | --- |
-| [<img src="packages/audio-normalizer/icons/icon24.png" width="16" height="16" alt=""> Audio Normalizer](packages/audio-normalizer) | Brings every site you switch on to one target loudness through a local audio graph. | [manifest](packages/audio-normalizer/manifest.json) |
+| [<img src="packages/audio-normalizer/icons/icon24.png" width="16" height="16" alt=""> Audio Suite](packages/audio-normalizer) | Brings every site you switch on to one target loudness through a local audio graph. | [manifest](packages/audio-normalizer/manifest.json) |
 | [<img src="packages/slowed-reverb/icons/icon24.png" width="16" height="16" alt=""> Slowed Reverb](packages/slowed-reverb) | Slows YouTube Music playback and adds plate reverb in a local audio graph. | [manifest](packages/slowed-reverb/manifest.json) |
 | [<img src="packages/presence-suite/icons/icon24.png" width="16" height="16" alt=""> Presence Suite](packages/presence-suite) | Publishes YouTube Music and Crunchyroll as Discord rich presence through one native host and per-site switches. | [manifest](packages/presence-suite/manifest.json) |
 
@@ -60,14 +60,14 @@ Presence Suite is the only presence extension listed here: both sites, one host,
 
 Then, per extension:
 
-- **Audio Normalizer** — open a page that plays audio, click the icon and switch Active on for that site.
+- **Audio Suite** — open a page that plays audio, click the icon and switch Active on for that site.
 - **Slowed Reverb** — start a track on YouTube Music, then click the icon.
 - **Presence Suite (YouTube Music)** — with Discord desktop running, open YouTube Music; both sources start on, and the popup has one switch per site. Turn the Crunchyroll switch off to report YouTube Music only. See the [Presence Suite guide](packages/presence-suite/README.md).
 - **Presence Suite (Crunchyroll)** — open an episode on Crunchyroll; the same popup lists the Watching side. Settings, timing and the full contract are in the [Presence Suite guide](packages/presence-suite/README.md).
 
 ## Configure it
 
-- **Audio Normalizer** — one gain slider (-12 to +12 dB), a Reset button that zeroes the gain for the site and leaves the switch on, plus a per-site exclude button; the setting is per site.
+- **Audio Suite** — three sliders (output trim -12 to +12 dB, loudness target -23 to -11 LUFS, limiter ceiling -6 to -0.5 dB), a Reset button that zeroes the trim and restores the -16 LUFS / -1.0 dB defaults while leaving the switch on, plus a per-site exclude button; settings are per site.
 - **Slowed Reverb** — speed runs 0.60x to 1.30x, the range set by the speed slider's `min` and `max` in [popup.html](packages/slowed-reverb/popup.html); [shared.js](packages/slowed-reverb/shared.js) rejects anything outside it. Reverb runs 0 to 100 percent.
 - **Native hosts** — `install-host.mjs` writes the registration for the presence extension. `--check` verifies it without writing. Re-run the installer after a host update.
 - **Wiring check** — `node scripts/verify-integration.mjs` reads the tree and installs nothing.

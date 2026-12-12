@@ -1,4 +1,4 @@
-/* Audio Normalizer popup: accent override + package-specific rules. */
+/* Audio Suite popup: accent override + package-specific rules. */
 :root {
   --accent: light-dark(#A85E12, #F0A63C);
 }
@@ -16,9 +16,18 @@
   color: var(--muted);
 }
 
-#gain-value {
+#gain-value,
+#meter-readout {
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+}
+
+#meter-readout {
+  white-space: nowrap;
+}
+
+.gain:has(#meter-readout) {
+  display: none;
 }
 
 footer {

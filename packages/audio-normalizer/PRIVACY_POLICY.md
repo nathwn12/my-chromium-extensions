@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Audio Normalizer processes audio locally in the browser.
+Audio Suite processes audio locally in the browser.
 
 ## Data Collection
 

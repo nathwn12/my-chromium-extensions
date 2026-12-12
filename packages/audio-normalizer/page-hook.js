@@ -231,18 +231,31 @@
   }
   /** @type {string} */
   let pinnedWorkletOrigin = '';
-  /** @param {unknown} value */
-  function isValidWorkletUrl(value) {
-    if (typeof value !== 'string' || !pinnedWorkletOrigin) return false;
+  /**
+   * Strict shape check: chrome-extension scheme and the exact worklet path.
+   * Returns the origin, or '' when the candidate is not a worklet URL at all.
+   * @param {unknown} value
+   */
+  function workletUrlOrigin(value) {
+    if (typeof value !== 'string') return '';
     /** @type {URL | null} */
     let parsed = null;
     try {
       parsed = new URL(value);
     } catch {
-      return false;
+      return '';
     }
-    return parsed.origin === pinnedWorkletOrigin
-      && parsed.pathname === WORKLET_SUFFIX;
+    if (parsed.protocol !== 'chrome-extension:') return '';
+    if (parsed.pathname !== WORKLET_SUFFIX) return '';
+    return parsed.origin;
+  }
+
+  /** @param {unknown} value */
+  function isValidWorkletUrl(value) {
+    const origin = workletUrlOrigin(value);
+    if (!origin) return false;
+    if (!pinnedWorkletOrigin) return true;
+    return origin === pinnedWorkletOrigin;
   }
   function readWorkletUrlAttribute() {
     /** @type {string | null} */
@@ -269,25 +282,39 @@
   /** @type {string|null} */
   let WORKLET_URL = null;
   /**
-   * Resolve the worklet URL: START payload first, stored value next,
-   * pending-start DOM fallback last. Returns null when none validates —
-   * the caller fails closed with a status error.
+   * Resolve the worklet URL: START payload first, stored value next, the
+   * pending-start DOM attribute re-read from disk last. Any candidate that
+   * passes the strict shape check pins the document's extension origin, so a
+   * hook that loaded before the content script wrote the attribute (or after an
+   * earlier instance consumed it) recovers instead of failing closed forever.
    * @param {unknown} candidate
    */
   function ensureWorkletUrl(candidate) {
-    if (isValidWorkletUrl(candidate)) {
-      WORKLET_URL = /** @type {string} */ (candidate);
+    /** @param {unknown} value @returns {string | null} */
+    const accept = (value) => {
+      if (!isValidWorkletUrl(value)) return null;
+      WORKLET_URL = /** @type {string} */ (value);
+      if (!pinnedWorkletOrigin) {
+        pinnedWorkletOrigin = workletUrlOrigin(value);
+        emitDebug({ type: 'worklet.pin', pinned: Boolean(pinnedWorkletOrigin) });
+      }
       return WORKLET_URL;
-    }
-    if (isValidWorkletUrl(WORKLET_URL)) return WORKLET_URL;
-    if (isValidWorkletUrl(pendingWorkletUrlFallback)) {
-      WORKLET_URL = pendingWorkletUrlFallback;
-      return WORKLET_URL;
-    }
-    return null;
+    };
+    // Without a pinned origin the START payload is not trusted on its own: the
+    // content-script-written attribute establishes the pin, and the payload
+    // must then name that same origin. A hook that loaded before the attribute
+    // was written recovers here instead of failing closed for the document.
+    if (!pinnedWorkletOrigin && !accept(readWorkletUrlAttribute())) return null;
+    const fromCandidate = accept(candidate);
+    if (fromCandidate) return fromCandidate;
+    return accept(WORKLET_URL);
   }
   const MIN_GAIN_DB = -12;
   const MAX_GAIN_DB = 12;
+  const MIN_TARGET_LUFS = -23;
+  const MAX_TARGET_LUFS = -11;
+  const MIN_CEILING_DB = -6;
+  const MAX_CEILING_DB = -0.5;
 
   console.log('[hook] loaded, worklet:', WORKLET_URL);
 
@@ -323,7 +350,26 @@
   let workletFailureReported = false;
 
   const elementProgramGenerations = new WeakMap();
-  const elementSources = new WeakMap();
+  // One registry for every instance in this document: an element's single
+  // MediaElementAudioSourceNode survives a destroy/re-inject, and a later
+  // instance adopts the node instead of calling createMediaElementSource again
+  // (which throws) or leaving the element silent forever.
+  const elementSources = (() => {
+    const existingScopes = /** @type {any} */ (globalThis);
+    if (existingScopes.__tnElementSources instanceof WeakMap) return existingScopes.__tnElementSources;
+    const created = new WeakMap();
+    try { existingScopes.__tnElementSources = created; } catch {}
+    return created;
+  })();
+  /** @type {Map<any, string>} */
+  const unprocessedReasons = new Map();
+  /** @type {Set<any>} */
+  const suspendedElements = new Set();
+  /** @type {Set<any>} */
+  const blockedCaptureElements = new Set();
+  /** @type {IntersectionObserver | null} */
+  let visibilityObserver = null;
+  let noPinFailures = 0;
   let currentProgramGeneration = 0;
   let activeProgramElement = null;
   const activeProgramElements = new Set();
@@ -331,7 +377,7 @@
   /** @type {ReturnType<typeof trackTimeout> | null} */
   let programSwitchTimer = null;
 
-  /** @type {{ active: boolean, observer: (MutationObserver|null), recovering: boolean, internalWiring: boolean, creatingContext: boolean, gainDb: number, lastError: string, stopped: boolean, debugMode: boolean }} */
+  /** @type {{ active: boolean, observer: (MutationObserver|null), recovering: boolean, internalWiring: boolean, creatingContext: boolean, gainDb: number, targetLufs: number, ceilingDb: number, lastError: string, stopped: boolean, debugMode: boolean }} */
   const state = {
     active: false,
     observer: null,
@@ -339,10 +385,16 @@
     internalWiring: false,
     creatingContext: false,
     gainDb: 0,
+    targetLufs: -16,
+    ceilingDb: -1,
     lastError: '',
     stopped: false,
     debugMode: false,
   };
+
+  /** @type {null | { integratedLufs: number|null, shortTermLufs: number|null, momentaryLufs: number|null, truePeakDb: number|null, appliedGainDb: number|null, normGainDb: number|null, userTrimDb: number|null, targetLufs: number|null, ceilingDb: number|null, mode: string, warm: boolean, at: number }} */
+  let latestMeter = null;
+  let meteringOn = false;
 
   if (globalThis.__tabNormalizerFrameGate?.excluded === true) {
     return;
@@ -385,6 +437,14 @@
       setGain(payload && payload.gainDb);
       return status();
     }
+    if (action === 'setTargetLufs') {
+      setTargetLufs(payload && payload.targetLufs);
+      return status();
+    }
+    if (action === 'setCeilingDb') {
+      setCeilingDb(payload && payload.ceilingDb);
+      return status();
+    }
     if (action === 'setDebug') {
       state.debugMode = Boolean(payload && payload.debug);
       return status();
@@ -411,7 +471,7 @@
       stop();
     } catch {}
     try {
-      releaseSessions();
+      parkSessionsForPassthrough();
     } catch {}
     try {
       untrackListeners();
@@ -420,6 +480,47 @@
       restorePatchedPrototypes();
     } catch {}
     removeControlSurface();
+  }
+
+  /**
+   * destroy/uninstall teardown: stop processing, never strand the page.
+   *
+   * Each captured source stays wired to its session's unity path
+   * (input -> output -> destination) and its context stays open. Closing the
+   * context or disconnecting the source would silence the element for the rest
+   * of the document's life, because the one MediaElementAudioSourceNode it is
+   * allowed cannot be re-created. The graphs are released from this instance so
+   * a later instance can adopt the source and process again without a reload.
+   */
+  function parkSessionsForPassthrough() {
+    for (const session of Array.from(sessions)) {
+      try {
+        for (const mediaElement of Array.from(session.mediaElements || [])) {
+          try {
+            mediaElement.__tnAttached = false;
+            mediaElement.__tnProgramWatched = false;
+          } catch {}
+          try { session.mediaElements.delete(mediaElement); } catch {}
+        }
+        try { session.sources.clear(); } catch {}
+      } catch {}
+      try { sessions.delete(session); } catch {}
+      try {
+        if (contextSessions.get(session.context) === session) contextSessions.delete(session.context);
+      } catch {}
+      try {
+        if (mediaSessions.get(document) === session) mediaSessions.delete(document);
+      } catch {}
+    }
+    try { deferredCaptureElements.clear(); } catch {}
+    try { suspendedElements.clear(); } catch {}
+    try { blockedCaptureElements.clear(); } catch {}
+    try {
+      if (visibilityObserver) {
+        visibilityObserver.disconnect();
+        visibilityObserver = null;
+      }
+    } catch {}
   }
 
   /**
@@ -472,6 +573,33 @@
     } catch {}
   }
 
+  /**
+   * Per-element reason codes, additive to the unprocessed count so existing
+   * consumers keep working: page-owned, cors-preflight (cross-origin without
+   * CORS approval), drm (EME, never captured), unsupported (unclassifiable
+   * source), suspended (waiting on a running context), noPin (worklet URL
+   * could not be validated).
+   */
+  function unprocessedBreakdown() {
+    /** @type {{ pageOwned: number, corsPreflight: number, drm: number, unsupported: number, suspended: number, noPin: number }} */
+    const out = { pageOwned: 0, corsPreflight: 0, drm: 0, unsupported: 0, suspended: suspendedElements.size, noPin: noPinFailures };
+    for (const reason of unprocessedReasons.values()) {
+      if (reason === 'page-owned') out.pageOwned += 1;
+      else if (reason === 'cors-preflight') out.corsPreflight += 1;
+      else if (reason === 'drm') out.drm += 1;
+      else if (reason === 'unsupported') out.unsupported += 1;
+    }
+    return out;
+  }
+
+  function currentContextState() {
+    for (const session of sessions) {
+      if (session.kind !== 'media') continue;
+      try { return String(session.context.state); } catch { return 'unknown'; }
+    }
+    return 'none';
+  }
+
   function status() {
     return {
       ok: true,
@@ -479,8 +607,14 @@
       active: isHookActive(),
       processing: isHookProcessing(),
       gainDb: state.gainDb,
+      targetLufs: state.targetLufs,
+      ceilingDb: state.ceilingDb,
       error: state.lastError,
       unprocessed: unmanagedMediaElements.size,
+      reasons: unprocessedBreakdown(),
+      contextState: currentContextState(),
+      workletPinned: Boolean(pinnedWorkletOrigin),
+      meter: state.active ? latestMeter : null,
     };
   }
 
@@ -500,6 +634,34 @@
 
   globalThis.__tnHookV6 = tnDispatch;
   globalThis.__tnDisposeV6 = dispose;
+
+  // Load-time patches (document_start), not START-time. The page builds its
+  // own MediaElementSourceNode and its shadow roots before the user's first
+  // toggle; a prototype patched only at START would have missed that ownership
+  // and the element would be captured into silence. Every wrapper below is
+  // inert while the hook is inactive, so this costs the page nothing.
+  installLoadTimePatches();
+
+  function installLoadTimePatches() {
+    try { patchCreateMediaElementSource(); } catch {}
+    try { patchAttachShadow(); } catch {}
+    try { patchPlay(); } catch {}
+  }
+
+  /**
+   * Record why an element stays unprocessed. Nothing is muted and nothing is
+   * retried: the element keeps playing at its native level.
+   * @param {any} mediaElement
+   * @param {string} reason
+   */
+  function markUnprocessed(mediaElement, reason) {
+    if (!mediaElement) return;
+    unprocessedReasons.set(mediaElement, reason);
+    unmanagedMediaElements.add(mediaElement);
+    try { mediaElement.__tnUnprocessedReason = reason; } catch {}
+    emitDebug({ type: 'capture.skip', reason });
+  }
+
 
   function bindLifecycleListeners() {
     trackListener(document, 'visibilitychange', handleLifecycleEvent);
@@ -526,23 +688,28 @@
   }
 
   /**
-   * @param {{ gainDb?: number, workletUrl?: unknown, debug?: unknown }|null} [nextState]
+   * @param {{ gainDb?: number, targetLufs?: number, ceilingDb?: number, workletUrl?: unknown, debug?: unknown }|null} [nextState]
    */
   function start(nextState = null) {
     const wasActive = state.active;
     state.stopped = false;
     if (nextState && typeof nextState === 'object') {
       state.gainDb = normalizeGainDb(nextState.gainDb);
+      if (Object.prototype.hasOwnProperty.call(nextState, 'targetLufs')) state.targetLufs = normalizeTargetLufs(nextState.targetLufs);
+      if (Object.prototype.hasOwnProperty.call(nextState, 'ceilingDb')) state.ceilingDb = normalizeCeilingDb(nextState.ceilingDb);
       state.debugMode = Boolean(nextState.debug);
     }
     const resolvedUrl = ensureWorkletUrl(
       nextState && typeof nextState === 'object' ? nextState.workletUrl : null,
     );
     if (!resolvedUrl) {
+      noPinFailures += 1;
       setError('Invalid worklet URL: expected a chrome-extension:// URL ending in /audio/normalizer-worklet.js.');
       return;
     }
+    noPinFailures = 0;
     state.active = true;
+    meteringOn = true;
     state.gainDb = normalizeGainDb(state.gainDb);
     state.lastError = '';
     armGestureListeners();
@@ -555,6 +722,7 @@
     if (wasActive) {
       routeSessions();
       updateSessionGains();
+      updateSessionMetering();
       reportStatus('HOOK_STATUS');
       return;
     }
@@ -587,9 +755,24 @@
     reportStatus('HOOK_STATUS');
   }
 
+  function setTargetLufs(targetLufs) {
+    state.targetLufs = normalizeTargetLufs(targetLufs);
+    updateSessionKnobs();
+    reportStatus('HOOK_STATUS');
+  }
+
+  function setCeilingDb(ceilingDb) {
+    state.ceilingDb = normalizeCeilingDb(ceilingDb);
+    updateSessionKnobs();
+    reportStatus('HOOK_STATUS');
+  }
+
   function stop() {
     if (!state.active) return;
     state.active = false;
+    meteringOn = false;
+    latestMeter = null;
+    updateSessionMetering();
     state.stopped = true;
     disarmGestureListeners();
     releaseGestureWaiters();
@@ -611,6 +794,10 @@
     if (state.observer) {
       state.observer.disconnect();
       state.observer = null;
+    }
+    if (visibilityObserver) {
+      try { visibilityObserver.disconnect(); } catch {}
+      visibilityObserver = null;
     }
 
     for (const session of Array.from(sessions)) {
@@ -880,7 +1067,11 @@
     AudioContext.prototype.__tnMediaSource = true;
 
     AudioContext.prototype.createMediaElementSource = function (el) {
-      if (el && !state.internalWiring) el.__tnWebAudio = true;
+      const pageOwned = Boolean(el) && !state.internalWiring;
+      if (pageOwned) {
+        el.__tnWebAudio = true;
+        markUnprocessed(el, 'page-owned');
+      }
       return originalCreateMediaElementSource.call(this, el);
     };
   }
@@ -901,25 +1092,57 @@
       observerTimer = null;
       const batch = pendingBatches.slice(0, MAX_MUTATIONS_PER_FLUSH);
       pendingBatches = pendingBatches.slice(batch.length);
+      const seenAttach = new Set();
+      const queueAttach = (el) => {
+        if (!el || seenAttach.has(el)) return;
+        seenAttach.add(el);
+        void attachMediaElement(el);
+      };
+      const scannedClassRoots = new Set();
+      const seenDetach = new Set();
+      const scannedRemovedRoots = new Set();
       for (const m of batch) {
+        if (m && m.type === 'attributes') {
+          const target = m.target;
+          if (!(target instanceof Element)) continue;
+          if (isMediaElement(target)) {
+            if (state.active) queueAttach(target);
+            if (m.attributeName === 'src') noteItemBoundary(target, 'attribute');
+            continue;
+          }
+          if (m.attributeName !== 'class') continue;
+          if (scannedClassRoots.has(target)) continue;
+          scannedClassRoots.add(target);
+          for (const media of target.querySelectorAll?.('audio, video') ?? []) {
+            if (state.active) queueAttach(media);
+          }
+          continue;
+        }
         for (const node of m.removedNodes ?? []) {
           try {
             if (!(node instanceof Element)) continue;
-            if (isMediaElement(node)) {
-              detachMediaElement(node);
-            }
-            for (const media of node.querySelectorAll?.('audio, video') ?? []) {
-              detachMediaElement(media);
+            if (!scannedRemovedRoots.has(node)) {
+              scannedRemovedRoots.add(node);
+              if (isMediaElement(node) && !seenDetach.has(node)) {
+                seenDetach.add(node);
+                detachMediaElement(node);
+              }
+              for (const media of node.querySelectorAll?.('audio, video') ?? []) {
+                if (seenDetach.has(media)) continue;
+                seenDetach.add(media);
+                detachMediaElement(media);
+              }
+              if (node.shadowRoot) detachShadowMedia(node.shadowRoot, new Set());
             }
           } catch {}
         }
         for (const node of m.addedNodes) {
           if (!(node instanceof Element)) continue;
           if (isMediaElement(node)) {
-            void attachMediaElement(node);
+            queueAttach(node);
           }
           for (const media of node.querySelectorAll?.('audio, video') ?? []) {
-            void attachMediaElement(media);
+            queueAttach(media);
           }
           try {
             if (node.shadowRoot) observeShadowRoot(node.shadowRoot);
@@ -942,6 +1165,8 @@
     state.observer.observe(document.documentElement || document, {
       childList: true,
       subtree: true,
+      attributes: true,
+      attributeFilter: ['src', 'poster', 'class'],
     });
     scanShadowRoots();
   }
@@ -949,9 +1174,15 @@
   /** @param {any} root */
   function observeShadowRoot(root) {
     if (!root) return;
+    if (state.observer && /** @type {any} */ (root).__tnObserver === state.observer) return;
     if (state.observer && /** @type {any} */ (root).__tnObserver !== state.observer) {
       try {
-        state.observer.observe(root, { childList: true, subtree: true });
+        state.observer.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['src', 'poster', 'class'],
+        });
         /** @type {any} */ (root).__tnObserved = true;
         /** @type {any} */ (root).__tnObserver = state.observer;
       } catch {}
@@ -966,11 +1197,29 @@
     } catch {}
   }
 
+  /** @type {any} */
+  let shadowScanObserver = null;
   function scanShadowRoots() {
+    if (state.observer && shadowScanObserver === state.observer) return;
+    shadowScanObserver = state.observer;
     try {
       const hosts = document.querySelectorAll?.('*') ?? [];
       for (const el of hosts) {
         if (el.shadowRoot) observeShadowRoot(el.shadowRoot);
+      }
+    } catch {}
+  }
+
+  /** @param {any} root @param {Set<any>} seen */
+  function detachShadowMedia(root, seen) {
+    if (!root || seen.has(root)) return;
+    seen.add(root);
+    try {
+      for (const media of root.querySelectorAll?.('audio, video') ?? []) {
+        detachMediaElement(media);
+      }
+      for (const el of root.querySelectorAll?.('*') ?? []) {
+        if (el && el.shadowRoot) detachShadowMedia(el.shadowRoot, seen);
       }
     } catch {}
   }
@@ -1236,6 +1485,8 @@
         channelInterpretation: 'speakers',
       });
 
+      workletNode.port.onmessage = (event) => noteMeterMessage(event);
+
       workletNode.onprocessorerror = (e) => {
         console.error('[hook] worklet processor error:', e);
         emitDebug({ type: 'worklet.fail' });
@@ -1366,6 +1617,23 @@
     try {
       session.workletNode.port.postMessage({ type: 'set-gain-db', gainDb: state.gainDb });
     } catch {}
+    postSessionKnobs(session);
+  }
+
+  function postSessionKnobs(session) {
+    if (!session?.workletNode) return;
+    try {
+      session.workletNode.port.postMessage({ type: 'set-target-lufs', targetLufs: state.targetLufs });
+    } catch {}
+    try {
+      session.workletNode.port.postMessage({ type: 'set-ceiling-db', ceilingDb: state.ceilingDb });
+    } catch {}
+  }
+
+  function updateSessionKnobs() {
+    for (const session of sessions) {
+      postSessionKnobs(session);
+    }
   }
 
   function notifySessionStart(session) {
@@ -1373,7 +1641,55 @@
     try {
       session.workletNode.port.postMessage({ type: 'start-normalizing' });
     } catch {}
+    setSessionMetering(session, meteringOn);
     flushPendingProgramReset(session);
+  }
+
+  /**
+   * Metering is read-only: the port subscription never touches a sample.
+   * @param {any} session
+   * @param {boolean} enabled
+   */
+  function setSessionMetering(session, enabled) {
+    if (!session?.workletNode) return;
+    try {
+      session.workletNode.port.postMessage({ type: 'set-metering', enabled: enabled === true });
+    } catch {}
+  }
+
+  function updateSessionMetering() {
+    for (const session of sessions) setSessionMetering(session, meteringOn);
+  }
+
+  /** @param {any} value */
+  function finiteOrNull(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  /** @param {any} data */
+  function normalizeMeter(data) {
+    if (!data || data.type !== 'meter') return null;
+    return {
+      integratedLufs: finiteOrNull(data.integratedLufs),
+      shortTermLufs: finiteOrNull(data.shortTermLufs),
+      momentaryLufs: finiteOrNull(data.momentaryLufs),
+      truePeakDb: finiteOrNull(data.truePeakDb),
+      appliedGainDb: finiteOrNull(data.appliedGainDb),
+      normGainDb: finiteOrNull(data.normGainDb),
+      userTrimDb: finiteOrNull(data.userTrimDb),
+      targetLufs: finiteOrNull(data.targetLufs),
+      ceilingDb: finiteOrNull(data.ceilingDb),
+      mode: data.mode === 'level' ? 'level' : 'normalize',
+      warm: data.warm === true,
+      at: Date.now(),
+    };
+  }
+
+  /** @param {any} event */
+  function noteMeterMessage(event) {
+    const meter = normalizeMeter(event && event.data);
+    if (!meter) return;
+    latestMeter = meter;
   }
 
   /** @param {any} mediaElement */
@@ -1381,9 +1697,10 @@
     if (!mediaElement || mediaElement.__tnProgramWatched) return;
     mediaElement.__tnProgramWatched = true;
     try {
-      trackElementListener(mediaElement, 'loadstart', () => markProgramDirty(mediaElement));
+      trackElementListener(mediaElement, 'loadstart', () => noteItemBoundary(mediaElement, 'loadstart'));
       trackElementListener(mediaElement, 'emptied', () => {
         markProgramDirty(mediaElement);
+        noteItemBoundary(mediaElement, 'emptied');
         activeProgramElements.delete(mediaElement);
         detachMediaElement(mediaElement);
       });
@@ -1400,7 +1717,110 @@
         if (activeProgramElements.size === 0) flushPendingProgramSwitch();
       });
       trackElementListener(mediaElement, 'play', () => handlePlaybackSignal(mediaElement));
-      trackElementListener(mediaElement, 'playing', () => handlePlaybackSignal(mediaElement));
+      trackElementListener(mediaElement, 'playing', () => {
+        captureTrigger(mediaElement);
+        handlePlaybackSignal(mediaElement);
+      });
+      // Event-driven capture triggers. `playing` is what an autoplay start
+      // fires without ever calling play(); `canplay`/`loadedmetadata` cover a
+      // source that arrives after the element; `timeupdate` catches a feed
+      // rewind on a reused element whose src never changes.
+      trackElementListener(mediaElement, 'canplay', () => captureTrigger(mediaElement));
+      trackElementListener(mediaElement, 'loadedmetadata', () => {
+        captureTrigger(mediaElement);
+        noteItemBoundary(mediaElement, 'metadata');
+      });
+      trackElementListener(mediaElement, 'timeupdate', () => maybeRewindBoundary(mediaElement));
+    } catch {}
+    observeVisibility(mediaElement);
+  }
+
+  /** @param {any} mediaElement */
+  function captureTrigger(mediaElement) {
+    if (!state.active || !mediaElement || mediaElement.__tnAttached) return;
+    void attachMediaElement(mediaElement);
+  }
+
+  /**
+   * A reused feed element rewinds to ~0 s when the next item starts while its
+   * src (a MediaSource blob URL) stays identical. That rewind is the only
+   * signal available for the item boundary, so it mints a reset — once per
+   * playback, and never for the initial start.
+   * @param {any} mediaElement
+   */
+  function maybeRewindBoundary(mediaElement) {
+    if (!mediaElement || !state.active) return;
+    let time = 0;
+    try { time = Number(mediaElement.currentTime) || 0; } catch { return; }
+    if (time > 1) {
+      mediaElement.__tnProgressed = true;
+      return;
+    }
+    if (mediaElement.__tnProgressed !== true || time > 0.25) return;
+    mediaElement.__tnProgressed = false;
+    noteItemBoundary(mediaElement, 'rewind');
+  }
+
+  /** @param {any} mediaElement */
+  function itemKey(mediaElement) {
+    try {
+      return String(mediaElement.currentSrc || mediaElement.src || '');
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Mint a reset for a new item on this element. Only the element that owns the
+   * program resets while other programs are playing, so overlapping players
+   * keep one window (SPEC_FEED F1).
+   * @param {any} mediaElement
+   * @param {string} [cause]
+   */
+  function noteItemBoundary(mediaElement, cause) {
+    if (!mediaElement) return;
+    markProgramDirty(mediaElement);
+    const key = itemKey(mediaElement);
+    const changed = key !== mediaElement.__tnItemKey;
+    mediaElement.__tnItemKey = key;
+    if (!changed) {
+      if (cause === 'attribute' || cause === 'rewind') return;
+      if (cause === 'visibility' && activeProgramElement === mediaElement) return;
+    }
+    requestProgramReset(mediaElement);
+  }
+
+  /** @param {any} mediaElement */
+  function requestProgramReset(mediaElement) {
+    if (!state.active || !mediaElement) return;
+    if (pendingProgramSwitch) return;
+    if (!activeProgramElements.has(mediaElement) && activeProgramElements.size > 0) return;
+    try { mediaElement.__tnPlaying = true; } catch {}
+    mediaElement.__tnProgramDirty = false;
+    activeProgramElements.add(mediaElement);
+    activeProgramElement = mediaElement;
+    currentProgramGeneration += 1;
+    broadcastProgramReset(currentProgramGeneration);
+  }
+
+  /** @param {any} mediaElement */
+  function observeVisibility(mediaElement) {
+    if (typeof IntersectionObserver !== 'function') return;
+    if (!mediaElement || (mediaElement.__tnVisibilityWatched && visibilityObserver)) return;
+    try {
+      if (!visibilityObserver) {
+        visibilityObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries || []) {
+            if (!entry || !entry.isIntersecting) continue;
+            const el = entry.target;
+            if (!isMediaElement(el)) continue;
+            if (state.active) void attachMediaElement(el);
+            noteItemBoundary(el, 'visibility');
+          }
+        }, { threshold: 0.25 });
+      }
+      visibilityObserver.observe(mediaElement);
+      mediaElement.__tnVisibilityWatched = true;
     } catch {}
   }
 
@@ -1575,9 +1995,39 @@
   /** @param {any} mediaElement */
   function detachMediaElement(mediaElement) {
     if (!mediaElement) return;
+    unprocessedReasons.delete(mediaElement);
+    unmanagedMediaElements.delete(mediaElement);
+    blockedCaptureElements.delete(mediaElement);
+    suspendedElements.delete(mediaElement);
+    try { delete mediaElement.__tnUnprocessedReason; } catch {}
+    for (let i = trackedElementListeners.length - 1; i >= 0; i--) {
+      const entry = trackedElementListeners[i];
+      if (entry.el !== mediaElement) continue;
+      try { entry.el.removeEventListener(entry.type, entry.fn); } catch {}
+      trackedElementListeners.splice(i, 1);
+    }
+    try { mediaElement.__tnProgramWatched = false; } catch {}
+    if (visibilityObserver && mediaElement.__tnVisibilityWatched) {
+      try { visibilityObserver.unobserve(mediaElement); } catch {}
+      try { mediaElement.__tnVisibilityWatched = false; } catch {}
+    }
+    const deferredRetry = mediaElement.__tnDeferredRetry;
+    if (deferredRetry) {
+      untrackListener(document, 'click', deferredRetry.gestureRetry);
+      untrackListener(document, 'pointerdown', deferredRetry.gestureRetry);
+      untrackListener(document, 'keydown', deferredRetry.gestureRetry);
+      try { delete mediaElement.__tnDeferredRetry; } catch {}
+    }
     for (const session of Array.from(sessions)) {
       if (!session.mediaElements.has(mediaElement)) continue;
       session.mediaElements.delete(mediaElement);
+      try {
+        const cached = elementSources.get(mediaElement);
+        const sourceNode = cached && cached.source
+          ? cached.source
+          : (cached && typeof cached.connect === 'function' ? cached : null);
+        if (sourceNode) session.sources.delete(sourceNode);
+      } catch {}
       maybeCloseIdleMediaSession(session);
       maybeDisarmAttachedResume();
     }
@@ -1632,12 +2082,60 @@
     trackListener(document, 'click', gestureRetry);
     trackListener(document, 'pointerdown', gestureRetry);
     trackListener(document, 'keydown', gestureRetry);
+    try { mediaElement.__tnDeferredRetry = { retry, gestureRetry }; } catch {}
+  }
+
+  /**
+   * Capture preflight. One MediaElementAudioSourceNode per element, ever, and a
+   * cross-origin element without CORS approval yields silence by platform
+   * design (Web Audio 1.22.4 Security) — capturing it would be worse than not
+   * processing it. Same-origin, blob:/MSE, data:, MediaStream and CORS-approved
+   * sources are eligible. Returns '' when capture is safe, else a reason code.
+   * @param {any} mediaElement
+   * @returns {string}
+   */
+  function captureBlockReason(mediaElement) {
+    if (!mediaElement) return 'unsupported';
+    if (mediaElement.__tnWebAudio) return 'page-owned';
+    try {
+      if (mediaElement.mediaKeys) return 'drm';
+    } catch {}
+    let srcObject = null;
+    try { srcObject = mediaElement.srcObject; } catch { srcObject = null; }
+    if (srcObject) return '';
+    const raw = String(mediaElement.currentSrc || mediaElement.src || '').trim();
+    if (!raw) return '';
+    if (/^(blob:|data:|filesystem:|mediastream:)/i.test(raw)) return '';
+    /** @type {URL | null} */
+    let parsed = null;
+    try {
+      parsed = new URL(raw, String(location.href || ''));
+    } catch {
+      return 'unsupported';
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'unsupported';
+    let pageOrigin = '';
+    try { pageOrigin = String(location.origin || ''); } catch { pageOrigin = ''; }
+    if (!pageOrigin) {
+      try { pageOrigin = new URL(String(location.href || '')).origin; } catch { pageOrigin = ''; }
+    }
+    if (!pageOrigin) return '';
+    if (parsed.origin === pageOrigin) return '';
+    let crossOrigin = null;
+    try { crossOrigin = mediaElement.crossOrigin; } catch { crossOrigin = null; }
+    if (crossOrigin !== null && crossOrigin !== undefined) return '';
+    return 'cors-preflight';
   }
 
   /** @param {any} mediaElement */
   async function attachMediaElement(mediaElement, quiet = false) {
     if (!state.active || !isMediaElement(mediaElement) || mediaElement.__tnAttached) return;
-    const cachedEntry = elementSources.get(mediaElement);
+    let cachedEntry = elementSources.get(mediaElement);
+    if (!cachedEntry && mediaElement.__tnSource
+      && typeof mediaElement.__tnSource.connect === 'function') {
+      cachedEntry = { source: mediaElement.__tnSource, session: null };
+      elementSources.set(mediaElement, cachedEntry);
+    }
     const cachedSource = cachedEntry && cachedEntry.source
       ? cachedEntry.source
       : (cachedEntry && typeof cachedEntry.connect === 'function' ? cachedEntry : null);
@@ -1655,7 +2153,14 @@
         let owner = session;
         try {
           const s = cachedEntry && cachedEntry.session;
-          if (s && s.context && s.context.state !== 'closed' && s.inputNode) owner = s;
+          if (s && sessions.has(s) && s.context && s.context.state !== 'closed' && s.inputNode) {
+            owner = s;
+          } else {
+            // A source parked by a previous instance keeps its identity but is
+            // still wired to the parked graph's unity path. Cut that one edge
+            // before re-routing, so the element never plays twice.
+            try { cachedSource.disconnect(); } catch {}
+          }
         } catch {}
         const target = (owner && owner.inputNode) || (session && session.inputNode);
         if (target && (!target.context || target.context.state !== 'closed')) {
@@ -1681,7 +2186,14 @@
       }
       return;
     }
+    if (mediaElement.__tnWebAudio) markUnprocessed(mediaElement, 'page-owned');
     if (mediaElement.__tnWebAudio) return;
+    const blockReason = captureBlockReason(mediaElement);
+    if (blockReason) {
+      blockedCaptureElements.add(mediaElement);
+      markUnprocessed(mediaElement, blockReason);
+      return;
+    }
     watchProgramBoundaries(mediaElement);
     if (/** @type {any} */ (mediaElement).__tnGuarding) return;
     armHookGuard(mediaElement, quiet);
@@ -1697,7 +2209,10 @@
         restoreHookGuard(mediaElement);
         try {
           mediaElement.__tnAttached = false;
+          suspendedElements.add(mediaElement);
+          mediaElement.__tnSuspendReason = 'suspended';
         } catch {}
+        emitDebug({ type: 'capture.skip', reason: 'suspended' });
         queueDeferredCapture(mediaElement);
         ensureAttachedResumeListeners();
         return;
@@ -1728,6 +2243,7 @@
       }
       restoreHookGuard(mediaElement);
       mediaElement.__tnAttached = true;
+      suspendedElements.delete(mediaElement);
       session.mediaElements.add(mediaElement);
       ensureAttachedResumeListeners();
       console.log('[hook] media element attached:', mediaElement.tagName, mediaElement.src?.slice(0, 60));
@@ -1737,7 +2253,8 @@
       if (e instanceof DOMException && e.name === 'InvalidStateError') {
         mediaElement.__tnWebAudio = true;
         unmanagedMediaElements.add(mediaElement);
-        console.log('[hook] media element already connected to another source, left unprocessed until reload');
+        markUnprocessed(mediaElement, 'page-owned');
+        console.log('[hook] media element already connected to another source, left unprocessed');
       } else {
         console.error('[hook] attachMediaElement failed:', e.message || e);
         setError(`Attach media failed: ${e.message || e}`);
@@ -1933,6 +2450,18 @@
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) return 0;
     return Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, Math.round(numeric * 2) / 2));
+  }
+
+  function normalizeTargetLufs(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return state.targetLufs;
+    return Math.max(MIN_TARGET_LUFS, Math.min(MAX_TARGET_LUFS, Math.round(numeric)));
+  }
+
+  function normalizeCeilingDb(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return state.ceilingDb;
+    return Math.max(MIN_CEILING_DB, Math.min(MAX_CEILING_DB, Math.round(numeric * 2) / 2));
   }
 
 })();

@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="icons/icon128.png" width="128" height="128" alt="Audio Normalizer icon" />
+  <img src="icons/icon128.png" width="128" height="128" alt="Audio Suite icon" />
 </p>
-<h1 align="center">Audio Normalizer</h1>
+<h1 align="center">Audio Suite</h1>
 <p align="center"><strong>Keep every site at one comfortable loudness in Chrome and Brave.</strong></p>
 
 ## Install

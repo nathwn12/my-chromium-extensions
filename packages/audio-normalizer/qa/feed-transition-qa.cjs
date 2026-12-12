@@ -144,9 +144,10 @@ function main() {
   proc.port.onmessage({ data: { type: 'reset-program', generation: 7 } }); // first numbered token applies
   const postDup = proc.currentLoudnessDb + proc.currentAgcDb;
   const rMain = render(proc, makeSine(AMP_B, POST_SEC));
-  const f2 = Math.abs(postImmediate - preReset);
-  const f2dup = Math.abs(postDup - preReset);
-  push('F2 continuity', fmt(postImmediate - preReset) + ' dB (dup ' + fmt(f2dup) + ')', '<=0.100', f2 <= 0.1 && f2dup <= 0.1, 'Gpre=' + fmt(preReset));
+  const expectedPost = preReset > 0 ? 0 : preReset;
+  const f2 = Math.abs(postImmediate - expectedPost);
+  const f2dup = Math.abs(postDup - expectedPost);
+  push('F2 fold', fmt(postImmediate - expectedPost) + ' dB (dup ' + fmt(f2dup) + ')', '<=0.100', f2 <= 0.1 && f2dup <= 0.1, 'Gpre=' + fmt(preReset) + ' expectedPost=' + fmt(expectedPost) + ' (boost folds to 0, cut carries)');
   const g250 = atTime(rMain.trace, 0.25);
   const g500 = atTime(rMain.trace, 0.5);
   push('F3 @250ms', fmt(g250.v - GB) + ' dB (g=' + fmt(g250.v) + ' GB=' + fmt(GB) + ')', '<=1.500', Math.abs(g250.v - GB) <= 1.5, '');
@@ -158,7 +159,8 @@ function main() {
   procS.port.onmessage({ data: { type: 'reset-program' } });
   const rSame = render(procS, makeSine(AMP_A, POST_SEC));
   const s250 = atTime(rSame.trace, 0.25);
-  push('SAME @250ms', fmt(s250.v - GA) + ' dB (g=' + fmt(s250.v) + ' GA=' + fmt(GA) + ')', '<=0.500', Math.abs(s250.v - GA) <= 0.5, '');
+  const expectedSame250 = GA > 0 ? 0 : GA;
+  push('SAME @250ms', fmt(s250.v - expectedSame250) + ' dB (g=' + fmt(s250.v) + ' GA=' + fmt(GA) + ' expected=' + fmt(expectedSame250) + ')', '<=0.500', Math.abs(s250.v - expectedSame250) <= 0.5, '');
 
   const procQ = new Proc();
   procQ.port.onmessage({ data: { type: 'set-gain-db', gainDb: 0 } });

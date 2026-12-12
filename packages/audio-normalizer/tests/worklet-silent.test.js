@@ -73,12 +73,18 @@ function render(source, seconds, signalAt, opts = {}) {
 
 const sine = (amp, freq = 300) => (i) => amp * Math.sin(2 * Math.PI * freq * i / SR);
 
-test('silent DSP: ceiling holds at -1 dBFS with the 1 dB true-peak detector margin', () => {
+test('silent DSP: ceiling holds at -1 dBFS with the 0.7 dB APPLIED detector guard (declared 1 dB margin is not the applied value)', () => {
+  const marginDb = Number((SRC.match(/const TP_DETECTOR_MARGIN_DB = ([0-9.]+);/) || [])[1]);
+  const guardDb = Number((SRC.match(/const TP_DETECTOR_GUARD_DB = ([0-9.]+);/) || [])[1]);
+  const appliedDb = Math.min(marginDb, guardDb);
+  assert.equal(marginDb, 1.0, 'declared margin is 1.0 dB');
+  assert.equal(guardDb, 0.7, 'guard constant is 0.7 dB');
+  assert.equal(appliedDb, 0.7, 'applied guard is min(declared, guard) = 0.7 dB, never 1 dB');
   const r = render(SRC, 4, sine(1.0));
-  assert.ok(r.peak > CEILING_LINEAR * Math.pow(10, -1.5 / 20),
-    'limiter engages: peak ' + r.peak.toFixed(4));
-  assert.ok(r.peak < CEILING_LINEAR * Math.pow(10, -0.5 / 20),
-    'peak stays at the configured ceiling: ' + r.peak.toFixed(4));
+  assert.ok(r.peak > CEILING_LINEAR * Math.pow(10, -1.0 / 20),
+    'limiter engages down to the applied guard: peak ' + r.peak.toFixed(4));
+  assert.ok(r.peak < CEILING_LINEAR * Math.pow(10, -0.55 / 20),
+    'peak stays at/below ceiling minus the applied 0.7 dB guard (plus tolerance): ' + r.peak.toFixed(4));
   assert.ok(Number.isFinite(r.peak) && Number.isFinite(r.rms), 'finite output');
 });
 
@@ -112,6 +118,51 @@ test('silent DSP: meter messages require an explicit set-metering subscription',
   assert.equal(run(undefined), 0, 'no postMessage without a subscriber');
   assert.ok(run(true) > 0, 'a subscriber receives meter snapshots');
   assert.equal(run(false), 0, 'unsubscribe stops meter snapshots');
+});
+
+test('silent DSP: an active meter subscription carries finite LUFS, gain and true-peak', () => {
+  const r = render(SRC, 4, sine(0.5), { metering: true });
+  const meters = r.proc.sent.filter((m) => m && m.type === 'meter');
+  assert.ok(meters.length > 0, 'meter snapshots arrived');
+  const last = meters[meters.length - 1];
+  for (const field of ['integratedLufs', 'shortTermLufs', 'momentaryLufs', 'truePeakDb', 'appliedGainDb']) {
+    assert.ok(Number.isFinite(last[field]), field + ' is finite: ' + last[field]);
+  }
+  assert.ok(last.integratedLufs < 0 && last.integratedLufs > -40, 'integrated LUFS is plausible');
+  assert.ok(last.truePeakDb <= 0.5 && last.truePeakDb > -40, 'true-peak dB is plausible');
+  assert.equal(last.mode, 'normalize');
+});
+
+test('silent DSP: metering on and off produce bit-identical output', () => {
+  const run = (metering) => {
+    const Proc = loadProcessor();
+    const proc = new Proc();
+    proc.port.onmessage({ data: { type: 'set-gain-db', gainDb: 0 } });
+    proc.port.onmessage({ data: { type: 'set-metering', enabled: metering } });
+    const n = Math.round(SR * 2);
+    const out = new Float32Array(n);
+    for (let pos = 0; pos < n; pos += BLOCK) {
+      const inL = new Float32Array(BLOCK);
+      const inR = new Float32Array(BLOCK);
+      const outL = new Float32Array(BLOCK);
+      const outR = new Float32Array(BLOCK);
+      for (let i = 0; i < BLOCK; i++) {
+        const v = pos + i < n ? 0.7 * Math.sin(2 * Math.PI * 220 * (pos + i) / SR) : 0;
+        inL[i] = v;
+        inR[i] = v;
+      }
+      proc.process([[inL], [inR]], [[outL], [outR]]);
+      out.set(outL.subarray(0, Math.min(BLOCK, n - pos)), pos);
+    }
+    return out;
+  };
+  const off = run(false);
+  const on = run(true);
+  assert.equal(off.length, on.length);
+  for (let i = 0; i < off.length; i++) {
+    assert.ok(Object.is(off[i], on[i]), 'sample ' + i + ' differs: ' + off[i] + ' vs ' + on[i]);
+    if (off[i] !== on[i]) break;
+  }
 });
 
 const CLEARED = [
@@ -226,4 +277,28 @@ test('silent DSP: O(1) running mean with per-hop gated rescans', () => {
   assert.equal(typeof proc.sumBlocksAll, 'number', 'running sum of all blocks exists');
   const expected = Array.from(proc.blocks).slice(0, proc.blockCount).reduce((a, b) => a + b, 0);
   assert.ok(Math.abs(proc.sumBlocksAll - expected) < 1e-9, 'running sum matches the block window');
+});
+
+test('silent DSP: reset-meter clears warm and warm stays clear on silence until gated', () => {
+  const r = render(SRC, 2, sine(0.5));
+  const proc = r.proc;
+  assert.equal(proc.warm, true, 'warm after a gated loud program');
+  proc.resetMeter();
+  assert.equal(proc.warm, false, 'reset-meter clears warm');
+  assert.equal(proc.telemetry.warm, false, 'telemetry warm cleared');
+  assert.equal(proc.meterMsg.warm, false, 'meter warm cleared');
+  const silent = render(SRC, 0.5, () => 0);
+  void silent;
+  const n = Math.round(SR * 0.5);
+  for (let pos = 0; pos < n; pos += BLOCK) {
+    proc.process([[new Float32Array(BLOCK)]], [[new Float32Array(BLOCK)]]);
+  }
+  assert.equal(proc.warm, false, 'warm stays clear while no gated measurement exists');
+  const n2 = Math.round(SR * 1);
+  for (let pos = 0; pos < n2; pos += BLOCK) {
+    const inB = new Float32Array(BLOCK);
+    for (let i = 0; i < BLOCK; i++) inB[i] = 0.5 * Math.sin(2 * Math.PI * 300 * (pos + i) / SR);
+    proc.process([[inB]], [[new Float32Array(BLOCK)]]);
+  }
+  assert.equal(proc.warm, true, 'warm returns only after re-gating');
 });

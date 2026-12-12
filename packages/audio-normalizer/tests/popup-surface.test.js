@@ -14,6 +14,10 @@ const PRESERVED_IDS = [
   'toggle',
   'gain-slider',
   'gain-value',
+  'target-slider',
+  'target-value',
+  'ceiling-slider',
+  'ceiling-value',
   'reset-btn',
   'exclude-btn',
 ];
@@ -64,4 +68,15 @@ test('popup: Reset and the exclude control are the only two buttons', () => {
   assert.match(buttons[1], /id="exclude-btn"/);
   assert.match(buttons[1], />\s*Exclude site\s*</, 'with a visible Exclude label');
   assert.doesNotMatch(html, /data-preset/, 'no preset buttons');
+});
+
+test('popup: exactly three sliders — trim, loudness target, limiter ceiling', () => {
+  const ranges = html.match(/<input type="range"/g) || [];
+  assert.equal(ranges.length, 3, 'exactly three sliders and nothing else new');
+  assert.match(html, /<label for="target-slider">Loudness target<\/label>/);
+  assert.match(html, /id="target-slider" min="-23" max="-11" step="1"/);
+  assert.match(html, /<label for="gain-slider">Output trim<\/label>/);
+  assert.match(html, /<label for="ceiling-slider">Limiter ceiling<\/label>/);
+  assert.match(html, /id="ceiling-slider" min="-6" max="-0\.5" step="0\.5"/);
+  assert.doesNotMatch(html, /<select\b/);
 });

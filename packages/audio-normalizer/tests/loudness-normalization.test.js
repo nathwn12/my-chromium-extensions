@@ -44,6 +44,9 @@ function newProcessor(opts = {}) {
   if (opts.targetLufs !== undefined) {
     proc.port.onmessage({ data: { type: 'set-target-lufs', targetLufs: opts.targetLufs } });
   }
+  if (opts.ceilingDb !== undefined) {
+    proc.port.onmessage({ data: { type: 'set-ceiling-db', ceilingDb: opts.ceilingDb } });
+  }
   return proc;
 }
 
@@ -279,4 +282,149 @@ test('K-weighting sanity: a low-band tone reads less loud than a mid-band tone a
   assert.ok(low < mid - 3,
     '50 Hz reads well below 1 kHz at equal amplitude: ' + low.toFixed(2)
     + ' vs ' + mid.toFixed(2) + ' LUFS');
+});
+
+// --- never-louder contract (2026-12-12) ------------------------------------
+// Positive gain is bounded by the true-peak headroom the raw input leaves, and
+// a boost earned by a quiet item never carries onto the next item.
+
+// A burst train: 50 ms at `peak` every 250 ms. High crest, so the program sits
+// at/above target while its peaks leave almost no headroom.
+function driveBurst(proc, peak, seconds) {
+  const quanta = Math.round((SR * seconds) / BLOCK);
+  const period = Math.round(SR / 4);
+  const burst = Math.round(SR * 0.05);
+  let maxTotal = -Infinity;
+  let maxAppliedNormAgc = -Infinity;
+  for (let q = 0; q < quanta; q++) {
+    const inL = new Float32Array(BLOCK);
+    const outL = new Float32Array(BLOCK);
+    for (let i = 0; i < BLOCK; i++) {
+      const n = (q * BLOCK + i) % period;
+      inL[i] = n < burst ? peak * Math.sin((2 * Math.PI * 400 * n) / SR) : 0;
+    }
+    proc.process([[inL]], [[outL]]);
+    const total = proc.appliedTotalDb;
+    if (total > maxTotal) maxTotal = total;
+    const normAgc = proc.currentLoudnessDb + proc.currentAgcDb;
+    if (normAgc > maxAppliedNormAgc) maxAppliedNormAgc = normAgc;
+  }
+  return { proc, maxTotal, maxAppliedNormAgc };
+}
+
+test('a user trim never stacks positive gain past the true-peak headroom', () => {
+  const proc = newProcessor({ gainDb: 12 });
+  const { maxTotal, maxAppliedNormAgc } = driveBurst(proc, 0.95, 20);
+  assert.ok(proc.inputPeakTrack > 0.5, 'the raw input peak is tracked ('
+    + proc.inputPeakTrack.toFixed(3) + ')');
+  const allowed = Math.max(0, -1 - 0.7 - 20 * Math.log10(proc.inputPeakTrack));
+  assert.ok(maxTotal <= allowed + 0.05,
+    'total positive gain stays inside the headroom: max ' + maxTotal.toFixed(2)
+    + ' dB, headroom ' + allowed.toFixed(2) + ' dB');
+  assert.ok(maxAppliedNormAgc <= 0.05,
+    'at-or-above-target content gets no positive norm/AGC gain: max '
+    + maxAppliedNormAgc.toFixed(2) + ' dB');
+});
+
+test('a boost earned by a quiet item does not carry onto the next item', () => {
+  const quietAmp = amplitudeForLufs(-30);
+  const proc = drive(newProcessor(), quietAmp, 25);
+  const carried = proc.currentLoudnessDb + proc.currentAgcDb;
+  assert.ok(carried > 3, 'the quiet item is genuinely boosted before the boundary ('
+    + carried.toFixed(2) + ' dB)');
+  proc.port.onmessage({ data: { type: 'reset-program', generation: 1 } });
+  const afterReset = proc.currentLoudnessDb + proc.currentAgcDb;
+  assert.ok(afterReset <= 0.05,
+    'the positive carry is dropped at the boundary, not held: ' + carried.toFixed(2)
+    + ' -> ' + afterReset.toFixed(2) + ' dB');
+});
+
+test('a loud passage following a quiet one stops being boosted, fast', () => {
+  const quietAmp = amplitudeForLufs(-30);
+  const loudAmp = amplitudeForLufs(-6);
+  const proc = drive(newProcessor(), quietAmp, 20);
+  assert.ok(proc.currentLoudnessDb + proc.currentAgcDb > 3, 'the quiet passage is boosted');
+  drive(proc, loudAmp, 0.8);
+  const applied = proc.currentLoudnessDb + proc.currentAgcDb;
+  assert.ok(applied <= 1.0,
+    'after 0.8 s of loud content the boost is withdrawn (applied ' + applied.toFixed(2) + ' dB)');
+});
+
+test('per-site target: at -23 LUFS the same loud program is cut harder than at -16', () => {
+  const amp = amplitudeForLufs(-6);
+  const at16 = drive(newProcessor({ targetLufs: -16 }), amp, 25);
+  const at23 = drive(newProcessor({ targetLufs: -23 }), amp, 25);
+  const applied16 = at16.currentLoudnessDb + at16.currentAgcDb;
+  const applied23 = at23.currentLoudnessDb + at23.currentAgcDb;
+  assert.ok(applied23 < applied16 - 4,
+    'more negative applied gain at -23: ' + applied16.toFixed(2) + ' dB at -16 vs ' + applied23.toFixed(2) + ' dB at -23');
+});
+
+test('per-site target: boost is still withheld at or above the target', () => {
+  const amp = amplitudeForLufs(-20);
+  const proc = drive(newProcessor({ targetLufs: -23 }), amp, 15);
+  const applied = proc.currentLoudnessDb + proc.currentAgcDb;
+  assert.ok(applied <= 0.1, 'no positive gain above a -23 target: applied ' + applied.toFixed(2) + ' dB');
+});
+
+test('per-site ceiling: -6 dB caps a hot program below the -1 ceiling, with no sample above it', () => {
+  const peakFor = (ceilingDb) => {
+    const proc = newProcessor({ gainDb: 12, ceilingDb });
+    let peak = 0;
+    let above = 0;
+    const rail = Math.pow(10, ceilingDb / 20);
+    const quanta = Math.round((SR * 3) / BLOCK);
+    for (let q = 0; q < quanta; q++) {
+      const inL = new Float32Array(BLOCK);
+      const outL = new Float32Array(BLOCK);
+      for (let i = 0; i < BLOCK; i++) inL[i] = 0.95 * Math.sin((2 * Math.PI * 1000 * i) / SR);
+      proc.process([[inL]], [[outL]]);
+      for (const v of outL) {
+        const a = Math.abs(v);
+        if (a > peak) peak = a;
+        if (a > rail * 1.000001) above++;
+      }
+    }
+    return { peakDb: 20 * Math.log10(peak), above };
+  };
+  const at1 = peakFor(-1);
+  const at6 = peakFor(-6);
+  assert.ok(at6.above === 0, 'zero samples above the -6 ceiling (got ' + at6.above + ')');
+  assert.ok(at6.peakDb <= -5.9, 'sample peak at/below -6 dB: ' + at6.peakDb.toFixed(2));
+  assert.ok(at1.peakDb <= -0.9, 'sample peak at/below -1 dB: ' + at1.peakDb.toFixed(2));
+  assert.ok(at6.peakDb < at1.peakDb - 3, 'ceiling knob moves the cap: -6 peak ' + at6.peakDb.toFixed(2) + ' vs -1 peak ' + at1.peakDb.toFixed(2));
+});
+
+test('worklet clamps set-target-lufs and set-ceiling-db messages in-processor', () => {
+  const proc = newProcessor();
+  proc.port.onmessage({ data: { type: 'set-target-lufs', targetLufs: 999 } });
+  proc.port.onmessage({ data: { type: 'set-ceiling-db', ceilingDb: 999 } });
+  assert.equal(proc.targetLufsDb, -11);
+  assert.equal(proc.targetLufs, -11);
+  assert.equal(proc.ceilingDb, -0.5);
+  proc.port.onmessage({ data: { type: 'set-target-lufs', targetLufs: -999 } });
+  proc.port.onmessage({ data: { type: 'set-ceiling-db', ceilingDb: -999 } });
+  assert.equal(proc.targetLufsDb, -23);
+  assert.equal(proc.ceilingDb, -6);
+  proc.port.onmessage({ data: { type: 'set-target-lufs', targetLufs: NaN } });
+  proc.port.onmessage({ data: { type: 'set-ceiling-db', ceilingDb: Infinity } });
+  assert.equal(proc.targetLufsDb, -23, 'non-finite target message ignored');
+  assert.equal(proc.ceilingDb, -6, 'non-finite ceiling message ignored');
+});
+
+test('reset-program preserves per-site target and ceiling; meter carries both', () => {
+  const proc = newProcessor({ targetLufs: -20, ceilingDb: -3 });
+  const sent = [];
+  proc.port.postMessage = (m) => sent.push({ ...m });
+  proc.port.onmessage({ data: { type: 'set-metering', enabled: true } });
+  drive(proc, 0.3, 2);
+  proc.port.onmessage({ data: { type: 'reset-program', generation: 1 } });
+  assert.equal(proc.targetLufsDb, -20, 'target survives reset');
+  assert.equal(proc.ceilingDb, -3, 'ceiling survives reset');
+  drive(proc, 0.3, 1);
+  const meters = sent.filter((m) => m.type === 'meter');
+  assert.ok(meters.length > 0, 'meter snapshots posted');
+  const last = meters[meters.length - 1];
+  assert.equal(last.targetLufs, -20, 'meter carries targetLufs');
+  assert.equal(last.ceilingDb, -3, 'meter carries ceilingDb');
 });

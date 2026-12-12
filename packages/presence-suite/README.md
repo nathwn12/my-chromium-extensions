@@ -100,14 +100,14 @@ There are two clock modes, chosen by the Detailed clock switch in Settings:
   beside the artist in the secondary text; with artwork the album stays the
   cover tooltip.
 
-When playback stops, the last known track stays on the card and no "Paused"
-text is invented. In minimal mode the uptime clock keeps counting for 30
+When playback stops, no "Paused" text is invented. In minimal mode the last
+known track stays on the card and the uptime clock keeps counting for 30
 seconds (`LISTEN_GRACE_MS`); a pause inside that window keeps the same
 `start` on the wire. After 30 continuous seconds without playback the timer is
 hidden and the anchor is cleared, so the next play starts a fresh 0:00. In
-detailed mode a paused tab still drops the pair at once. After 5 minutes
-(`IDLE_CLEAR_MS`) the activity is cleared entirely instead of broadcasting a
-stale song all evening. Both stages are computed from stored timestamps, so a
+detailed mode (the default) a pause makes the source ineligible, so the card is
+cleared at once. In minimal mode the activity is cleared entirely after 5
+minutes (`IDLE_CLEAR_MS`) instead of broadcasting a stale song all evening. Both stages are computed from stored timestamps, so a
 worker that wakes late lands in the right stage without a timer: boot, reconnect
 and storage hydration keep a live session inside the 30-second window and do
 not revive one already past it. A continuing play refreshes the stored stamp at

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.14] - 2026-12-12
+
+- Fix: cross-origin media without CORS approval is no longer captured and muted into silence; speed applies through the element and reverb is bypassed.
+- Fix: a muted capture track (origin-dirty or protected media) no longer mutes the original into silence; the graph detaches, the element stays audible with the element rate, and an unmute or source change reattaches with listeners and tracks cleaned up.
+- Fix: a silent same-origin return recovers terminal fallback at the safety poll; processor-failure fallback stays terminal.
+- Fix: repeated same-source play events no longer re-probe a throwing captureStream (20 calls over 10 plays became 0); genuine source change, unmute and budget exhaustion still re-arm.
+
 ## [1.4.13] - 2026-12-09
 
 - Serialize per-tab state through a FIFO queue; popup recovers from stale state by bounded polling.

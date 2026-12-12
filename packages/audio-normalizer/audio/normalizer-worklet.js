@@ -1,6 +1,10 @@
 
 const LOUDNESS_OFFSET = -0.691;
 const TARGET_LUFS_DEFAULT = -16;
+const TARGET_LUFS_MIN = -23;
+const TARGET_LUFS_MAX = -11;
+const CEILING_DB_MIN = -6;
+const CEILING_DB_MAX = -0.5;
 const ABS_GATE_LUFS = -70;
 const ABS_GATE_ENERGY = Math.pow(10, (ABS_GATE_LUFS + 0.691) / 10);
 const REL_GATE_FACTOR = Math.pow(10, -10 / 10);
@@ -37,7 +41,7 @@ const WARM_SECONDS = 0;
 const SLOW_WINDOW_SECONDS = 30;
 const SLOW_WINDOW_BLOCKS = SLOW_WINDOW_SECONDS * 10;
 const MAX_BLOCKS = 50000;
-const METER_EVERY_QUANTA = 48;
+const METER_EVERY_QUANTA = 12;
 const MIN_GAIN_DB = -12;
 const MAX_GAIN_DB = 12;
 
@@ -48,6 +52,16 @@ function clampNumber(value, min, max) {
   if (n < min) return min;
   if (n > max) return max;
   return n;
+}
+function clampTargetLufsDb(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return TARGET_LUFS_DEFAULT;
+  return Math.max(TARGET_LUFS_MIN, Math.min(TARGET_LUFS_MAX, Math.round(n)));
+}
+function clampCeilingDbValue(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return CEILING_DB;
+  return Math.max(CEILING_DB_MIN, Math.min(CEILING_DB_MAX, Math.round(n * 2) / 2));
 }
 function energyToLoudness(energy) {
   if (!(energy > 0)) return -Infinity;
@@ -219,10 +233,19 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.outInterpZ = [];
     for (ch = 0; ch < 6; ch++) this.outInterpZ.push(new Float64Array(ph.delay));
     this.outInterpZi = 0;
+    this.inInterpZ = [];
+    for (ch = 0; ch < 6; ch++) this.inInterpZ.push(new Float64Array(ph.delay));
+    this.inInterpZi = 0;
+    this.inputPeakTrack = 0;
+    this.headroomLimitDb = Infinity;
+    this.appliedTotalDb = 0;
 
     this.currentAgcDb = 0;
 
-    this.targetLufs = TARGET_LUFS_DEFAULT;
+    this.targetLufsDb = TARGET_LUFS_DEFAULT;
+    this.targetLufs = this.targetLufsDb;
+    this.ceilingDb = CEILING_DB;
+    this.ceilingDbActive = CEILING_DB;
     this.trimTargetDb = 0;
     this.trimCurrentDb = 0;
     this.mode = 'normalize';
@@ -253,6 +276,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       appliedGainDb: 0,
       normGainDb: 0,
       userTrimDb: 0,
+      targetLufs: this.targetLufsDb,
+      ceilingDb: this.ceilingDb,
       mode: 'normalize',
       warm: false
     };
@@ -265,6 +290,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       appliedGainDb: 0,
       normGainDb: 0,
       userTrimDb: 0,
+      targetLufs: this.targetLufsDb,
+      ceilingDb: this.ceilingDb,
       mode: 'normalize',
       warm: false
     };
@@ -286,7 +313,15 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       }
       if (data.type === 'set-target-lufs') {
         const t = Number(data.targetLufs);
-        if (Number.isFinite(t)) self.targetLufs = t;
+        if (Number.isFinite(t)) {
+          self.targetLufsDb = clampTargetLufsDb(t);
+          self.targetLufs = self.targetLufsDb;
+        }
+        return;
+      }
+      if (data.type === 'set-ceiling-db') {
+        const c = Number(data.ceilingDb);
+        if (Number.isFinite(c)) self.ceilingDb = clampCeilingDbValue(c);
         return;
       }
       if (data.type === 'set-mode') {
@@ -403,7 +438,12 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
   resetProgram() {
     let folded = this.currentLoudnessDb + this.currentAgcDb;
     if (!Number.isFinite(folded)) folded = 0;
-    if (folded > MAX_BOOST_DB) folded = MAX_BOOST_DB;
+    // A cut may carry across the boundary: it is the safety side, and dropping
+    // it would slam a louder next item to unity for a moment. A boost may not
+    // carry: the next item must earn its lift from its own measured loudness,
+    // otherwise a quiet item's boost lands on the next (louder) item and the
+    // boundary is heard as a jump.
+    if (folded > 0) folded = 0;
     if (folded < -MAX_CUT_DB) folded = -MAX_CUT_DB;
     this.currentLoudnessDb = folded;
     this.currentAgcDb = 0;
@@ -421,12 +461,17 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.clearProgramState();
     this.clearIntegratedMeasurement();
     this.appliedGainDb = this.currentLoudnessDb;
+    this.appliedTotalDb = this.currentLoudnessDb;
     this.telemetry.normGainDb = this.currentLoudnessDb;
     this.telemetry.integratedLufs = this.reportedIntegratedLufs();
     this.telemetry.truePeakDb = this.truePeakTrack > 0 ? 20 * Math.log10(this.truePeakTrack) : -Infinity;
     this.telemetry.appliedGainDb = this.appliedGainDb;
     this.telemetry.userTrimDb = this.trimCurrentDb;
+    this.telemetry.targetLufs = this.targetLufsDb;
+    this.telemetry.ceilingDb = this.ceilingDb;
     this.telemetry.mode = this.mode;
+    this.meterMsg.targetLufs = this.targetLufsDb;
+    this.meterMsg.ceilingDb = this.ceilingDb;
     this.meterMsg.integratedLufs = this.telemetry.integratedLufs;
     this.meterMsg.truePeakDb = this.telemetry.truePeakDb;
     this.meterMsg.appliedGainDb = this.appliedGainDb;
@@ -440,10 +485,13 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     let ch, i;
     this.totalFrames = 0;
     this.truePeakTrack = 0;
+    this.inputPeakTrack = 0;
+    this.headroomLimitDb = Infinity;
     this.currentLoudnessDb = 0;
     this.currentAgcDb = 0;
     this.trimCurrentDb = this.trimTargetDb;
     this.appliedGainDb = 0;
+    this.appliedTotalDb = 0;
     for (ch = 0; ch < 6; ch++) this.channelBuffers[ch].fill(0);
     for (i = 0; i < this.bufferLength; i++) this.limiterTargets[i] = 1;
     this.writeIndex = 0;
@@ -587,6 +635,36 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     return peak;
   }
 
+  // Same 4x oversampled detector as interpPeak, on the raw INPUT and its own
+  // history: the applied-gain headroom decision needs the input peak, and the
+  // output detector is already carrying the post-gain signal.
+  rawPeak(preCh, nCh) {
+    let peak = 0;
+    let ch, f, t;
+    for (ch = 0; ch < nCh; ch++) {
+      const x = preCh[ch];
+      const ax = x < 0 ? -x : x;
+      if (ax > peak) peak = ax;
+      this.inInterpZ[ch][this.inInterpZi] = x;
+    }
+    for (ch = 0; ch < nCh; ch++) {
+      const z = this.inInterpZ[ch];
+      for (f = 0; f < 4; f++) {
+        let acc = 0;
+        const coeffs = this.interpC[f];
+        const indices = this.interpI[f];
+        for (t = 0; t < coeffs.length; t++) {
+          let pos = this.inInterpZi - indices[t];
+          if (pos < 0) pos += this.interpDelay;
+          acc += coeffs[t] * z[pos];
+        }
+        const a = acc < 0 ? -acc : acc;
+        if (a > peak) peak = a;
+      }
+    }
+    return peak;
+  }
+
   outputPeak(outCh, nCh) {
     let peak = 0;
     let ch, f, t;
@@ -656,9 +734,16 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     const agcAttackCoeff = Math.exp(-1 / (sr * AGC_ATTACK_TC_SECONDS));
     const agcReleaseCoeff = Math.exp(-1 / (sr * AGC_RELEASE_TC_SECONDS));
     const agcSlewPerSampleDb = AGC_SLEW_DB_PER_QUANTUM / 128;
-    const ceiling = CEILING_LINEAR;
-    const marginLin = dbToGain(-TP_DETECTOR_MARGIN_DB);
-    const effCeiling = ceiling * Math.max(marginLin, dbToGain(-TP_DETECTOR_GUARD_DB));
+    const declaredMarginLin = dbToGain(-TP_DETECTOR_MARGIN_DB);
+    const effCeilingFactor = Math.max(declaredMarginLin, dbToGain(-TP_DETECTOR_GUARD_DB));
+    const ceilingStartDb = this.ceilingDbActive;
+    const ceilingEndDb = this.ceilingDb;
+    const ceilingStepDb = frameCount > 0 ? (ceilingEndDb - ceilingStartDb) / frameCount : 0;
+    let ceilingDbAcc = ceilingStartDb;
+    const inputPeakDb = this.inputPeakTrack > 0 ? 20 * Math.log10(this.inputPeakTrack) : -Infinity;
+    this.headroomLimitDb = Number.isFinite(inputPeakDb)
+      ? this.ceilingDb - TP_DETECTOR_GUARD_DB - inputPeakDb
+      : Infinity;
 
     if (!input || inCh === 0) {
       let c0;
@@ -672,8 +757,11 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       this.telemetry.appliedGainDb = this.appliedGainDb;
       this.telemetry.normGainDb = this.currentLoudnessDb;
       this.telemetry.userTrimDb = this.trimCurrentDb;
+      this.telemetry.targetLufs = this.targetLufsDb;
+      this.telemetry.ceilingDb = this.ceilingDb;
       this.telemetry.mode = this.mode;
       this.telemetry.warm = this.warm;
+      this.ceilingDbActive = this.ceilingDb;
       this.meterCounter++;
       if (this.meterCounter >= METER_EVERY_QUANTA) {
         this.meterCounter = 0;
@@ -684,6 +772,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         this.meterMsg.appliedGainDb = this.telemetry.appliedGainDb;
         this.meterMsg.normGainDb = this.telemetry.normGainDb;
         this.meterMsg.userTrimDb = this.telemetry.userTrimDb;
+        this.meterMsg.targetLufs = this.telemetry.targetLufs;
+        this.meterMsg.ceilingDb = this.telemetry.ceilingDb;
         this.meterMsg.mode = this.telemetry.mode;
         this.meterMsg.warm = this.telemetry.warm;
         if (this.metering) {
@@ -699,7 +789,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       const fastLevelDb = energyToLoudness(this.fastSum / this.fastWindow);
       let probeDesired = MAX_BOOST_DB;
       if (Number.isFinite(fastLevelDb)) {
-        probeDesired = this.targetLufs - fastLevelDb - this.currentAgcDb;
+        probeDesired = this.targetLufsDb - fastLevelDb - this.currentAgcDb;
         if (probeDesired > MAX_BOOST_DB) probeDesired = MAX_BOOST_DB;
         else if (probeDesired < -MAX_CUT_DB) probeDesired = -MAX_CUT_DB;
         if (!Number.isFinite(probeDesired)) probeDesired = MAX_BOOST_DB;
@@ -714,7 +804,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     }
     let desiredLoudnessDb = 0;
     if (wantWarmLev) {
-      var need = this.targetLufs - this.integratedLufsLev;
+      var need = this.targetLufsDb - this.integratedLufsLev;
       const normMax = MAX_BOOST_DB - this.currentAgcDb;
       const normMin = -MAX_CUT_DB - this.currentAgcDb;
       if (need > normMax) need = normMax;
@@ -724,6 +814,24 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       desiredLoudnessDb = coldDesired;
     } else {
       desiredLoudnessDb = this.currentLoudnessDb;
+    }
+    // A positive need is only honoured when the measured short-term loudness
+    // agrees. The levelled measurement is AGC-corrected history: on a loud
+    // passage inside a quiet program it under-reads, and a boost released on
+    // that reading is exactly the "sometimes louder" defect. The positive side
+    // is also capped by the true-peak headroom left by the raw input, so the
+    // sum of norm + AGC + user trim can never stack past the ceiling.
+    let boostWithheld = false;
+    if (desiredLoudnessDb > 0) {
+      const stRef = Number.isFinite(this.shortTermLufs) ? this.shortTermLufs : -Infinity;
+      if (!(stRef < this.targetLufsDb)) {
+        desiredLoudnessDb = 0;
+        boostWithheld = this.currentLoudnessDb + this.currentAgcDb > 0.1;
+      }
+      const trimForCap = this.trimTargetDb > 0 ? this.trimTargetDb : 0;
+      const positiveCap = this.headroomLimitDb - trimForCap;
+      const capDb = positiveCap > 0 ? positiveCap : 0;
+      if (desiredLoudnessDb > capDb) desiredLoudnessDb = capDb;
     }
     const prevLoudnessDb = this.currentLoudnessDb;
     // Slew-limited rise runs at RISE_SLEW_DB_PER_SECOND until the target is
@@ -736,7 +844,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     } else {
       const tc = desiredLoudnessDb > this.currentLoudnessDb
         ? UP_TC_SECONDS
-        : (this.programCold ? FAST_ONSET_TC_SECONDS : DOWN_TC_SECONDS);
+        : ((this.programCold || boostWithheld) ? FAST_ONSET_TC_SECONDS : DOWN_TC_SECONDS);
       const smooth = Math.exp(-frameCount / (sr * tc));
       this.currentLoudnessDb = desiredLoudnessDb + (this.currentLoudnessDb - desiredLoudnessDb) * smooth;
     }
@@ -750,6 +858,11 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     let trimDbAcc = trimStartDb;
 
     let quantumTruePeak = 0;
+    let quantumInputPeak = 0;
+    // Frame-local headroom: the previous frame's tracked peak is the estimate,
+    // but the current frame's own detected peak may be larger (a loud item's
+    // first frame). Tightening the cap inside the frame closes that window.
+    let frameCapDb = this.headroomLimitDb;
 
     let readIndex = this.writeIndex + this.bufferLength - this.delayFrames;
     if (readIndex >= this.bufferLength) readIndex -= this.bufferLength;
@@ -763,6 +876,12 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         let sLoad = chanData ? chanData[i] : 0;
         if (!Number.isFinite(sLoad)) sLoad = 0;
         this.rawScratch[ch] = sLoad;
+      }
+      const inFramePeak = this.rawPeak(this.rawScratch, inCh);
+      if (inFramePeak > quantumInputPeak) {
+        quantumInputPeak = inFramePeak;
+        const frameHeadroom = this.ceilingDb - TP_DETECTOR_GUARD_DB - 20 * Math.log10(inFramePeak);
+        if (frameHeadroom < frameCapDb) frameCapDb = frameHeadroom;
       }
 
       let agcTargetDb = 0;
@@ -778,6 +897,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
             const sgnAgc = diffAgc < 0 ? -1 : 1;
             agcTargetDb = -(diffAgc - sgnAgc * AGC_BAND_DB);
             if (agcTargetDb > AGC_BOOST_CAP_DB) agcTargetDb = AGC_BOOST_CAP_DB;
+            if (agcTargetDb > 0 && stAgc >= this.targetLufsDb) agcTargetDb = 0;
             if (agcTargetDb > 0 && this.fastCount >= this.fastWindow) {
               const fastLevDb = energyToLoudness(this.fastSum / this.fastWindow);
               const fastRawGate = Number.isFinite(fastLevDb) ? fastLevDb - this.currentAgcDb : -Infinity;
@@ -909,20 +1029,29 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       }
       this.totalFrames++;
 
-      const loudLin = Math.exp(loudLog);
+      const loudDb = loudLog * (20 / Math.LN10);
       loudLog += gainStep;
       trimDbAcc += trimStepDb;
-      const trimLin = dbToGain(trimDbAcc);
+      let totalDb = loudDb + this.currentAgcDb + trimDbAcc;
+      if (totalDb > 0) {
+        const allowed = frameCapDb > 0 ? frameCapDb : 0;
+        if (totalDb > allowed) totalDb = allowed;
+      }
+      this.appliedTotalDb = totalDb;
+      const totalLin = dbToGain(totalDb);
       const nOut = outCh;
       for (ch = 0; ch < nOut; ch++) {
         const srcCh = ch < inCh ? ch : 0;
         const rawS = this.rawScratch[srcCh] || 0;
-        this.preScratch[ch] = rawS * agcLinSamp * loudLin * trimLin;
+        this.preScratch[ch] = rawS * totalLin;
       }
+      ceilingDbAcc += ceilingStepDb;
+      const ceilingLin = dbToGain(ceilingDbAcc);
+      const effCeilingNow = ceilingLin * effCeilingFactor;
       let framePeak = this.interpPeak(this.preScratch, nOut);
       if (!Number.isFinite(framePeak)) framePeak = 0;
-      if (framePeak > effCeiling) {
-        var need = effCeiling / framePeak;
+      if (framePeak > effCeilingNow) {
+        var need = effCeilingNow / framePeak;
         this.scheduleLimiter(this.writeIndex, need);
       }
 
@@ -934,8 +1063,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         const delayed = this.channelBuffers[ch][readIndex];
         let o = delayed * limGain;
         if (!Number.isFinite(o)) o = 0;
-        if (o > ceiling) o = ceiling;
-        else if (o < -ceiling) o = -ceiling;
+        if (o > ceilingLin) o = ceilingLin;
+        else if (o < -ceilingLin) o = -ceilingLin;
         output[ch][i] = o;
         this.outScratch[ch] = o;
       }
@@ -949,6 +1078,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       if (readIndex >= this.bufferLength) readIndex = 0;
       this.interpZi++;
       if (this.interpZi >= this.interpDelay) this.interpZi = 0;
+      this.inInterpZi++;
+      if (this.inInterpZi >= this.interpDelay) this.inInterpZi = 0;
       this.outInterpZi++;
       if (this.outInterpZi >= this.interpDelay) this.outInterpZi = 0;
     }
@@ -967,6 +1098,14 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       this.truePeakTrack = quantumTruePeak + (this.truePeakTrack - quantumTruePeak) * Math.exp(-frameCount / (sr * 1.5));
     }
     if (!Number.isFinite(this.truePeakTrack)) this.truePeakTrack = 0;
+    if (quantumInputPeak > this.inputPeakTrack) {
+      this.inputPeakTrack = quantumInputPeak;
+    } else {
+      this.inputPeakTrack = quantumInputPeak
+        + (this.inputPeakTrack - quantumInputPeak) * Math.exp(-frameCount / (sr * 1.5));
+    }
+    if (!Number.isFinite(this.inputPeakTrack)) this.inputPeakTrack = 0;
+    this.ceilingDbActive = ceilingEndDb;
     this.appliedGainDb = this.currentLoudnessDb + this.currentAgcDb;
     this.trimCurrentDb = trimEndDb;
     this.telemetry.normGainDb = this.currentLoudnessDb;
@@ -977,6 +1116,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.telemetry.truePeakDb = this.truePeakTrack > 0 ? 20 * Math.log10(this.truePeakTrack) : -Infinity;
     this.telemetry.appliedGainDb = this.appliedGainDb;
     this.telemetry.userTrimDb = this.trimCurrentDb;
+    this.telemetry.targetLufs = this.targetLufsDb;
+    this.telemetry.ceilingDb = this.ceilingDb;
     this.telemetry.mode = this.mode;
     this.telemetry.warm = this.warm;
 
@@ -990,6 +1131,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       this.meterMsg.appliedGainDb = this.telemetry.appliedGainDb;
       this.meterMsg.normGainDb = this.telemetry.normGainDb;
       this.meterMsg.userTrimDb = this.telemetry.userTrimDb;
+      this.meterMsg.targetLufs = this.telemetry.targetLufs;
+      this.meterMsg.ceilingDb = this.telemetry.ceilingDb;
       this.meterMsg.mode = this.telemetry.mode;
       this.meterMsg.warm = this.telemetry.warm;
       if (this.metering) {

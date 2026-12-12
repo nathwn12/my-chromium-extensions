@@ -53,6 +53,8 @@
   let lastTitle = null;
   let lastSample = null;
   let lastCredibleDuration = null;
+  /** Card metadata of the last published sample, so a fill-in still sends. */
+  let lastMeta = null;
   let cachedTrack = null;
   let lastReanchorAt = -Infinity;
   let pendingTiming = null;
@@ -65,6 +67,8 @@
   let pollTimer = null;
   let enabled = false;
   let enabledKnown = false;
+  /** A reloaded extension cannot be reached from this page again. */
+  let orphaned = false;
   let bootReported = false;
   let debugTiming = false;
 
@@ -106,14 +110,44 @@
     }
   }
 
+  /**
+   * Reports whether the message left the page. A thrown send is a dead
+   * worker or a dead extension context, and the caller must not treat the
+   * sample as published: the next tick retries it. Only an invalidated
+   * extension context ends the retries, because no page can revive one; a
+   * dead worker is woken by the next sendMessage.
+   */
   function send(message) {
+    if (orphaned) return false;
     debugReport("sent", message && message.t);
     try {
       chrome.runtime.sendMessage(message, function () {
         void chrome.runtime.lastError;
       });
-    } catch (_) {
+      return true;
+    } catch (error) {
+      noteSendFailure(error);
+      return false;
     }
+  }
+
+  /**
+   * All this page can do about a reloaded extension is stop: its runtime is
+   * gone, the worker holds no tab entry, and Chrome does not re-inject a
+   * content script into an open tab. Stopping the poll keeps an orphan from
+   * spending a read and a throw every second until the tab is reloaded.
+   */
+  function noteSendFailure(error) {
+    let runtimeId = null;
+    try {
+      runtimeId = chrome.runtime ? chrome.runtime.id : null;
+    } catch (_) {
+      runtimeId = null;
+    }
+    const text = String((error && error.message) || error);
+    if (typeof runtimeId === "string" && runtimeId && !/context invalidated/i.test(text)) return;
+    orphaned = true;
+    stopPoll();
   }
 
   /**
@@ -279,9 +313,28 @@
     }
   }
 
+  /**
+   * The poll re-uses the last full read to skip the player-bar walk, so only a
+   * coherent read may become that snapshot: the page URL's video and the
+   * player-bar track link must name the same song. A read taken inside an SPA
+   * handover names the new URL while the bar still shows the old song, and
+   * caching it would make every later tick republish the old title for that
+   * new video. An incoherent read clears the cache instead, so the next tick
+   * pays one full read until the bar agrees.
+   */
   function readFull() {
     const state = readState();
-    if (state && state.mediaId) cachedTrack = { mediaId: state.mediaId, state };
+    const id = state && typeof state.mediaId === "string" ? state.mediaId : null;
+    /**
+     * A read whose title rests on document.title alone is not cacheable on a
+     * matching id: the extractor synthesises that track link from the page
+     * URL, so the match is the URL agreeing with itself, not the bar naming
+     * the song. During an SPA handover it is the previous song's name, and a
+     * cached copy would let the poll stamp live timing onto it after the real
+     * bar has already published the new track.
+     */
+    const fallbackTitle = typeof EXTRACT.titleFallbackOf === "function" && EXTRACT.titleFallbackOf() === true;
+    if (state && id && !fallbackTitle && watchId(state.trackUrl) === id) cachedTrack = { mediaId: id, state };
     else cachedTrack = null;
     return state;
   }
@@ -315,7 +368,7 @@
   }
 
   function report(state) {
-    if (!enabled) return;
+    if (!enabled || orphaned) return;
     if (!showable(state)) {
       debugReport("no-track", "presence-state");
       gone();
@@ -484,14 +537,48 @@
         at: state.at
       };
     }
-    reported = true;
+    reported = send({ t: "presence-state", source: SOURCE, state: state });
+    lastMeta = metadataIdentity(state);
     if (pendingHold) debugReport("hold", "presence-state");
-    send({ t: "presence-state", source: SOURCE, state: state });
   }
 
   function reportNow() {
-    if (!enabledKnown || !enabled) return;
+    if (!enabledKnown || !enabled || orphaned) return;
     report(readFull());
+  }
+
+  /**
+   * For the paths that re-read on an event rather than on a change - an SPA
+   * settle, a page-data event, a visibility flip. The same sample published
+   * twice is a duplicate frame on the shared budget, and its newer stamp moves
+   * the card's anchor, so it is skipped. A boot, a fresh enable and a pageshow
+   * keep reportNow: the worker may hold no entry for this tab at all.
+   */
+  function reportIfChanged() {
+    if (!enabledKnown || !enabled || orphaned) return;
+    const state = readFull();
+    if (!showable(state)) {
+      gone();
+      return;
+    }
+    if (reported && unchanged(state) && metadataIdentity(state) === lastMeta && !pausedSeek(state)) return;
+    report(state);
+  }
+
+  /**
+   * The card-visible metadata, apart from the sample: a page-data event often
+   * only fills the artist, the album or the art while title and timing are
+   * unchanged. That is a change on the wire, so it is compared on its own.
+   */
+  function metadataIdentity(state) {
+    return JSON.stringify([
+      state.channel || null,
+      state.album || null,
+      state.views || null,
+      state.artworkUrl || null,
+      state.artistUrl || null,
+      state.albumUrl || null
+    ]);
   }
 
   /**
@@ -535,16 +622,17 @@
     }
     settleTimer = setTimeout(function () {
       settleTimer = null;
-      reportNow();
+      reportIfChanged();
     }, SPA_SETTLE_MS);
   }
 
   function onSpaNavigation() {
     checkUrl();
-    if (settleTimer === null) reportNow();
+    if (settleTimer === null) reportIfChanged();
   }
 
   function onMediaEvent(event) {
+    if (orphaned) return;
     const target = event && event.target;
     const tag = String(target && target.tagName || "").toUpperCase();
     if (tag !== "VIDEO" && tag !== "AUDIO") return;
@@ -568,6 +656,7 @@
    * is the baseline and the same jump cannot send twice.
    */
   function onTimeUpdate(event) {
+    if (orphaned) return;
     const target = event && event.target;
     const tag = String(target && target.tagName || "").toUpperCase();
     if (tag !== "VIDEO" && tag !== "AUDIO") return;
@@ -606,6 +695,19 @@
    * reporting it would re-anchor every tick and spend the worker's send budget
    * on silence. A seek still moves the position, so it still reports.
    */
+  /**
+   * A paused tab's playhead still moves on a scrub whose seeked event was
+   * swallowed. It costs no read: the state is already in hand, and only a
+   * moved position under the same paused sample qualifies.
+   */
+  function pausedSeek(state) {
+    const last = lastSample;
+    if (!last || last.paused !== true || state.paused !== true) return false;
+    if (typeof state.position !== "number" || !isFinite(state.position)) return false;
+    if (typeof last.position !== "number" || !isFinite(last.position)) return false;
+    return Math.abs(state.position - last.position) > 1;
+  }
+
   function drifted(state) {
     const last = lastSample;
     if (!last || last.paused || state.paused) return false;
@@ -695,7 +797,7 @@
   }
 
   function tick() {
-    if (!enabled) return;
+    if (!enabled || orphaned) return;
     checkUrl();
     const state = readTickState();
     if (!showable(state)) {
@@ -703,6 +805,10 @@
       return;
     }
     if (!reported || !unchanged(state)) {
+      report(state);
+      return;
+    }
+    if (pausedSeek(state)) {
       report(state);
       return;
     }
@@ -719,7 +825,7 @@
 
   document.addEventListener("yt-navigate-finish", onSpaNavigation);
   document.addEventListener("yt-page-data-updated", onSpaNavigation);
-  document.addEventListener("visibilitychange", reportNow);
+  document.addEventListener("visibilitychange", reportIfChanged);
   document.addEventListener("timeupdate", onTimeUpdate, true);
 
   window.addEventListener("popstate", onSpaNavigation);
