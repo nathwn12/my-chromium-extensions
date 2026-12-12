@@ -275,7 +275,16 @@ jobs:
             echo "Signed SHASUMS256.txt does not pin win-x64/node.exe at $NODE_EXE_SHA256." >&2
             exit 1
           fi
-          unzip -q "$archive" "node-v${NODE_VERSION}-win-x64/node.exe" -d "$work/extract"
+          bsdtar="/c/Windows/System32/tar.exe"
+          if [ ! -x "$bsdtar" ]; then
+            bsdtar="$(command -v bsdtar || true)"
+          fi
+          if [ -z "$bsdtar" ] || [ ! -x "$bsdtar" ]; then
+            echo "No zip extractor available (bsdtar missing); refusing to stage an unverified installer fixture." >&2
+            exit 1
+          fi
+          mkdir -p "$work/extract"
+          "$bsdtar" -xf "$archive" -C "$work/extract" "node-v${NODE_VERSION}-win-x64/node.exe"
           exe="$work/extract/node-v${NODE_VERSION}-win-x64/node.exe"
           if [ ! -f "$exe" ]; then
             echo "Verified $archive did not contain node.exe; refusing to stage an unverified installer fixture." >&2
