@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [5.10.0] - 2026-12-12
 
 - Rename: the extension displays as Audio Suite in the popup, settings page, manifest and docs; the package folder, package name, storage keys, worklet path and release tags keep `audio-normalizer`.
-- Add: a live meter in the popup shows short-term LUFS, applied gain in dB and true-peak dB; the worklet posts every 32 ms and the popup polls status every 200 ms, so the readout trails the audio by about a quarter second.
+- Add: live-meter telemetry plumbing (worklet posts every 32 ms; popup polls every 200 ms); the readout row is hidden by CSS in 5.11.0 (see 5.11.0 above), so no meter value is displayed.
 - Fix: the worklet meter now has a production subscriber; START subscribes and STOP unsubscribes, and output samples stay bit-identical with metering on or off.
 - Change: the gain slider label reads "Output trim"; the control, its id and its behaviour are unchanged.
 

@@ -18,7 +18,7 @@ Presence Suite is one local MV3 extension and one native messaging host that pub
 ## What is sent
 
 - One activity per enabled source: for YouTube Music, a LISTENING card with the track title, artist, HTTPS artwork and two buttons on `music.youtube.com`; for Crunchyroll, a WATCHING card with the series or episode name, season/episode badge, episode title, position, duration, artwork URL and up to two buttons. Both go to Discord over the local IPC pipe.
-- After a reconnect the host replays the last activity only while its end is still in the future. No remote server receives any of it.
+- After a reconnect the host replays the last activity only while it is still replayable: a timed activity only while its end is in the future and within the replay age bound; a minimal (start-only, no end) activity replays without the end check but not past the age bound. No remote server receives any of it.
 
 ## Local settings
 
