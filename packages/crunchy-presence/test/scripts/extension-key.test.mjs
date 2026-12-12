@@ -75,7 +75,6 @@ async function tempManifest(t, manifest) {
 
 const payloadPath = (root, rel) => path.join(root, ...rel.split('/'));
 
-/** Stand-in payload for tests that only exercise install wiring, not execution. */
 async function seedPayload(root) {
   for (const rel of PAYLOAD) {
     const dest = payloadPath(root, rel);
@@ -84,7 +83,6 @@ async function seedPayload(root) {
   }
 }
 
-/** Real, runnable copy of the package so the relocated launcher can self-test. */
 async function seedRealPayload(root) {
   for (const rel of PAYLOAD) {
     const dest = payloadPath(root, rel);
@@ -94,7 +92,6 @@ async function seedRealPayload(root) {
   await copyFile(path.join(REPO_ROOT, 'manifest.json'), path.join(root, 'manifest.json'));
 }
 
-/** Fake `reg` runner: records argv, keeps the default value in memory. */
 function fakeRegistry() {
   const calls = [];
   const state = { value: null };

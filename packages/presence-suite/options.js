@@ -1,12 +1,3 @@
-/**
- * Presence Suite options controller.
- *
- * Per-source switches, one display settings record (YouTube Music clock and
- * buttons, Crunchyroll buttons and timestamps) and application-ID overrides,
- * plus a read-only diagnostics block. Plain ES
- * module; no new permissions. Shared config.js and bridge-status.js keep
- * validation and labels identical to the worker's.
- */
 
 import {
   CLOCK_DETAILED,
@@ -243,10 +234,6 @@ for (const [source, toggle] of toggles) {
   });
 }
 
-/**
- * All three display switches share one record: a change writes every field,
- * so a partial or corrupt read can never half-apply the display choice.
- */
 const displayToggles = [
   [clockToggle, "clock", (checked) => (checked ? CLOCK_DETAILED : CLOCK_MINIMAL), "YouTube Music"],
   [listenToggle, "listenButton", (checked) => checked, "YouTube Music"],
@@ -293,8 +280,6 @@ for (const [source, field] of clientFields) {
   });
   field.addEventListener("blur", async () => {
     if (composingClientFields.has(source)) {
-      // Blur mid-composition cancels the edit: the in-progress value was
-      // never committed, so it must not reach storage.
       composingClientFields.delete(source);
       dirtyClientFields.delete(source);
       field.value = clientIds[source];

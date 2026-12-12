@@ -152,7 +152,6 @@ function waitFor(predicate, label = "condition", timeoutMs = 8_000) {
   });
 }
 
-/** Spawn the real CLI host so the environment overrides are proven on the wire. */
 async function spawnHost({ env = {}, messages = [] } = {}) {
   const child = spawn(process.execPath, [HOST_PATH], {
     stdio: ["pipe", "pipe", "pipe"],

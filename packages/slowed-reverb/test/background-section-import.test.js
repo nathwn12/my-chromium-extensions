@@ -63,7 +63,6 @@ function digestOf(sections) {
   return nodeCrypto.createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
 }
 
-/** chrome.storage.local with the real API shapes. */
 function createStorage(initial) {
   const data = clone(initial || {});
   const setCalls = [];
@@ -130,7 +129,6 @@ function createStorage(initial) {
   };
 }
 
-/** Loads the real service worker with only the chrome surface it touches. */
 function loadBackground(storage, options) {
   const opts = options || {};
   const state = { payload: opts.payload === undefined ? null : opts.payload, tabs: opts.tabs || [] };

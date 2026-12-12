@@ -187,9 +187,6 @@ const METER_FRESH_MS = 150;
     } else if (armDecision === 'pending') {
       armDecision = (config.enabled || config.seen) && !config.excluded ? 'allowed' : 'denied';
     } else if (armDecision === 'denied' && !arrivedAtDocumentStart) {
-      // Explicit late injection into an already-playing document. Only a
-      // currently enabled, non-excluded host may arm; a disabled host stays
-      // passive so other tabs and frames are never armed unintentionally.
       armDecision = config.enabled && !config.excluded ? 'allowed' : 'denied';
     }
     if (config.excluded) {
@@ -232,11 +229,6 @@ const METER_FRESH_MS = 150;
     return previousSiteKey;
   }
 
-  /**
-   * The extension-message listener, registered from two places: the ordinary
-   * armed frame, and the timeout recovery surface of a frame whose storage read
-   * never answered. Idempotent, and released with every other listener.
-   */
   function registerRuntimeMessageListener() {
     if (state.runtimeListenerArmed || state.detached) return;
     const onRuntimeMessage = (message, _sender, sendResponse) => {
@@ -305,19 +297,6 @@ const METER_FRESH_MS = 150;
     state.runtimeListenerArmed = true;
   }
 
-  /**
-   * Rule 6: the per-frame exclusion signal.
-   *
-   * Exactly ONE `chrome.storage.onChanged` listener exists in this frame, and it
-   * is registered before the bootstrap read (so it survives a hung or failed
-   * read) and kept through teardown (so a torn-down frame still owns the one
-   * inert surface the contract allows). It never reacts to page activity.
-   *
-   * An exclusion write for this host, or any ancestor of it, runs the SAME
-   * dispose path the explicit `TOGGLE_CHANGED excluded` teardown runs. That is
-   * what reaches an embedded frame on an excluded host inside an allowed tab:
-   * the worker's tab selection is by top-level host and skips the tab entirely.
-   */
   function registerStorageExclusionSignal() {
     if (storageSignalArmed) return;
     if (!state.siteKey) refreshLocationState();
@@ -653,8 +632,6 @@ const METER_FRESH_MS = 150;
   function handleReinject() {
     refreshLocationState();
     console.log('[cs] reinjected on:', state.hostname, location.href);
-    // Drop replies still in flight from the previous instance before the new
-    // session issues its own requests.
     appliedStatusSeq = statusSeq;
     if (state.detached) {
       state.detached = false;
@@ -668,11 +645,6 @@ const METER_FRESH_MS = 150;
     return state.enabled && (state.injecting || state.syncInFlight || Boolean(state.activeSync));
   }
 
-  /**
-   * May this document start work at all? A document that loaded with a hook
-   * decision may, and an explicit late injection into an enabled document may
-   * too (bootstrap grants it). Teardown and status work in every case.
-   */
   function mayStartWork() {
     return armDecision === 'allowed' && !state.detached && !state.excluded;
   }
@@ -910,8 +882,6 @@ const METER_FRESH_MS = 150;
     listenerRemovers = [];
     state.bootstrapped = false;
     state.runtimeListenerArmed = false;
-    // Invalidate replies from this session, including the STOP just posted:
-    // none may reassert state on a torn-down frame.
     appliedStatusSeq = statusSeq;
     rememberExclusion(state.siteKey, true);
     console.log('[cs] torn down (excluded):', state.siteKey, reason);
@@ -1130,10 +1100,6 @@ const METER_FRESH_MS = 150;
 
   const CONTROL_ACTIONS = { START: 'start', STOP: 'stop', SET_GAIN: 'setGain', SET_TARGET_LUFS: 'setTargetLufs', SET_CEILING_DB: 'setCeilingDb', SET_DEBUG: 'setDebug' };
 
-  // Concurrent CONTROL_HOOK requests can resolve out of order: a delayed reply
-  // for an older request must not reapply over a newer confirmed receipt.
-  // Each request carries a monotonic seq; the receiving boundary drops any
-  // reply at or older than the newest already applied one.
   let statusSeq = 0;
   let appliedStatusSeq = 0;
 
@@ -1287,8 +1253,6 @@ const METER_FRESH_MS = 150;
       }
     }
 
-    // `hookActive` means armed (worklet routed). Only a processing receipt may
-    // paint the popup Active; an empty page or a page-owned source has none.
     const processing = state.hookActive && state.hookProcessing === true;
     const indicator = contentShared.getPopupIndicator({
       enabled,

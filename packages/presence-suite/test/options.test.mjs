@@ -33,8 +33,6 @@ function spyReads(chrome) {
   return reads;
 }
 
-// Mutation: restore options.js load() to get([ENABLED_KEY, STATUS_KEY]) followed by
-// one get([clientIdKey(source)]) per source in the loop -> 3 reads instead of 1.
 test("options load fetches enabled, display settings, status and every client ID in a single storage read", async () => {
   const chrome = createChrome({
     local: {
@@ -56,7 +54,6 @@ test("options load fetches enabled, display settings, status and every client ID
       clientIdKey(SOURCE_CRUNCHY),
       clientIdKey(SOURCE_YOUTUBE_MUSIC),
     ]);
-    // Both values are resolved from that one result, not from later reads.
     assert.equal(ui.doc.getElementById("enabled-" + SOURCE_CRUNCHY).checked, true);
     assert.equal(ui.doc.getElementById("clientId-" + SOURCE_CRUNCHY).value, OVERRIDE);
     assert.equal(
@@ -68,8 +65,6 @@ test("options load fetches enabled, display settings, status and every client ID
   }
 });
 
-// Mutation: restore the unconditional host line (labels[source] from status.hostSources)
-// -> the switched-off source shows "Connected" with data-state="connected", not "Off".
 test("options shows Off and clears the host state for a switched-off source", async () => {
   const status = {
     bridgeState: "connected",
@@ -88,7 +83,6 @@ test("options shows Off and clears the host state for a switched-off source", as
     assert.equal(offHost.textContent, "Off");
     assert.equal(offHost.getAttribute("data-state"), null);
 
-    // Enabled sources keep the existing host copy and state.
     const onHost = ui.doc.getElementById(SOURCE_YOUTUBE_MUSIC + "-host");
     assert.equal(onHost.textContent, "Connected");
     assert.equal(onHost.dataset.state, "connected");

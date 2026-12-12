@@ -17,7 +17,6 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "..", "..", "extract-youtube.js"), "utf8");
 
-/** extract-youtube.js is a classic content script; evaluate it and grab its exports. */
 function loadExtractor() {
   const context = createContext({});
   runInContext(source, context, { filename: "extract-youtube.js" });
@@ -26,7 +25,6 @@ function loadExtractor() {
 
 const api = loadExtractor();
 
-/** The extractor runs in a vm realm; round-trip proves the payload is serializable. */
 function read(doc, nav, loc) {
   return JSON.parse(JSON.stringify(api.read(doc, nav, loc)));
 }

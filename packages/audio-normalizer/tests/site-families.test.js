@@ -1,8 +1,4 @@
 'use strict';
-// Site families: one registry in shared.js is the only place that names the
-// landing hosts of a product. Registration, the content-script config read and
-// the popup all derive from it. youtube's music host is excluded by DEFAULT and
-// stays reachable only by an explicit per-host enable.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');

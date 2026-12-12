@@ -25,11 +25,6 @@
     return Math.round(numeric * 100) / 100;
   }
 
-  /**
-   * A wheel volume is a whole percentage in player scale, so it clamps instead
-   * of falling back to a default: 120 -> 100, -5 -> 0. Anything that is not a
-   * number (or a numeric string) is "never set", not zero.
-   */
   function clampVolume(value) {
     if (value === null || value === undefined || value === '') return null;
     if (typeof value !== 'number' && typeof value !== 'string') return null;

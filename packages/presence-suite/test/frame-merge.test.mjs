@@ -67,32 +67,27 @@ function videoFrame(overrides = {}) {
   };
 }
 
-// Mutation: make isTrustedFrameUrl always return false (reject every iframe).
 test("isTrustedFrameUrl accepts the site's own watch-frame origin and path", () => {
   assert.equal(isTrustedFrameUrl("https://www.crunchyroll.com/watch/G6VU774M5/player", TAB), true);
   assert.equal(isTrustedFrameUrl("https://www.crunchyroll.com/watch/G6VU774M5", TAB), true);
 });
 
-// Mutation: drop the frame.origin !== tab.origin check.
 test("isTrustedFrameUrl rejects a different origin even on a crunchy subdomain", () => {
   assert.equal(isTrustedFrameUrl("https://static.crunchyroll.com/watch/G6VU774M5/embed", TAB), false);
   assert.equal(isTrustedFrameUrl("https://evil.example/watch/G6VU774M5", TAB), false);
 });
 
-// Mutation: change the host regex to /crunchyroll\.com/ without the (^|\.) boundary.
 test("isTrustedFrameUrl rejects a look-alike host", () => {
   const lookalike = "https://www.crunchyroll.com.evil.com/watch/G6VU774M5";
   assert.equal(isTrustedFrameUrl(lookalike, lookalike), false);
 });
 
-// Mutation: drop the https protocol check.
 test("isTrustedFrameUrl rejects a non-https frame", () => {
   assert.equal(isTrustedFrameUrl("http://www.crunchyroll.com/watch/G6VU774M5", TAB), false);
   const httpTab = "http://www.crunchyroll.com/watch/G6VU774M5";
   assert.equal(isTrustedFrameUrl(httpTab, httpTab), false);
 });
 
-// Mutation: make resolveTab's pick(field) read from the newest frame instead of top.
 test("mergeFrame keeps top metadata separate from the iframe's video truth", () => {
   const entry = newEntry();
   mergeFrame(entry, topFrame(), 1000);
@@ -110,7 +105,6 @@ test("mergeFrame keeps top metadata separate from the iframe's video truth", () 
   assert.equal(entry.frames[3].series, null, "iframe must not inherit top metadata");
 });
 
-// Mutation: make mergeFrame clear entry.top when a frame reports hasVideo:false.
 test("a frame reporting hasVideo:false does not erase the series title", () => {
   const entry = newEntry();
   mergeFrame(entry, topFrame(), 1000);
@@ -121,7 +115,6 @@ test("a frame reporting hasVideo:false does not erase the series title", () => {
   assert.equal(resolved.hasVideo, false);
 });
 
-// Mutation: make any gone scope return "delete" (drop the whole tab entry).
 test("applyGoneToEntry with frame scope removes only the reported frame", () => {
   const entry = newEntry();
   mergeFrame(entry, topFrame(), 1000);
@@ -136,7 +129,6 @@ test("applyGoneToEntry with frame scope removes only the reported frame", () => 
   assert.equal(applyGoneToEntry(entry, 0, "frame", 1200), "delete");
 });
 
-// Mutation: treat scope "tab" like "frame" (return the entry instead of "delete").
 test("applyGoneToEntry with tab scope clears the whole entry", () => {
   const entry = newEntry();
   mergeFrame(entry, topFrame(), 1000);

@@ -2,10 +2,6 @@
 
 /* global require, __dirname, setImmediate */
 
-// Offline envelope proof for the accelerated looping handoff. No playback,
-// no browser, no device: a fake wall clock drives numeric gain and mute state.
-// Oracle: while the processed graph is hard-zeroed, the raw element path must
-// be closed. An unmuted element with master gain 0 is an audible raw window.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -209,8 +205,6 @@ test('loop handoff: budget exhaustion never opens the raw next-song path', async
     assert.equal(media.playbackRate, RATE, 'ATTACH: the intended rate is written');
     assert.ok(masterGain(env) > 0.1, 'ATTACH: master gain is audible');
 
-    // BURST9: nine external unmutes inside one rolling second. The eighth is
-    // corrected; the ninth exhausts the budget and enters the cooldown.
     for (let i = 0; i < 9; i++) {
       media.muted = false;
       media.dispatchEvent(new Event('volumechange'));
@@ -219,9 +213,6 @@ test('loop handoff: budget exhaustion never opens the raw next-song path', async
     const burst = { muted: media.muted, master: masterGain(env), rate: media.playbackRate };
     assert.ok(env.live().budgetBypassedCount >= 1, 'BURST9: the budget bypass engaged');
 
-    // LOAD_IN_COOLDOWN: the next song's source signal lands inside the same
-    // second. syncMediaController returns while budgetBypassed holds, so the
-    // tap cannot rebuild and master gain stays hard-zeroed.
     media.currentTime = 0;
     media.currentSrc = 'https://music.youtube.com/stream/song-b';
     env.fireDoc('loadedmetadata', media);
@@ -231,9 +222,6 @@ test('loop handoff: budget exhaustion never opens the raw next-song path', async
     await env.runIntervals();
     const load = { muted: media.muted, master: masterGain(env), rate: media.playbackRate };
 
-    // LEAK: YTM unmutes the element for the next song while the cooldown is
-    // still active. The oracle: a hard-zeroed graph with an unmuted element is
-    // an audible raw window, not a silent handoff.
     media.muted = false;
     media.dispatchEvent(new Event('volumechange'));
     await Promise.resolve();
@@ -248,8 +236,6 @@ test('loop handoff: budget exhaustion never opens the raw next-song path', async
         + ', load muted=' + load.muted + '/master=' + load.master + ')'
     );
 
-    // RECOVER: a fresh play after the cooldown rebuilds the tap and restores
-    // the processed path. The safety guard must not block recovery.
     env.advance(SONG_QUERY_TIMEOUT_MS + 2);
     env.fireDoc('play', media);
     await env.settle();
@@ -262,11 +248,6 @@ test('loop handoff: budget exhaustion never opens the raw next-song path', async
   }
 });
 
-// ---------------------------------------------------------------------------
-// Track handoff: the outgoing A-B loop's settle correction must not seek a
-// reused incoming element while the incoming identity read is in flight.
-// No browser, no audio, no device: an injected clock, media and DOM only.
-// ---------------------------------------------------------------------------
 
 const ACTIONS_SOURCE = fs.readFileSync(path.join(ROOT, 'player-actions.js'), 'utf8');
 function loadActions() {
@@ -418,8 +399,6 @@ test('handoff: outgoing settle does not seek a reused element during identity re
   const harness = await armedA();
   const media = harness.media();
 
-  // Natural Next: the same element is reused for B, B is at its top, and the
-  // URL still names A while the identity read is in flight.
   media.currentSrc = 'https://music.youtube.com/stream/song-b';
   media.duration = 200;
   media.currentTime = 0;
@@ -454,8 +433,6 @@ test('handoff control: stale settle after identity resolution does not seek B', 
   media.currentTime = 0;
   harness.controller.suspendSongIdentity();
 
-  // The push answers the suspension, but the URL has not caught up: the stale
-  // key still names A. The cancelled A-era settle must not fire into B.
   harness.controller.setSongId('song-b', PAGE_B);
   harness.advance(SETTLE_MS);
   harness.timers.fireTimeout(SETTLE_MS);

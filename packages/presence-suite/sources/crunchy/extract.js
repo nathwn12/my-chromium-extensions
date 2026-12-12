@@ -352,7 +352,7 @@
         const m = /^(\d+)\s*x\s*(\d+)$/.exec(sizes.trim());
         if (m) area = Number(m[1]) * Number(m[2]);
       }
-      if (area < 0) area = i; // fall back to document order (later = larger)
+      if (area < 0) area = i;
       if (area >= bestArea) {
         bestArea = area;
         best = url;
@@ -438,7 +438,7 @@
       try {
         data = JSON.parse(raw);
       } catch (_) {
-        continue; // malformed JSON-LD is never fatal
+        continue;
       }
       const items = flattenJsonLd(data);
       for (let i = 0; i < items.length; i += 1) {

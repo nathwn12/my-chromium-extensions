@@ -1,8 +1,4 @@
 'use strict';
-// Silent behavior regressions for the arm path. Both tests execute the REAL
-// source: page-hook.js runs in a MAIN-world VM, and installFrameGate is
-// extracted from background.js and run in that same world. No browser, no
-// audio device, no playback.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -1,13 +1,4 @@
 'use strict';
-// Unprocessed-element paths: the loud-side containment contract. A media element the
-// extension cannot capture must stay audible and unprocessed, and the popup must say
-// "Limited" instead of claiming Active. These are static source assertions over the real
-// page-hook.js / popup.js: no browser, no audio device, no playback (repo AGENTS.md).
-//
-// The behavioral versions of these paths already live in exclusion.test.js (popup pill),
-// exclusion-frames.test.js (InvalidStateError -> unmanaged, audible) and
-// global-default.test.js (guard presence). This file binds the three guards together so
-// a future edit cannot drop one side of the contract while the others stay green.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,8 +9,6 @@ const HOOK = fs.readFileSync(path.join(ROOT, 'page-hook.js'), 'utf8');
 const POPUP = fs.readFileSync(path.join(ROOT, 'popup.js'), 'utf8');
 
 test('a page-owned element is skipped before capture, never re-captured', () => {
-  // page-hook.js: an element the page already wired into its own Web Audio graph is
-  // left alone. Re-capturing it would throw InvalidStateError and silence nothing.
   assert.ok(HOOK.includes('if (mediaElement.__tnWebAudio) return;'),
     'the page-owned guard returns before createMediaElementSource');
   const guardIndex = HOOK.indexOf('if (mediaElement.__tnWebAudio) return;');
@@ -56,7 +45,6 @@ test('the status surface reports the unmanaged count the popup turns into Limite
 });
 
 test('destroy is the only path that releases captures, so a page-owned verdict survives', () => {
-  // Re-capture after a release would throw again; the extension must not attempt it.
   assert.ok(HOOK.includes('unmanagedMediaElements.clear()'),
     'the unmanaged set is cleared only by an explicit teardown');
   const clearIndex = HOOK.indexOf('unmanagedMediaElements.clear()');

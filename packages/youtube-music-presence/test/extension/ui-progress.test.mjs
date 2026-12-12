@@ -18,12 +18,10 @@ function loadExtractor() {
 }
 const api = loadExtractor();
 
-/** The extractor runs in a vm realm; round-trip proves the payload is serializable. */
 function read(doc, nav, loc) {
   return JSON.parse(JSON.stringify(api.read(doc, nav, loc)));
 }
 
-/** Whole-second player event; the worker hands the builder this stamp +250 ms at 0.80x. */
 const SAMPLE_AT = 1_700_000_000_000;
 const BIASED_AT = SAMPLE_AT + 250;
 

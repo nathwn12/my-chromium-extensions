@@ -311,7 +311,7 @@ test('exclude (destroy) -> enable re-adopts the parked source and normalizes wit
   assert.equal(A.__tnAttached, true, 'the element is normalized while enabled');
   assert.equal(isRoutedThroughWorklet(h.edges, routeOf(h)), true, 'routed through the worklet');
 
-  h.control('destroy', {});       // exclusion/uninstall: stop processing, keep the page audible
+  h.control('destroy', {});
   await sleep(250);
   assert.equal(A.__tnAttached !== true, true, 'released from this instance registry');
   assert.notEqual(h.contexts[0].state, 'closed', 'the parked context stays open at unity');

@@ -1,8 +1,3 @@
-// Real extractor, real content script: a page with no player bar falls back to
-// document.title, and that fallback synthesises the track link from the page
-// URL, so the read is self-consistent (link id === media id) yet still names a
-// song the page no longer shows. It must not become the snapshot the poll
-// re-uses after the real bar arrives.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

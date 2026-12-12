@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: install the native messaging host for Chrome, Edge and Brave.
- *
- *   node scripts/install-host.mjs [--check] [--json]
- *
- * `--check` verifies without writing. Every registry write is a `reg add` child
- * process; every verification reads the key's default value back.
- */
 
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,7 +14,6 @@ const execFileAsync = promisify(execFile);
 export const HOST_NAME = 'com.nathwn12.crunchy_presence';
 export const INSTALL_DIR_NAME = 'crunchy-presence';
 
-/** Fixed runnable payload, copied into the install dir with its layout intact. */
 export const PAYLOAD = Object.freeze([
   'native/host.mjs',
   'native/arrpc.mjs',
@@ -31,9 +22,7 @@ export const PAYLOAD = Object.freeze([
   'bridge-status.js',
   'package.json',
 ]);
-/** Minimal module marker so the app-local payload loads without a type warning. */
 export const HOST_PACKAGE_JSON = '{"type":"module"}\n';
-/** Launcher target, resolved from the launcher's own directory by cmd.exe. */
 export const HOST_SCRIPT_REL = 'native\\host.mjs';
 
 const IMPORT_FROM_RE = /\bfrom\s*['"](\.[^'"]+)['"]/g;
@@ -45,10 +34,8 @@ export const REGISTRY_ROOTS = Object.freeze([
   { label: 'Brave', key: 'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts' },
 ]);
 
-/** Default registry runner: one `reg` child process, no shell. */
 export const REG_TIMEOUT_MS = 10_000;
 
-/** A hung reg.exe is a named error, never an unbounded wait. */
 export function regError(args, error) {
   const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT';
   const wrapped = timedOut
@@ -159,12 +146,6 @@ async function checkPayload({ root, dir }) {
   return checks;
 }
 
-/**
- * Static import-graph guard: every relative specifier in a payload's native
- * entry modules must already exist in the installed payload. No module is
- * evaluated; this reads specifiers only, so a new local import cannot pass
- * --check while its target is left behind in the checkout.
- */
 export function localImportTargets({ root, dir }) {
   const checks = [];
   for (const rel of PAYLOAD) {

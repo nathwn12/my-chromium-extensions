@@ -314,7 +314,6 @@ test('TOCTOU: a junction planted after validation aborts install with no outside
     exec: fakeExec(manifestFor(localAppData)),
     onBeforeWrite: () => {
       if (planted) return;
-      // Planted after installPaths validation, before the first payload copy.
       mkdirSync(path.join(localAppData, INSTALL_DIR_NAME), { recursive: true });
       symlinkSync(outside, path.join(localAppData, INSTALL_DIR_NAME, 'native'), 'junction');
       planted = true;

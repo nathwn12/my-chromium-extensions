@@ -34,7 +34,6 @@ async function tempDir(t) {
   return dir;
 }
 
-/** Fake `reg` runner: records argv, keeps the default value in memory. */
 function fakeRegistry() {
   const calls = [];
   const state = { value: null };

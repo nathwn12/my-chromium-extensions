@@ -1,6 +1,3 @@
-/**
- * Options page controller. Plain ES module, no framework.
- */
 
 import { clientIdToPersist } from "./config.js";
 import { presentStatus } from "./bridge-status.js";

@@ -1,7 +1,4 @@
 'use strict';
-// Silent, deterministic regression for the TikTok "video frozen, audio continues" report.
-// No browser, no audio device, no playback: the graph is a fake and frame presentation is
-// a counter. The two browser facts encoded here are cited in the test body.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -61,7 +58,6 @@ function loadHook() {
       this._muted = false;
       this.mutedWrites = [];
       this.videoFrames = 0;
-      // Spy on the assign the hook makes in armHookGuard/restoreHookGuard.
       Object.defineProperty(this, 'muted', {
         configurable: true,
         get() { return this._muted; },
@@ -73,9 +69,6 @@ function loadHook() {
       this.dispatchEvent({ type: 'playing' });
       return Promise.resolve();
     }
-    // W3C Media Capture from DOM Elements: a muted media element's VideoTrack
-    // "ceases to capture new frames", so the last frame is what stays visible.
-    // https://w3c.github.io/mediacapture-fromelement/#html-media-element-media-capture-extensions
     presentFrame() { if (!this._muted) this.videoFrames += 1; return this.videoFrames; }
   }
 
@@ -149,9 +142,6 @@ function loadHook() {
   const control = (action, payload) => sandbox.__tnHookV6(action, payload || {});
   control('start', { gainDb: 0, workletUrl: WORKLET_URL });
 
-  // Audio reaches the destination when the source has a path there; per W3C the
-  // WebAudio feed is independent of the element's muted flag.
-  // https://w3c.github.io/mediacapture-fromelement/ and WebAudio/web-audio-api#1202
   const audioFlows = (el) => {
     const src = el.__tnSource;
     if (!src || src.context.state !== 'running') return false;
@@ -182,8 +172,6 @@ test('feed re-attach of an already-captured video must not mute it: frames keep 
   const source = video.__tnSource;
   assert.ok(source, 'the element owns its one source node');
 
-  // TikTok feed churn: an ended/emptied video is detached from the session but
-  // keeps the same source node, then the same element is replayed.
   video.dispatchEvent({ type: 'ended' });
   await waitFor(() => video.__tnAttached !== true, 'the feed detach');
   assert.equal(video.__tnSource, source, 'detach never drops the captured source');
@@ -193,8 +181,6 @@ test('feed re-attach of an already-captured video must not mute it: frames keep 
   const framesBefore = video.videoFrames;
   await video.play();
 
-  // The freeze window is synchronous: armHookGuard assigns muted = true before
-  // the first await in the cached-source attach path.
   video.presentFrame();
   assert.equal(video.videoFrames, framesBefore + 1,
     'the captured video presents a frame during re-attach, not a held last frame');

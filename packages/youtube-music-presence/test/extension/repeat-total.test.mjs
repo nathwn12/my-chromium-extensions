@@ -53,7 +53,6 @@ function bootWorker() {
   return { chrome, clock, port, worker };
 }
 
-/** One content-script realm whose Date.now is the test clock. */
 function bootPage(clock) {
   const mediaNode = audio({
     duration: TOTAL,
@@ -85,7 +84,6 @@ function bootPage(clock) {
     setSession(text, playbackState = "playing") {
       page.navigator.mediaSession = { metadata: { title: text }, playbackState };
     },
-    /** A poll at the current clock instant: no time passes inside the read. */
     read() {
       handle.poll();
       return this.states().at(-1);
@@ -109,18 +107,6 @@ function frames(port) {
   return port.sent.filter((message) => message.t === "activity" && message.activity);
 }
 
-/**
- * The owner's loop on a hidden tab. The first sample is honest: 0:00 / 2:47 on
- * a 167 s track, so the card carries a live 167 s pair. At the repeat boundary
- * the player bar momentarily reads its collapsed pair "0:02 / 0:02" while the
- * media element has no duration (the MSE reset), and the extractor therefore
- * falls back to the bar clock. The next poll recovers "0:00 / 2:47" on an
- * element whose duration is 167 again.
- *
- * Nothing the content script publishes here may reach the wire as a 2 s total
- * or as a pair whose end is at or before its own sample instant: Discord reads
- * a past end as "no total" and renders a bare rising elapsed timer.
- */
 test("a hidden repeat boundary never publishes an expired or two-second total", async () => {
   const { chrome, clock, port, worker } = bootWorker();
   await worker.start();
@@ -138,11 +124,9 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
     `the first frame carries the real total: ${JSON.stringify(firstFrame)}`
   );
 
-  /** Alt-tabbed: the page keeps polling while hidden. */
   env.page.setVisibility("hidden");
   env.setSession(TRACK, "playing");
 
-  /** The loop boundary: bar clock collapses to 0:02 / 0:02, element duration is null. */
   clock.advance(1600);
   env.setClock("0:02 / 0:02");
   const media = env.media();
@@ -154,7 +138,6 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
   sendState(chrome, { ...boundary, at: clock.now() });
   assert.equal(frames(port).length, 1, "a held boundary does not rewrite the published card");
 
-  /** The next poll recovers the real element and the real total. */
   clock.advance(1600);
   env.setClock(`0:00 / ${TOTAL_CLOCK}`);
   media.duration = TOTAL;
@@ -168,7 +151,6 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
   const sent = [first, recovery];
   const out = frames(port);
 
-  /** (i) No timed frame may be empty or already expired at its sample instant. */
   for (let i = 0; i < out.length; i += 1) {
     const activity = out[i].activity;
     if (!activity.timestamps) continue;
@@ -181,7 +163,6 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
     );
   }
 
-  /** (ii) The 167 s track never publishes a 2 s total. */
   for (let i = 0; i < out.length; i += 1) {
     const activity = out[i].activity;
     if (!activity.timestamps) continue;
@@ -192,7 +173,6 @@ test("a hidden repeat boundary never publishes an expired or two-second total", 
     );
   }
 
-  /** (iii) The recovery frame restores the total and anchors to the live playhead. */
   const last = out[1].activity;
   assert.ok(last.timestamps, `the recovery frame is timed: ${JSON.stringify(last)}`);
   assert.equal(

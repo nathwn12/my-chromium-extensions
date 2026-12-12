@@ -50,12 +50,6 @@
     }
   }
 
-  /**
-   * The real song id. The URL alone is not identity: YouTube Music Home plays
-   * from `/` with no `?v=`, and the player can swap tracks without the URL
-   * naming one. `getVideoData().video_id` is the player's own answer for the
-   * media that is loaded, in song mode and video mode alike.
-   */
   function playerVisible(player) {
     try {
       if (typeof player.getClientRects === 'function' && player.getClientRects().length > 0) return true;
@@ -101,12 +95,6 @@
     }
   }
 
-  /**
-   * Answers a request with the player's own current id. This is a read, never
-   * an inference from an event: the caller sends an id and correlates the reply,
-   * so one that crosses a later push can be discarded. A null id means the
-   * player had nothing readable - not that no song is playing.
-   */
   function replySongState(data) {
     if (typeof data.id !== 'string' && typeof data.id !== 'number') return;
     const song = playerSong();
@@ -118,11 +106,6 @@
     });
   }
 
-  /**
-   * Pushes the current id (or null) so the content script never depends on the
-   * URL. Forced on song events; deduped on soft signals so a revive storm does
-   * not re-post the same id.
-   */
   function postSong(reason, force) {
     const song = playerSong();
     const videoId = song ? song.videoId : null;
@@ -134,14 +117,6 @@
     emit('SLRA_SONG', reason, { token: pageToken(), videoId, title: song ? song.title : '' });
   }
 
-  /**
-   * Native volume truth, pushed. A YTM slider drag or keyboard step changes
-   * the player volume with no wheel involved; the page volunteers the
-   * player-scale value over the existing SLRA_VOLUME_STATE type (no id, so
-   * the content script never confuses it with a SET reply). No new message
-   * type and no read-request surface: the volume GET ban stays intact, and the
-   * read below is the same getter the SET reply already uses.
-   */
   function postVolume(reason) {
     if (reason === 'poll' && state.pendingVolumeReplies > 0) return;
     const reading = readPlayerVolume();
@@ -215,10 +190,6 @@
     }, VOLUME_SLIDER_HIDE_MS);
   }
 
-  /**
-   * Mirrors the applied percentage into YouTube Music's control. No input/change
-   * event is dispatched: that could loop back into YTM's own volume write.
-   */
   function syncVolumeUi(percent) {
     const value = Number(percent);
     if (!Number.isFinite(value)) return;

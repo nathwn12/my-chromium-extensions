@@ -33,10 +33,6 @@ function fakeEl() {
   };
 }
 
-/**
- * Load popup.js against a fake extension API. A query string gives every test
- * a fresh module instance, so the module-level element handles cannot leak.
- */
 async function boot({ status = {}, enabled = true } = {}) {
   let live = { ...status, enabled };
   let changedListener = null;

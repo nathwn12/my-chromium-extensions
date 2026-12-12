@@ -1,31 +1,20 @@
 #!/usr/bin/env node
-/**
- * Dependency-free icon generator: near-black rounded tile (#0d0f13),
- * Crunchyroll-orange play triangle, green status dot, transparent outside.
- * Glyph occupies 84% of the canvas centred (8% transparent
- * rim on every side). Writes 16/24/32/48/128 PNGs next to this folder.
- *
- *   node tools/make-icons.mjs          # write + verify
- *   node tools/make-icons.mjs --check  # verify only (no writes)
- *
- * Output bytes are deterministic: same raster, same zlib settings, same file.
- */
 import { deflateSync } from "node:zlib";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const SIZES = [16, 24, 32, 48, 128];
-const INSET = 0.08; // transparent rim on every side
-const GLYPH = 0.84; // 1 - 2 * INSET; glyph extent in canvas fractions
+const INSET = 0.08;
+const GLYPH = 0.84;
 const SUPERSAMPLE = 4;
-const TILE = [0x0d, 0x0f, 0x13]; // near-black tile, same language as sibling packages
-const ORANGE = [0xf4, 0x75, 0x21]; // play triangle, Crunchyroll orange
-const GREEN = [0x4a, 0xde, 0x80]; // status dot, no dark ring (reads directly on the tile)
-const DOT_CX = 0.707; // dot centre, canvas fractions (matches prior silhouette)
+const TILE = [0x0d, 0x0f, 0x13];
+const ORANGE = [0xf4, 0x75, 0x21];
+const GREEN = [0x4a, 0xde, 0x80];
+const DOT_CX = 0.707;
 const DOT_CY = 0.707;
-const DOT_R = 0.074; // dot radius, canvas fractions
-const CORNER_RADIUS = 0.22; // fraction of the side
+const DOT_R = 0.074;
+const CORNER_RADIUS = 0.22;
 const TRIANGLE = [
   [0.37, 0.27],
   [0.37, 0.73],
@@ -130,16 +119,16 @@ function encodePng(size, pixels) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // truecolour with alpha
-  ihdr[10] = 0; // deflate
-  ihdr[11] = 0; // adaptive filtering
-  ihdr[12] = 0; // no interlace
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
   const stride = size * 4;
   const raw = Buffer.alloc((stride + 1) * size);
   for (let y = 0; y < size; y += 1) {
-    raw[y * (stride + 1)] = 0; // filter: none
+    raw[y * (stride + 1)] = 0;
     pixels.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
 

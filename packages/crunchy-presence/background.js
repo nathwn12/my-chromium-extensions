@@ -15,7 +15,7 @@ import { HOST_NAME, resolveClientId } from "./config.js";
 import { classifyBridgeFailure } from "./bridge-status.js";
 
 const ALARM_NAME = "crp-watchdog";
-const ALARM_PERIOD_MINUTES = 0.5; // 30s watchdog
+const ALARM_PERIOD_MINUTES = 0.5;
 const MAX_UPDATES = 5;
 const UPDATE_WINDOW_MS = 20000;
 const MIN_GAP_MS = 1000;
@@ -72,7 +72,7 @@ export function smartTruncate(value, max = MAX_TEXT) {
     if (at > end) end = at;
   }
   if (end >= 0) {
-    end += 1; // keep the punctuation, drop the space
+    end += 1;
   } else {
     const space = body.lastIndexOf(" ");
     end = space > 0 ? space : Math.max(1, max - 1);
@@ -175,7 +175,7 @@ export function buildActivity(state, now = Date.now(), options = {}) {
   if (!details) return null;
 
   const activity = {
-    type: 3, // WATCHING
+    type: 3,
     details,
     state: stateLine
   };
@@ -207,11 +207,6 @@ export function buildActivity(state, now = Date.now(), options = {}) {
     Number.isFinite(position)
   ) {
     const reportedSec = Math.max(0, Math.floor(position));
-    // At or past the end, the old maths stamped `end` at `now`; the pair was
-    // born expired and Discord dropped the total for a bare elapsed timer.
-    // Stop one whole second short instead: an end at the next second boundary
-    // is still in the future, and `end - start` stays the real episode length,
-    // so the total is never rewritten to a shorter read.
     const atSec = Math.min(reportedSec, durationSec - 1);
     const baseSec = Math.floor(now / 1000);
     activity.timestamps = {
@@ -320,8 +315,6 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     signals: Array.isArray(frame.signals) ? frame.signals : [],
     receivedAt: Number.isFinite(frame.receivedAt) ? frame.receivedAt : now
   };
-  // A hold releases only on changed evidence from the other source. A
-  // duplicate or keepalive from the old episode confirms nothing.
   if (stored.frameId === 0) {
     const key = identityKey(stored);
     const changed = entry.lastTopIdentity !== undefined && entry.lastTopIdentity !== key;
@@ -331,24 +324,18 @@ export function mergeFrame(entry, frame, now = Date.now()) {
         entry.knownDuration = reportedDuration;
         entry.knownDurationIdentity = key;
       } else {
-        // Same episode, a much shorter read: keep the known total on the frame
-        // too, so a top frame that owns the video cannot collapse the card.
         stored.duration = entry.knownDuration;
       }
     } else if (changed) {
-      // The top moved on without a length; the known length belongs to the
-      // episode just left, so a confirming frame may set the new total.
       entry.knownDurationIdentity = undefined;
     } else if (entry.knownDurationIdentity === undefined &&
         Number.isFinite(entry.knownDuration)) {
-      // First identity to name a length learned from an identity-less frame.
       entry.knownDurationIdentity = key;
     }
     entry.top = stored;
     entry.lastTopIdentity = key;
     if (changed) {
       if (entry.awaitingTop) entry.awaitingTop = false;
-      // A frame carrying its own video is already self-confirmed.
       else if (!stored.hasVideo) {
         entry.awaitingVideo = true;
         entry.holdAt = stored.receivedAt;
@@ -364,11 +351,8 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     const frameIdentity = hasIdentity(stored) ? identityKey(stored) : null;
     const identityMatch = frameIdentity !== null && topHasIdentity &&
       frameIdentity === entry.lastTopIdentity;
-    // The pinned player naming a different episode than the top is conflict.
-    // It opens or maintains a hold; it is never release evidence.
     const identityConflict = frameIdentity !== null && topHasIdentity &&
       frameIdentity !== entry.lastTopIdentity && stored.frameId === entry.videoFrameId;
-    // A short clip carrying the top's identity is a short episode, not an ad.
     const adLike = !identityMatch && (isAdBreak(stored, knownBefore) ||
       (Number.isFinite(duration) && duration > 0 && duration < 60 &&
         Number.isFinite(knownBefore) && knownBefore > duration));
@@ -379,24 +363,14 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     );
     const durationSignal = !adLike && Number.isFinite(knownBefore) &&
       Number.isFinite(duration) && duration > 0 && duration !== knownBefore;
-    // Conflict opens the hold. A new frame with no prior report and no
-    // identity cannot open one: that is a late duplicate or an unrelated frame.
     const opensHold = !holdActive && (identityConflict || (!frameIdentity && prevChanged));
-    // Only a top change pending for video can be released by video evidence.
     const releasesHold = entry.awaitingVideo &&
       (identityMatch || (!frameIdentity && (prevChanged || durationSignal)));
-    // A genuine same-episode replacement advances the pinned timing even
-    // when the old frame lingers and receivedAt ties.
     const sameEpisodeAdvance = !holdActive && !prev && stored.hasVideo && pinned &&
       pinned.hasVideo && pinned.frameId !== stored.frameId && !adLike && !frameIdentity &&
       Number.isFinite(knownBefore) && duration === knownBefore &&
       Number.isFinite(stored.position) && Number.isFinite(pinned.position) &&
       stored.position > pinned.position;
-    // A collapsed read is a new length only with evidence the episode moved:
-    // video confirming a top-first change, or a trusted frame naming the
-    // current top under an identity that has not set the length yet. A
-    // player-first change stays ambiguous and keeps the known length until the
-    // top confirms; that is what the hold is for.
     const collapsed = collapsedDuration(duration, knownBefore);
     const newEpisodeLength = releasesHold ||
       (identityMatch && entry.knownDurationIdentity !== entry.lastTopIdentity);
@@ -407,8 +381,6 @@ export function mergeFrame(entry, frame, now = Date.now()) {
       entry.knownDuration = duration;
       if (identityMatch) entry.knownDurationIdentity = entry.lastTopIdentity;
     } else if (collapsed && identityMatch && duration >= 60) {
-      // Same episode, a much shorter read: keep the known total on the frame
-      // so the card cannot collapse to it.
       stored.duration = knownBefore;
     }
     if (opensHold) {
@@ -446,9 +418,6 @@ function holdExpired(entry, now) {
 export function resolveTab(entry, now = Date.now()) {
   if (!entry) return null;
   pruneFrames(entry, now);
-  // A hold freezes the last card for at most HOLD_TIMEOUT_MS. Past the
-  // deadline the newest evidence wins: clearing would blank presence for the
-  // rest of the session, because a keepalive can refresh the hold forever.
   const holdActive = entry.awaitingTop || entry.awaitingVideo;
   if (holdActive) {
     if (!holdExpired(entry, now)) return null;
@@ -704,8 +673,6 @@ export function isCrunchyrollPageUrl(raw) {
   }
 }
 
-// Must stay in step with RULES.dom.watchPath in extract.js: the classic content
-// script cannot share a module with this worker, so the pattern is duplicated.
 export function episodeIdFromUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   const match = /\/watch\/(G[A-Z0-9]+)(?:[/?#]|$)/.exec(raw);
@@ -718,9 +685,6 @@ export function mediaIdConflict(stateMediaId, frameUrl) {
   return frameMediaId !== null && stateMediaId !== frameMediaId;
 }
 
-// Policy, not preference: the top frame owns identity whenever it has reported,
-// and ties among subframes break on the lowest frameId so arrival order cannot
-// change the winner.
 
 export function pickReporter(entry, candidate = null, now = Date.now()) {
   const frames = [];
@@ -837,7 +801,7 @@ if (hasChrome) {
   let reconnectTimer = null;
   let clientId = null;
   let enabled = true;
-  let synopsisEnabled = false; // the existing option is opt-in: default off
+  let synopsisEnabled = false;
   let bridgeState = "idle";
   let availability = "unknown";
   let reason = null;
@@ -1197,7 +1161,6 @@ if (hasChrome) {
       ) continue;
       const resolved = resolveTab(entry, now);
       if (!resolved) {
-        // A handoff hold must keep its frames so the other source can confirm.
         if (!entry.top && !Object.keys(entry.frames || {}).length) tabStates.delete(tabId);
         continue;
       }
@@ -1220,8 +1183,6 @@ if (hasChrome) {
         );
       }
     } else {
-      // Only live playback publishes. A paused or unknown tab clears our own
-      // presence through the same null-activity path as idle and tab close.
       desiredActivity = best && best.paused === false
         ? buildActivity(best, Date.now(), { synopsis: synopsisEnabled })
         : null;

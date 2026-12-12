@@ -13,11 +13,6 @@ function boot(page, options = {}) {
   return loadContent({ extractSource, contentSource, page, ...options });
 }
 
-/**
- * content.js runs inside the fake page's vm realm, which owns its own `Date`.
- * The page helper exposes no clock, so the test installs one through `window`
- * before the script body runs.
- */
 function fakeClock(start = 1_700_000_000_000) {
   let now = start;
   return {
@@ -45,7 +40,6 @@ function gones(handle) {
   return handle.messages.filter((message) => message.t === "ytmp-gone");
 }
 
-/** Reports that repeat the previous title: sends that spend budget on nothing. */
 function duplicateTitleCount(messages) {
   let n = 0;
   for (let i = 1; i < messages.length; i += 1) {
@@ -54,10 +48,6 @@ function duplicateTitleCount(messages) {
   return n;
 }
 
-/**
- * The master presence switch as the content script sees it: one stored key and
- * an onChanged fan-out the test drives.
- */
 function fakeStorage(initial) {
   const state = { ...initial };
   const listeners = [];

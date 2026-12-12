@@ -1,16 +1,3 @@
-/**
- * Options controller.
- *
- * Music-only: the single presence toggle plus the Music status and
- * diagnostics. Plain ES modules, no build: `config.js` validates and
- * `bridge-status.js` labels, exactly as the worker does, so a stored value
- * cannot be interpreted two ways.
- *
- * `status.detail` is a raw native diagnostic: it goes into the read-only
- * diagnostics block, never onto the status card. Transport is always desktop
- * IPC and the application is always the built-in one; no alternate
- * configuration is offered.
- */
 
 import { ENABLED_KEY, SOURCE_YOUTUBE_MUSIC, resolveEnabled } from "./config.js";
 import { STATUS_KEY, presentSources, presentStatus } from "./bridge-status.js";

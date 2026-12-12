@@ -1,13 +1,5 @@
 import { createContext, runInContext } from "node:vm";
 
-/**
- * Tiny fake page for the YouTube extractor and content script.
- * No jsdom, no dependencies.
- *
- * Selector grammar supported: descendant (`a b`), child (`a > b`), tag,
- * `#id`, `.class`, `[attr]`, `[attr="value"]` (and the `*`, `^`, `$`, `~`, `|`
- * operators), comma lists.
- */
 
 function parseCompound(token) {
   const compound = { tag: "", id: null, classes: [], attrs: [] };
@@ -206,7 +198,6 @@ export function node(tagName, options) {
   return new FakeNode(tagName, options);
 }
 
-/** `<video>` with playback state; Chrome exposes these as own properties. */
 export function video(props = {}) {
   return node("video", {
     attrs: { class: "html5-main-video" },
@@ -221,7 +212,6 @@ export function video(props = {}) {
   });
 }
 
-/** `<audio>` with playback state: the Music song path. Same shape as video. */
 export function audio(props = {}) {
   return node("audio", {
     props: {
@@ -250,7 +240,6 @@ export function jsonLd(obj) {
   });
 }
 
-/** YouTube watch-page furniture: h1 + owner block + og:image. */
 export function youtubePage({
   title = "Never Gonna Give You Up",
   channel = "Rick Astley",
@@ -284,7 +273,6 @@ export function youtubePage({
   return makePage({ ...rest, children });
 }
 
-/** YouTube Music player-bar furniture: title, byline, artwork. */
 export function musicPage({ title, byline, artwork, time, ...rest } = {}) {
   const barChildren = [];
   if (title !== null && title !== undefined) {
@@ -321,10 +309,6 @@ export function musicPage({ title, byline, artwork, time, ...rest } = {}) {
   });
 }
 
-/**
- * A page is a document + navigator, each with a listener registry the tests
- * dispatch into by hand. `setHref` rewrites the shared location object.
- */
 export function makePage({
   href = "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
   title = "",
@@ -404,10 +388,6 @@ export function makePage({
   };
 }
 
-/**
- * Evaluate the classic scripts in one vm context, with a fake `chrome` and
- * timers the test drives. Returns the message log plus controls.
- */
 export function loadContent({ extractSource, contentSource, page, sendMessage, top, storage }) {
   const messages = [];
   const record = (message) => {
@@ -486,7 +466,6 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
     messages,
     page,
     mutationObservers,
-    /** Run every live interval callback once (the 1 s poll). */
     poll() {
       for (const entry of intervals.values()) {
         if (entry.active) entry.fn();
@@ -495,7 +474,6 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
     intervalDelays() {
       return [...intervals.values()].filter((entry) => entry.active).map((entry) => entry.ms);
     },
-    /** Run every live timeout in registration order. */
     flush() {
       for (const entry of [...timeouts.values()]) {
         if (!entry.active) continue;
@@ -506,7 +484,6 @@ export function loadContent({ extractSource, contentSource, page, sendMessage, t
     pendingTimeouts() {
       return [...timeouts.values()].filter((entry) => entry.active).length;
     },
-    /** Delays of the live one-shot timeouts, in registration order. */
     timeoutDelays() {
       return [...timeouts.values()].filter((entry) => entry.active).map((entry) => entry.ms);
     }

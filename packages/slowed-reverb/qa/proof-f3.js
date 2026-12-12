@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 
 const SR = 44100;
-const N = 19968; // multiple of BLOCK
+const N = 19968;
 const BLOCK = 128;
 
 globalThis.sampleRate = SR;

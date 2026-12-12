@@ -204,8 +204,6 @@ test("a much smaller same-episode duration cannot collapse the known length", ()
     episodeNumber: 5
   };
 
-  // The top frame carries its own video: a 24:00 episode read as 10:00 must
-  // not rewrite the length the card already knows.
   const topEntry = { tabId: 41, top: null, frames: {}, pageUrl: TAB_URL, updatedAt: 0, rankAt: 0 };
   mergeFrame(topEntry, { frameId: 0, ...episode, hasVideo: true, paused: false, position: 100, duration: 1440 }, NOW);
   mergeFrame(topEntry, { frameId: 0, ...episode, hasVideo: true, paused: false, position: 101, duration: 600 }, NOW + 1000);
@@ -214,15 +212,12 @@ test("a much smaller same-episode duration cannot collapse the known length", ()
   assert.equal(card.duration, 1440, "the card keeps the real total");
   assert.equal(card.position, 101, "the playhead still follows the read");
 
-  // A trusted frame naming the same episode is not a new length either.
   const videoEntry = { tabId: 42, top: null, frames: {}, pageUrl: TAB_URL, updatedAt: 0, rankAt: 0 };
   mergeFrame(videoEntry, { frameId: 0, ...episode, hasVideo: false, visible: true }, NOW);
   mergeFrame(videoEntry, { frameId: 3, ...episode, hasVideo: true, paused: false, position: 100, duration: 1440 }, NOW + 1000);
   mergeFrame(videoEntry, { frameId: 3, ...episode, hasVideo: true, paused: false, position: 101, duration: 600 }, NOW + 2000);
   assert.equal(videoEntry.knownDuration, 1440, "an identity-matching short read does not overwrite it either");
 
-  // A new episode may legitimately be shorter; a small correction is not a
-  // collapse.
   mergeFrame(topEntry, {
     frameId: 0, ...episode, episodeNumber: 6, episodeTitle: "Next",
     hasVideo: true, paused: false, position: 5, duration: 600

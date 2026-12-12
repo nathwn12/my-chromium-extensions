@@ -12,7 +12,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ipcSource = readFileSync(join(here, '..', '..', 'native', 'ipc.mjs'), 'utf8');
 const hostSource = readFileSync(join(here, '..', '..', 'native', 'host.mjs'), 'utf8');
 
-/** Deterministic clock: the client's timers only fire when `advance` says so. */
 function makeClock() {
   let now = 0;
   let seq = 0;

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.15] - 2026-12-12
+
+- Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
+
+
 ## [1.4.14] - 2026-12-12
 
 - Fix: cross-origin media without CORS approval is no longer captured and muted into silence; speed applies through the element and reverb is bypassed.

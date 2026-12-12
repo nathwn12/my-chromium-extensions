@@ -5,10 +5,6 @@ import { test } from "node:test";
 
 const SCRIPT = fileURLToPath(new URL("../../scripts/e2e-ipc.mjs", import.meta.url));
 
-/**
- * Runs the real script rather than re-implementing it: the script owns the
- * named-pipe scenario, the spawned host, and the Music activity payload.
- */
 test("e2e-ipc drives the native host over a real named pipe", { timeout: 30_000 }, async (t) => {
   if (process.platform !== "win32") {
     t.skip("Discord desktop IPC on Windows is the tested transport");

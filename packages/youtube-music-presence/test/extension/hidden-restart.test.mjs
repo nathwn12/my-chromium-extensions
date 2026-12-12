@@ -13,7 +13,6 @@ const contentSource = readFileSync(join(here, "..", "..", "content.js"), "utf8")
 const PAGE = "https://music.youtube.com/watch?v=ccccccccccc";
 const SRC = "https://media.example/looping";
 const TRACK = "Looping Song";
-/** 3:32, with the card anchored at 2:34 before the restart. */
 const TOTAL = 212;
 const START_POSITION = 154;
 const BASE = 1_700_000_000_000;
@@ -93,7 +92,6 @@ function bootPage(clock) {
     handle,
     media,
     states: () => handle.messages.filter((m) => m.t === "ytmp-state").map((m) => m.state),
-    /** Send every content report the worker has not seen yet, stamped at now. */
     feed(chrome) {
       const all = handle.messages.filter((m) => m.t === "ytmp-state");
       for (const m of all.slice(fed)) {
@@ -120,22 +118,6 @@ function observed(handle, port) {
   return `messages=${JSON.stringify(handle.messages)} frames=${JSON.stringify(frames(port).map((e) => e.message.activity))}`;
 }
 
-/**
- * The owner's live bug after 1.1.20, in production order:
- *
- *   1. a track plays at 2:34 / 3:32 on a hidden tab; the card is timed with
- *      `start = floor(sampleAt/1000) - 154`;
- *   2. with Repeat on, the same track loops at the end. Chrome throttles the
- *      1 s poll and the player emits no `seeking`, `seeked`, `ended` or `play`
- *      event, so the only signal left is a `timeupdate` whose playhead jumps
- *      back to 0 — here the total (212 s) and the bar clock stay coherent;
- *   3. the content script must send on that backward jump so the worker emits
- *      a timed frame with `start = floor(sampleAt/1000) - 0`, reading 0:00 /
- *      3:32 instead of counting on from the previous play at 2:34.
- *
- * Before the fix no listener observes `timeupdate`, so no report is sent and
- * the worker keeps the old anchor; the card catches up only on visibilitychange.
- */
 test("a hidden natural restart reported only by timeupdate re-anchors the card to 0:00", async () => {
   const { chrome, clock, port, worker } = bootWorker();
   await worker.start();
@@ -151,10 +133,8 @@ test("a hidden natural restart reported only by timeupdate re-anchors the card t
   const oldStart = frames(port)[0].message.activity.timestamps.start;
   assert.equal(oldStart, Math.floor(clock.now() / 1000) - START_POSITION);
 
-  // The tab is hidden and the 1 s poll is throttled away: no handle.poll() from here.
   page.setVisibility("hidden");
 
-  // The natural restart. Only one `timeupdate` fires, with the playhead at 0.
   clock.advance(2500);
   media.currentTime = 0;
   setBarClock(page, clockText(0, TOTAL));
@@ -170,7 +150,6 @@ test("a hidden natural restart reported only by timeupdate re-anchors the card t
   assert.equal(restart.position, 0, `the report carries the restarted playhead: ${detail(restart)}`);
   assert.equal(restart.duration, TOTAL, `the real total survives the restart: ${detail(restart)}`);
 
-  // A second timeupdate at the same playhead is steady, not a new jump.
   const afterFirst = handle.messages.length;
   page.dispatchOnDoc("timeupdate", { target: media });
   assert.equal(
@@ -202,12 +181,6 @@ test("a hidden natural restart reported only by timeupdate re-anchors the card t
   );
 });
 
-/**
- * Negative control for the dedicated listener: a steady ~4 Hz `timeupdate`
- * stream over 10 s, and a forward seek, add no reports at all. A backward
- * jump already published through `seeked` also produces no duplicate on the
- * following `timeupdate`. The send budget stays untouched.
- */
 test("steady timeupdate and forward seeks never report from the backward-jump listener", () => {
   let now = BASE;
   const clock = { now: () => now, advance(ms) { now += ms; } };
@@ -217,7 +190,6 @@ test("steady timeupdate and forward seeks never report from the backward-jump li
   assert.equal(initial, 1, `boot publishes exactly one report: ${JSON.stringify(handle.messages)}`);
   page.setVisibility("hidden");
 
-  // 40 ticks at 250 ms (4 Hz) over 10 s: playhead moves forward with playback.
   for (let i = 1; i <= 40; i += 1) {
     clock.advance(250);
     media.currentTime = START_POSITION + i * 0.25;
@@ -230,7 +202,6 @@ test("steady timeupdate and forward seeks never report from the backward-jump li
     `40 steady timeupdate ticks must stay silent; messages=${JSON.stringify(handle.messages)}`
   );
 
-  // A forward seek (past the 2:34 baseline) remains silent from this listener.
   clock.advance(1000);
   media.currentTime = 190;
   setBarClock(page, clockText(190, TOTAL));
@@ -241,7 +212,6 @@ test("steady timeupdate and forward seeks never report from the backward-jump li
     `a forward seek must not report; messages=${JSON.stringify(handle.messages)}`
   );
 
-  // A backward jump the player announced via `seeked` is already published.
   clock.advance(1000);
   media.currentTime = 0;
   setBarClock(page, clockText(0, TOTAL));
@@ -249,7 +219,6 @@ test("steady timeupdate and forward seeks never report from the backward-jump li
   const afterSeek = handle.messages.length;
   assert.ok(afterSeek > initial, "the player-announced seek itself reports");
 
-  // The following timeupdate at the same playhead must not re-send it.
   page.dispatchOnDoc("timeupdate", { target: media });
   assert.equal(
     handle.messages.length,

@@ -1,7 +1,4 @@
 'use strict';
-// Meter path, end to end without a browser: page-hook.js subscribes to the
-// worklet port and answers status(), and content-script.js caches that
-// snapshot and returns it on GET_DOCUMENT_STATUS. Silent: VM stubs only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

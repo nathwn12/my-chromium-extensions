@@ -1,8 +1,3 @@
-// A page whose only "title" is the site label is not a track. YouTube Music
-// serves Home, Search and Explore on the same host as the player, so the
-// document-title fallback must not invent a "YouTube Music" song: in Minimal
-// clock mode the worker keeps a paused entry, and that pseudo-track becomes a
-// visible card while the user only browses.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

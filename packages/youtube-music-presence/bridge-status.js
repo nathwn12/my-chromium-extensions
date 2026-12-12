@@ -1,28 +1,3 @@
-/**
- * Bridge status vocabulary, shared by the worker, the native host and the
- * extension surfaces.
- *
- * Two axes, deliberately separate:
- *
- *  - AVAILABILITY: can presence reach Discord at all?
- *      unknown | available | unavailable
- *      with a reason: discord-closed | arrpc-closed | host-missing | rejected | hung
- *  - BRIDGE: what is the native port doing?
- *      idle | connecting | connected | waiting | error
- *  - TRANSPORT: which one the host actually used, named on every status frame:
- *      discord-ipc
- *      `config.js` resolves every run to desktop IPC; stored transport
- *      values are ignored and never appear here.
- *
- * A missing Discord client is never an error. Only a rejected application ID
- * (and a host that stays hung after bounded retries) needs the user to act. The raw
- * diagnostic is carried in `lastError` for logs and the options diagnostics;
- * the UI only ever renders the friendly copy below.
- *
- * This module is pure: no `chrome`, no Node, no timers. The worker imports it
- * directly; the native host imports it to label a failure on the wire; the
- * popup and options import the same labels so a state cannot drift.
- */
 
 export const STATUS_KEY = "ytmpStatus";
 
@@ -48,7 +23,6 @@ export const REASON = Object.freeze({
   HUNG: "hung",
 });
 
-/** What the host names for the transport it chose, per the wire contract. */
 export const CHOSEN_TRANSPORT = Object.freeze({
   IPC: "discord-ipc",
   ARRPC: "arrpc",
@@ -57,12 +31,10 @@ export const CHOSEN_TRANSPORT = Object.freeze({
 
 export const CHOSEN_TRANSPORTS = Object.freeze(Object.values(CHOSEN_TRANSPORT));
 
-/** A reported transport when it is one the contract defines, otherwise null. */
 export function chosenTransportOf(value) {
   return CHOSEN_TRANSPORTS.includes(value) ? value : null;
 }
 
-/** Friendly sentence-case copy. No transport names, stack traces or protocol text. */
 export const REASON_COPY = Object.freeze({
   [REASON.ARRPC_CLOSED]:
     "Discord is not running — presence paused, resumes automatically.",
@@ -85,10 +57,8 @@ export const BRIDGE_LABELS = Object.freeze({
   unknown: "Not connected",
 });
 
-/** A bounded run of pong timeouts before a hang is worth the user's attention. */
 export const HUNG_RETRY_LIMIT = 3;
 
-/** A connected label is only honest while a host frame is this recent. */
 export const PONG_STALE_MS = 15000;
 
 export function freshBridgeState(state, lastPongAt, now = Date.now()) {
@@ -126,14 +96,6 @@ export function copyForReason(kind, exhausted = false) {
   return REASON_COPY[hasReason(kind) ? kind : REASON.HUNG];
 }
 
-/**
- * Classify a raw native/worker diagnostic.
- *
- * @param {unknown} detail raw diagnostic (kept verbatim in `detail`)
- * @param {{ retries?: number, reason?: string, fatal?: boolean }} [options]
- *   `reason` is a hint from the wire; `retries` counts consecutive hangs;
- *   `fatal` is only set for a permanent rejection.
- */
 export function classifyBridgeFailure(detail, options = {}) {
   const text = typeof detail === "string" ? detail : "";
   const retries = Number.isInteger(options.retries) && options.retries > 0 ? options.retries : 0;
@@ -155,7 +117,6 @@ export function classifyBridgeFailure(detail, options = {}) {
   };
 }
 
-/** Friendly labels for the host's per-source map (`{youtube:"connected",...}`). */
 export function presentSources(sources = {}) {
   const out = {};
   for (const [source, state] of Object.entries(sources || {})) {
@@ -167,11 +128,6 @@ export function presentSources(sources = {}) {
   return out;
 }
 
-/**
- * Resolve the user-facing view of one status payload.
- * `label` is the pill text, `reason` the friendly sentence, `isError` is true
- * only for a rejected application ID or an exhausted hang.
- */
 export function presentStatus(status = {}) {
   const state = typeof status.bridgeState === "string" ? status.bridgeState : "unknown";
   const isError = state === BRIDGE.ERROR;
@@ -197,15 +153,6 @@ export function presentStatus(status = {}) {
   return { label, state, reason, isError, isWaiting };
 }
 
-/**
- * Pure status classifier used by the worker and its tests.
- *
- * Returns the next `{ bridgeState, lastError, availability, reason, reasonKind }`
- * from one native `status` frame. Absence is neutral: a closed arRPC becomes
- * `waiting` with friendly copy, while the raw diagnostic stays in `lastError`
- * for the options diagnostics. Only a fatal rejection or an exhausted hang is
- * allowed to become `error`.
- */
 export const STATUS_DEFAULT = Object.freeze({
   bridgeState: BRIDGE.IDLE,
   lastError: null,

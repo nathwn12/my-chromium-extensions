@@ -1,6 +1,5 @@
 /* eslint-disable */
 
-/** Typed interface matching the API returned by shared.js factory function */
 interface TabNormalizerSharedApi {
   DEFAULT_GAIN_DB: number;
   DEFAULT_TARGET_LUFS: number;

@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: make sure `manifest.json` has a stable extension key and
- * report the extension ID Chrome derives from it.
- *
- * Chrome maps the SHA-256 of the DER-encoded SPKI public key to an ID: the
- * first 16 bytes, one hex nibble per character, 0-f mapped to a-p.
- *
- *   node scripts/extension-key.mjs --print
- *   node scripts/extension-key.mjs --print --json
- *   node scripts/extension-key.mjs --print --manifest <path>
- */
 
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -19,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MANIFEST_PATH = path.join(REPO_ROOT, 'manifest.json');
 
-/** Chrome's alphabet: hex nibble -> a..p */
 export function extensionIdFromDer(der) {
   const digest = createHash('sha256').update(der).digest();
   let id = '';
@@ -44,7 +32,6 @@ export function readManifest(manifestPath = MANIFEST_PATH) {
   return JSON.parse(readFileSync(manifestPath, 'utf8'));
 }
 
-/** Pure read: `{ok, id, key, path}` or `{ok:false, error}`. */
 export function deriveIdFromManifest(manifestPath = MANIFEST_PATH) {
   let manifest;
   try {
@@ -70,10 +57,6 @@ function createKeyPair() {
   return publicKey.toString('base64');
 }
 
-/**
- * Read the manifest, adding a key only when it has none. Never overwrites an
- * existing key, so an installed extension keeps its ID.
- */
 export function ensureKey(manifestPath = MANIFEST_PATH) {
   let manifest;
   try {

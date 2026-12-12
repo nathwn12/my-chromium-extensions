@@ -104,7 +104,6 @@ test("reconnect does not replay an expired pair", async () => {
   });
   assert.equal(latestYtClient(fx).sent.length, 1, "the live activity was delivered");
 
-  // A changed client id resets the client; the hello itself reconnects.
   await fx.host.handle({ t: "hello", clientId: "1566530911514923189", version: 1, transport: "arrpc" });
   assert.equal(latestYtClient(fx).sent.length, 0, "no expired replay after reconnect");
   fx.host.close();

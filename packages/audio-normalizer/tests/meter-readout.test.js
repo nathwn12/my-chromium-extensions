@@ -1,6 +1,4 @@
 'use strict';
-// Popup meter surface: #meter-readout renders a stubbed status payload and
-// falls back to an em dash without data. Silent: DOM and chrome stubs only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

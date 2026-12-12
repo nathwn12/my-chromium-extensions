@@ -128,8 +128,6 @@ function pumpBlocks(p, sr, seconds, input, holder) {
   return out;
 }
 
-// Baseline control: the pre-cap mapping (fully wet at max), kept here only so
-// the worklet-stability probes exercise an upper-bound wet send.
 function paramsFor(intensity) {
   const i = Math.max(0, Math.min(1, intensity));
   if (i <= 0) return { wetGain: 0, decay: 0, damping: 1, preDelay: 0 };

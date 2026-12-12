@@ -1,7 +1,3 @@
-// Warm text metadata: the worker fills only missing text for the exact current
-// YouTube Music video ID, never art/links, and never invents an elapsed time.
-// Red-first: every assertion here is about the outgoing native-port payload.
-// No browser, no network, no audio, no live playback.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -16,12 +12,10 @@ const OTHER_URL = "https://music.youtube.com/watch?v=" + OTHER;
 const KEY = SOURCE_YOUTUBE_MUSIC + "|" + ID;
 const ART = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg";
 
-/** Same fake-chrome shape cold-start-total.test.mjs drives, injectable clock. */
 function fakeChrome(seedTotals) {
   const clock = { t: BASE };
   const timers = [];
   let nextHandle = 1;
-  // The seek/total assertions below are detailed-mode behaviour.
   const state = {
     local: { [TOTALS_KEY]: seedTotals, [SETTINGS_KEY]: { clock: CLOCK_DETAILED } },
     session: {},
@@ -95,7 +89,6 @@ function warm(extra = {}) {
   };
 }
 
-/** A cold replay sample: identity is confirmed, text and timing are not live yet. */
 function replay(extra = {}) {
   return {
     title: null, channel: null, album: null, views: null, artworkUrl: null,
@@ -154,7 +147,6 @@ test("cold, unknown and mismatched IDs cannot borrow cached text", async () => {
 
   const mismatch = fakeChrome({ [KEY]: warm() });
   await mismatch.worker.start();
-  // The page URL names A while the player bar names B: the ID is not confirmed.
   sendYoutube(mismatch.worker, replay({ title: null, trackUrl: OTHER_URL }));
   assert.equal(mismatch.activityOf(), null, "a stale page ID cannot borrow A's text");
 });

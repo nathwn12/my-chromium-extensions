@@ -18,11 +18,6 @@ const CLIENT_ID = "123456789012345678";
 
 let pipeSeq = 0;
 
-/**
- * A fresh endpoint per test: a named pipe on Windows, a Unix domain socket
- * elsewhere. Both are the same `net` server/client, so CI on Linux exercises
- * the real transport rather than skipping it.
- */
 function nextPipePath() {
   pipeSeq += 1;
   const name = `ytmp-ipc-test-${process.pid}-${pipeSeq}-${Date.now().toString(36)}`;
@@ -31,7 +26,6 @@ function nextPipePath() {
     : path.join(os.tmpdir(), `${name}.sock`);
 }
 
-/** Deterministic clock: the client's timers only fire when `advance` says so. */
 function makeClock() {
   let now = 0;
   let seq = 0;
@@ -87,10 +81,6 @@ function waitFor(predicate, label = "condition", timeoutMs = 2_000) {
   });
 }
 
-/**
- * A real named pipe that speaks Discord IPC. Never a `discord-ipc-*` path, so
- * a developer's running Discord is untouched.
- */
 async function startMockDiscord(options = {}) {
   const pipePath = nextPipePath();
   const state = {

@@ -118,9 +118,6 @@ test("popup asks the worker with the new message name", async () => {
   }
 });
 
-// Mutation: restore readStatus()'s own get([STATUS_KEY]) when the worker is silent
-// -> reads.length is 2, and the single-read budget below goes red. Passing only
-// [ENABLED_KEY] from render() also fails the stored-fallback assertions.
 test("popup paints from one storage read and one message, falling back to stored status", async () => {
   const status = {
     bridgeState: "connected",
@@ -132,7 +129,7 @@ test("popup paints from one storage read and one message, falling back to stored
       [ENABLED_KEY]: { [SOURCE_CRUNCHY]: true, [SOURCE_YOUTUBE_MUSIC]: true },
       [STATUS_KEY]: status,
     },
-    status: null, // worker is silent: the status read with enabled must carry the paint
+    status: null,
   });
   const reads = spyReads(chrome);
   const ui = await mountSurface({ surface: "popup", extensionDir: dir, chrome });
@@ -148,8 +145,6 @@ test("popup paints from one storage read and one message, falling back to stored
   }
 });
 
-// Mutation: let the stored status win over the worker answer -> bridge shows
-// "Connected" instead of "Error" and this test goes red.
 test("popup keeps the worker answer authoritative over the stored fallback", async () => {
   const chrome = createChrome({
     local: { [STATUS_KEY]: { bridgeState: "connected" } },

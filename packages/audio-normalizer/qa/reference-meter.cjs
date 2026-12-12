@@ -3,16 +3,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const ABSOLUTE_GATE_LUFS = -70.0;      // absolute gate, integrated + LRA
-const RELATIVE_GATE_INT_LU = -10.0;    // relative gate, integrated loudness
-const RELATIVE_GATE_LRA_LU = -20.0;    // relative gate, Loudness Range (Tech 3342)
-const INTEGRATED_OFFSET = 0.691;       // L_KG = -0.691 + 10*log10(mean energy)
-const BLOCK_SECONDS = 0.4;             // 400 ms gating blocks
-const HOP_SECONDS = 0.1;               // 75% overlap -> 100 ms hop
-const SHORT_TERM_SECONDS = 3.0;        // LRA window: 3 s
-const SHORT_TERM_HOP_SECONDS = 1.0;    // LRA hop: 1 s (matches primary source,
-const TRUE_PEAK_TAPS = 49;             // true-peak oversampler taps
-const TRUE_PEAK_FACTOR_BELOW_96K = 4;  // 4x oversampling below 96 kHz
+const ABSOLUTE_GATE_LUFS = -70.0;
+const RELATIVE_GATE_INT_LU = -10.0;
+const RELATIVE_GATE_LRA_LU = -20.0;
+const INTEGRATED_OFFSET = 0.691;
+const BLOCK_SECONDS = 0.4;
+const HOP_SECONDS = 0.1;
+const SHORT_TERM_SECONDS = 3.0;
+const SHORT_TERM_HOP_SECONDS = 1.0;
+const TRUE_PEAK_TAPS = 49;
+const TRUE_PEAK_FACTOR_BELOW_96K = 4;
 
 function readWav(filePath) {
   const buf = fs.readFileSync(filePath);
@@ -47,7 +47,7 @@ function readWav(filePath) {
       dataStart = body;
       dataLen = Math.min(size, buf.length - body);
     }
-    offset = body + size + (size % 2); // chunks are word-aligned
+    offset = body + size + (size % 2);
   }
   if (dataStart < 0) throw new Error('WAV has no data chunk: ' + filePath);
   if (numChannels < 1) throw new Error('WAV has no channels: ' + filePath);
@@ -83,7 +83,7 @@ function channelWeights(channels, channelMask, hasMask) {
     const weights = [];
     for (let c = 0; c < channels; c++) {
       if (c >= table.length || !(channelMask & table[c])) weights.push(0.0);
-      else if (table[c] === 0x8) weights.push(0.0); // LFE: excluded
+      else if (table[c] === 0x8) weights.push(0.0);
       else if (table[c] === 0x10 || table[c] === 0x20) weights.push(1.41);
       else weights.push(1.0);
     }
@@ -172,7 +172,7 @@ function gatingBlockEnergies(filtered, sampleRate, weights) {
     let sum = 0;
     for (let c = 0; c < filtered.length; c++) {
       const w = weights[c];
-      if (w === 0) continue; // LFE / unused: excluded
+      if (w === 0) continue;
       const ch = filtered[c];
       let channelSum = 0;
       for (let i = start; i < start + blockLen; i++) {
@@ -244,7 +244,7 @@ function designOversampler(factor) {
   for (let j = 0; j < taps; j++) {
     const m = j - (taps - 1) / 2;
     let c = Math.abs(m) < 1e-6 ? 1 : Math.sin((m * Math.PI) / factor) / ((m * Math.PI) / factor);
-    c *= 0.5 * (1 - Math.cos((2 * Math.PI * j) / (taps - 1))); // Hanning
+    c *= 0.5 * (1 - Math.cos((2 * Math.PI * j) / (taps - 1)));
     if (Math.abs(c) > 1e-6) {
       const f = j % factor;
       phases[f].coeff.push(c);
@@ -258,7 +258,7 @@ function truePeak(planar, sampleRate) {
   let factor;
   if (sampleRate < 96000) factor = TRUE_PEAK_FACTOR_BELOW_96K;
   else if (sampleRate < 192000) factor = 2;
-  else factor = 1; // >= 192 kHz: no oversampling, peak of samples
+  else factor = 1;
   if (factor === 1) {
     let peak = 0;
     for (const ch of planar) {

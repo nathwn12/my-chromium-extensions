@@ -13,7 +13,6 @@ const ROOT = path.join(__dirname, '..');
 const readSource = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-/** Snapshots at call time and holds reads behind deterministic gates. */
 function makeStorage(initial = {}, opts = {}) {
   const data = clone(initial);
   let failWrites = opts.failWrites || null;

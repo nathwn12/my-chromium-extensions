@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 import { createCoalescingLimiter } from "../background.js";
 
-/** Deterministic clock + scheduler: advance() fires due timers in due order. */
 function harness(overrides = {}) {
   let clock = 0;
   let nextId = 0;
@@ -43,15 +42,14 @@ function harness(overrides = {}) {
   };
 }
 
-// Mutation: make push keep the first pending payload ("if (!hasPending) pending = payload").
 test("limiter: newest payload wins while a send is pending", () => {
   const h = harness();
-  h.limiter.push("first"); // t=0: gap is open, immediate send
+  h.limiter.push("first");
   h.setClock(10);
-  h.limiter.push("second"); // gap blocked: pending + timer
+  h.limiter.push("second");
   assert.equal(h.limiter.pending, "second");
   h.setClock(20);
-  h.limiter.push("third"); // replaces the pending payload, no second timer
+  h.limiter.push("third");
   assert.equal(h.limiter.pending, "third");
   assert.equal(h.jobs.length, 1);
   h.advance(100);
@@ -59,7 +57,6 @@ test("limiter: newest payload wins while a send is pending", () => {
   assert.equal(h.limiter.hasPending, false);
 });
 
-// Mutation: make nextSendAt return 0 instead of lastSentAt + minGapMs.
 test("limiter: min gap paces the next send with the injected clock and scheduler", () => {
   const h = harness();
   h.limiter.push("first");
@@ -73,12 +70,11 @@ test("limiter: min gap paces the next send with the injected clock and scheduler
   assert.deepEqual(h.sent, ["first", "second"]);
 });
 
-// Mutation: drop the sentAt.length >= max condition from push/nextSendAt (no window throttle).
 test("limiter: max per window holds the third payload until the window edge", () => {
   const h = harness({ max: 2, windowMs: 1000, minGapMs: 0 });
-  h.limiter.push("a"); // t=0
+  h.limiter.push("a");
   h.setClock(1);
-  h.limiter.push("b"); // t=1
+  h.limiter.push("b");
   assert.deepEqual(h.sent, ["a", "b"]);
   h.setClock(2);
   h.limiter.push("c");
@@ -89,7 +85,6 @@ test("limiter: max per window holds the third payload until the window edge", ()
   assert.deepEqual(h.sent, ["a", "b", "c"]);
 });
 
-// Mutation: let a forced clear skip the gap or the window cap.
 test("limiter: a forced clear still waits for the gap and counts against the window", () => {
   const gap = harness();
   gap.limiter.push("first");
@@ -109,7 +104,6 @@ test("limiter: a forced clear still waits for the gap and counts against the win
   assert.deepEqual(capped.sent, ["one", "two"]);
 });
 
-// Mutation: make cancelPending a no-op (leave pending and timer alive).
 test("limiter: cancelPending drops the pending payload and cancels its timer", () => {
   const h = harness();
   h.limiter.push("first");
@@ -123,7 +117,6 @@ test("limiter: cancelPending drops the pending payload and cancels its timer", (
   assert.deepEqual(h.sent, ["first"]);
 });
 
-// Mutation: make reset leave sentAt/lastSentAt intact (clear only pending).
 test("limiter: reset clears history so the next push goes out immediately", () => {
   const h = harness();
   h.limiter.push("first");
@@ -142,11 +135,11 @@ test("MAJOR2 queued clear supersedes queued card for same source in limiter", ()
   const clear = { source: "youtube-music", activity: null };
 
   const h = harness();
-  h.limiter.push(card("first")); // immediate at t=0
+  h.limiter.push(card("first"));
   h.setClock(10);
-  h.limiter.push(card("second")); // queued behind the gap
+  h.limiter.push(card("second"));
   h.setClock(20);
-  h.limiter.push(clear); // must drop the queued "second" for this source
+  h.limiter.push(clear);
   h.advance(100);
   assert.deepEqual(h.sent, [card("first"), clear], "only the clear is emitted, the queued card never appears");
   assert.equal(h.limiter.hasPending, false);
@@ -155,9 +148,9 @@ test("MAJOR2 queued clear supersedes queued card for same source in limiter", ()
   const crunchyCard = { source: "crunchy", activity: { details: "Episode" } };
   other.limiter.push(card("first"));
   other.setClock(10);
-  other.limiter.push(crunchyCard); // queued for a different source
+  other.limiter.push(crunchyCard);
   other.setClock(20);
-  other.limiter.push(clear); // a youtube-music clear must not drop the crunchy card
+  other.limiter.push(clear);
   other.advance(100);
   assert.deepEqual(other.sent, [card("first"), clear], "clear goes first on the next window");
   other.advance(200);

@@ -196,7 +196,6 @@ function sendCrunchyPlaying(worker) {
   );
 }
 
-/** Deterministic timers sharing one clock object with a test. */
 function fakeTimers(start) {
   let clock = start;
   let nextId = 0;
@@ -286,7 +285,7 @@ test("minimal clock keeps one anchor across a loop, pause and song change while 
   assert.deepEqual(activity().buttons.map((button) => button.label), ["Listen on YouTube Music", "View album"]);
   assert.equal(anchorMs(), BASE);
 
-  clock += 2_000; // a loop of the same identity, still inside the grace
+  clock += 2_000;
   sendMusic(worker, musicState({ position: 0, at: clock }));
   assert.deepEqual(activity().timestamps, { start: SEC }, "the timer climbs past the loop instead of jumping");
   assert.equal(anchorMs(), BASE, "the stored anchor is byte-identical");
@@ -337,11 +336,9 @@ test("detailed mode shows a cached album beside the artist when no artwork exist
   chrome.state.local[TOTALS_KEY] = {
     "youtube-music|abc12345678": { total: 100, at: BASE, plays: 1, album: "Album Name" },
   };
-  // The sample is stamped at BASE, so the worker's clock must be BASE too:
-  // evaluated on the real clock the card would be correctly expired.
   const worker = createWorker({ chrome: chrome.api, now: () => BASE });
   await worker.start();
-  sendMusic(worker, musicState()); // no live album, no artwork
+  sendMusic(worker, musicState());
   const activity = worker.status().activities[SOURCE_YOUTUBE_MUSIC];
   assert.equal(activity.state, "Artist - Album Name", "the cached album reaches the worker's card");
   assert.equal("assets" in activity, false, "nothing invents cover art");

@@ -236,7 +236,7 @@ async function main() {
     void D.play().catch(() => {});
     D.deferredPlays[0].reject(new Error('interrupted by a newer load'));
     await sleep(0);
-    D.dispatchEvent({ type: 'playing' }); // second attempt still unresolved
+    D.dispatchEvent({ type: 'playing' });
   }, 0);
   await check('12 overlap D: second resolves -> +0 while overlapped', async () => {
     D.deferredPlays[1].resolve();

@@ -11,7 +11,7 @@ async function settle(ms = 30) { await new Promise((r) => setTimeout(r, ms)); }
 function loadHook({ startHook = true, gate = null } = {}) {
   const posted = [];
   const timers = new Set();
-  const listeners = []; // { target, type, fn }
+  const listeners = [];
   let nextTimer = 1;
 
   function addListener(target) {

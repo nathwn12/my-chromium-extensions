@@ -1,18 +1,3 @@
-/**
- * One Discord desktop IPC connection for one source.
- *
- * Discord listens on `\\.\pipe\discord-ipc-0` through `-9` and frames a
- * payload as `uint32LE opcode | uint32LE length | UTF-8 JSON`. The client
- * probes the pipes in order, sends `{v:1, client_id}` as opcode 0, accepts the
- * first READY dispatch, and matches SET_ACTIVITY replies by nonce.
- *
- * One client per source means one pipe and one socket per source, so Discord
- * desktop stacks both activities exactly as the web client does.
- *
- * Every failure is returned, never thrown: the host must keep the native loop
- * alive. This client does not reconnect on its own; the host owns backoff and
- * resends the last activity for both transports through one code path.
- */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -37,7 +22,6 @@ export const TIMING_LIMIT_BYTES = 2 * 1024 * 1024;
 
 const defaultFs = { existsSync, mkdirSync, statSync, appendFileSync, readFileSync };
 
-/** One opt-in timing log. No writes unless setEnabled(true) was called. */
 export function createTimingLog({
   logPath = TIMING_LOG,
   limitBytes = TIMING_LIMIT_BYTES,
@@ -152,7 +136,6 @@ const defaultTimers = {
   clearTimeout: (id) => clearTimeout(id),
 };
 
-/** Encode one `opcode | length | json` frame. */
 export function encodeDiscordFrame(op, payload) {
   if (!Number.isInteger(op) || op < 0 || op > 4) {
     throw new TypeError("opcode must be an integer 0-4");
@@ -168,11 +151,9 @@ export function encodeDiscordFrame(op, payload) {
   return frame;
 }
 
-/** Decoder for `opcode + length + json` frames read off the pipe. */
 export class DiscordFrameDecoder {
   #buffer = Buffer.alloc(0);
 
-  /** @param {Uint8Array} chunk @returns {{op: number, payload: unknown}[]} */
   push(chunk) {
     if (!(chunk instanceof Uint8Array)) {
       throw new TypeError("chunk must be a Uint8Array");
@@ -209,7 +190,6 @@ export class DiscordFrameDecoder {
   }
 }
 
-/** A close that Discord sent on purpose: retrying the same id will fail again. */
 function fatalError(message) {
   const error = new Error(message);
   error.fatal = true;
@@ -308,11 +288,6 @@ export class DiscordIpcClient {
     return this.#user;
   }
 
-  /**
-   * Probe each pipe until a READY answers.
-   * @returns {Promise<{ok: true, pipePath: string, user: string|null}
-   *   | {ok: false, error: string, detail: string, fatal?: true}>}
-   */
   connect() {
     if (this.#closed) {
       return Promise.resolve({ ok: false, error: "discord-closed", detail: "client is closed" });
@@ -327,12 +302,6 @@ export class DiscordIpcClient {
     return this.#connecting;
   }
 
-  /**
-   * Send one SET_ACTIVITY and wait for the reply with the same nonce.
-   * @param {object|null} activity
-   * @returns {Promise<{ok: true, appName: string|null, queued?: true}
-   *   | {ok: false, error: string}>}
-   */
   async setActivity(activity) {
     if (activity !== null && (typeof activity !== "object" || Array.isArray(activity))) {
       return { ok: false, error: "invalid-activity" };
@@ -351,7 +320,6 @@ export class DiscordIpcClient {
     return this.#send(activity);
   }
 
-  /** Close the pipe without reporting it as an unexpected disconnect. */
   close() {
     if (this.#closed) return;
     this.#closed = true;

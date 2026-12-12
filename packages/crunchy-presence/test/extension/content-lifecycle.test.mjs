@@ -1,10 +1,3 @@
-/**
- * content.js behaviour under the master switch.
- *
- * The poll is the content script's only periodic work, so it is also the only
- * thing that can be wasted: a switched-off extension must hold no timer and
- * send nothing, and switching it back on must resume at once.
- */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -15,12 +8,6 @@ import { createContext, runInContext } from "node:vm";
 const here = dirname(fileURLToPath(import.meta.url));
 const contentSource = readFileSync(join(here, "..", "..", "content.js"), "utf8");
 
-/**
- * The stored master switch plus the onChanged fan-out the test drives.
- *
- * `deferred` models Chrome's real async answer: the callback is held until the
- * test releases it, so the boot-before-storage window can be observed.
- */
 function fakeStorage(initial, { deferred = false } = {}) {
   const state = { ...initial };
   const listeners = [];
@@ -43,11 +30,9 @@ function fakeStorage(initial, { deferred = false } = {}) {
     emit(changes) {
       for (const fn of listeners) fn(changes, "local");
     },
-    /** Callbacks still waiting for the storage answer. */
     waiting() {
       return held.length;
     },
-    /** Release the held callbacks, as the real storage API would. */
     answer() {
       const pending = held.splice(0);
       for (const fn of pending) fn();
@@ -56,11 +41,6 @@ function fakeStorage(initial, { deferred = false } = {}) {
   };
 }
 
-/**
- * Boot content.js in a vm realm with a page that has one video. No
- * MutationObserver is provided, so content.js takes its documented fallback
- * (the poll plus the URL events) and the poll is the only timer to observe.
- */
 function boot({ enabled = true, hasVideo = true, asyncStorage = false } = {}) {
   const messages = [];
   const intervals = new Map();
@@ -130,7 +110,6 @@ function boot({ enabled = true, hasVideo = true, asyncStorage = false } = {}) {
   return {
     messages,
     storage,
-    /** Live interval periods, i.e. the timers that can still wake the page. */
     intervalDelays() {
       return [...intervals.values()].filter((entry) => entry.active).map((entry) => entry.ms);
     },

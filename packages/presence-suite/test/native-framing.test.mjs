@@ -8,7 +8,6 @@ import {
   encodeMessage,
 } from "../native/native-framing.mjs";
 
-// Mutation: write the length prefix big-endian instead of UInt32LE.
 test("framing: encode/decode round-trip with a little-endian prefix", () => {
   const message = { t: "activity", source: "crunchy", n: 7 };
   const frame = encodeMessage(message);
@@ -20,7 +19,6 @@ test("framing: encode/decode round-trip with a little-endian prefix", () => {
   assert.equal(decoder.pendingBytes, 0);
 });
 
-// Mutation: decode only when a whole frame arrives in a single chunk.
 test("framing: one frame split across chunks is reassembled", () => {
   const decoder = createDecoder();
   const frame = encodeMessage({ t: "hello", id: 1 });
@@ -32,7 +30,6 @@ test("framing: one frame split across chunks is reassembled", () => {
   assert.equal(decoder.pendingBytes, 0);
 });
 
-// Mutation: return after the first complete frame in a chunk.
 test("framing: two frames in one chunk both decode", () => {
   const a = { t: "a", n: 1 };
   const b = { t: "b", n: 2 };
@@ -40,7 +37,6 @@ test("framing: two frames in one chunk both decode", () => {
   assert.deepEqual(createDecoder().push(chunk), [a, b]);
 });
 
-// Mutation: treat a zero-length frame body as an empty message instead of rejecting it.
 test("framing: empty chunks are harmless; a zero-length frame is rejected as bad-json", () => {
   const decoder = createDecoder();
   assert.deepEqual(decoder.push(new Uint8Array(0)), []);
@@ -56,7 +52,6 @@ test("framing: empty chunks are harmless; a zero-length frame is rejected as bad
   );
 });
 
-// Mutation: remove the length > maxBytes guard in createDecoder's push.
 test("framing: oversized payloads are refused on encode and on decode", () => {
   assert.throws(
     () => encodeMessage({ blob: "x".repeat(MAX_FRAME_BYTES) }),
@@ -73,7 +68,6 @@ test("framing: oversized payloads are refused on encode and on decode", () => {
   assert.deepEqual(decoder.push(encodeMessage({ ok: true })), [{ ok: true }]);
 });
 
-// Mutation: remove the while (pending.length >= 4) guard so a short prefix is read anyway.
 test("framing: an incomplete prefix is buffered without throwing; a nonsense prefix is rejected", () => {
   const decoder = createDecoder();
   const frame = encodeMessage({ t: "pong" });

@@ -1,7 +1,3 @@
-/**
- * Presence Suite selftest: in-memory Discord simulators and protocol checks.
- * Loaded by host.mjs only for `--selftest`, so a normal spawn skips this code.
- */
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -264,11 +260,6 @@ export async function runSelftest() {
   });
 
 
-  /**
-   * An in-memory Discord: every connect() gets its own socket pair, answers
-   * HANDSHAKE with READY, and echoes SET_ACTIVITY by nonce. Two connect() calls
-   * therefore look exactly like two pipes with two socket ids.
-   */
   function selftestDiscord() {
     const state = { connections: 0, handshakes: 0, clientIds: [], frames: [], pairs: [] };
 

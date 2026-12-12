@@ -10,15 +10,15 @@ const WORKLET_PATH = path.join(repoRoot, 'audio', 'normalizer-worklet.js');
 const SR = 48000;
 const BLOCK = 128;
 const FREQ = 1000;
-const AMP_A = 0.1;   // programme A
-const AMP_B = 0.2;   // ~+6.02 dB above A (20*log10(2))
-const AMP_Q = 0.01;  // quieter control (~-20 dB below A)
-const AMP_LOUD = 0.5;  // A6-INFO loud onset probe (settles near -10 dB gain)
-const AMP_QUIET = 0.02; // A6-INFO quiet onset probe
+const AMP_A = 0.1;
+const AMP_B = 0.2;
+const AMP_Q = 0.01;
+const AMP_LOUD = 0.5;
+const AMP_QUIET = 0.02;
 
-const PRE_A_SEC = 12;   // A pre-roll (slow boost TC 3 s: residual ~0.1 dB)
-const REF_B_SEC = 8;    // B solo reference (cut direction: fast)
-const POST_SEC = 2;     // post-boundary render for F3 / controls
+const PRE_A_SEC = 12;
+const REF_B_SEC = 8;
+const POST_SEC = 2;
 const NCH = 2;
 
 function loadProcessor(source, rate) {
@@ -141,7 +141,7 @@ function main() {
   const preReset = proc.telemetry.appliedGainDb;
   proc.port.onmessage({ data: { type: 'reset-program' } });
   const postImmediate = proc.currentLoudnessDb + proc.currentAgcDb;
-  proc.port.onmessage({ data: { type: 'reset-program', generation: 7 } }); // first numbered token applies
+  proc.port.onmessage({ data: { type: 'reset-program', generation: 7 } });
   const postDup = proc.currentLoudnessDb + proc.currentAgcDb;
   const rMain = render(proc, makeSine(AMP_B, POST_SEC));
   const expectedPost = preReset > 0 ? 0 : preReset;
@@ -181,7 +181,7 @@ function main() {
   procDup.port.onmessage({ data: { type: 'set-gain-db', gainDb: 0 } });
   render(procDup, makeSine(AMP_A, PRE_A_SEC));
   procDup.port.onmessage({ data: { type: 'reset-program', generation: 7 } });
-  render(procDup, makeSine(AMP_B, POST_SEC)); // resume on B: fresh measurement
+  render(procDup, makeSine(AMP_B, POST_SEC));
   const dupSnapshot = () => ({
     currentLoudnessDb: procDup.currentLoudnessDb,
     currentAgcDb: procDup.currentAgcDb,
@@ -198,20 +198,13 @@ function main() {
     warm: procDup.warm,
   });
   const beforeDup = dupSnapshot();
-  procDup.port.onmessage({ data: { type: 'reset-program', generation: 7 } }); // delayed duplicate
-  procDup.port.onmessage({ data: { type: 'reset-program', generation: 6 } }); // older token
+  procDup.port.onmessage({ data: { type: 'reset-program', generation: 7 } });
+  procDup.port.onmessage({ data: { type: 'reset-program', generation: 6 } });
   const afterDup = dupSnapshot();
   const dupChanged = Object.keys(beforeDup).filter((k) => !Object.is(beforeDup[k], afterDup[k]));
   push('DUP delayed-dup', 'fields changed=' + dupChanged.length + (dupChanged.length ? ' [' + dupChanged.join(',') + ']' : ''), '0', dupChanged.length === 0, 'gen 7 replayed + gen 6 after resume');
   procDup.port.onmessage({ data: { type: 'reset-program', generation: 8 } });
   const afterNew = dupSnapshot();
-  // A new generation clears the per-program state and the ACTIVE gain-path
-  // measurement, while the feed-session anchor is retained and still reported
-  // (spec addendum A4: measurement carries within a tab's feed session; gain
-  // re-derives). The pre-carryover assertion pinned the reported integrated to
-  // -Infinity; the carried anchor makes that a defect, not a pass. The gain-path
-  // fields (integratedLufs / hasGated / blockCount) must clear, or the carried
-  // anchor would leak into the AGC reference and defeat the F3 onset cut.
   const carriedOk = Number.isFinite(procDup.carriedIntegratedLufs) && procDup.carriedBlockCount > 0
     && Number.isFinite(procDup.reportedIntegratedLufs());
   const newApplied = carriedOk && afterNew.integratedLufs === -Infinity && afterNew.hasGated === false &&

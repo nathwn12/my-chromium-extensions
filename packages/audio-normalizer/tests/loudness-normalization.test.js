@@ -1,14 +1,4 @@
 'use strict';
-// Loudness normalization behavior tests: worklet-level numeric proof through the REAL
-// worklet DSP (audio/normalizer-worklet.js). Silent: no browser, no audio device, no
-// playback. AudioWorkletProcessor/sampleRate/registerProcessor are stubbed in a Node vm
-// and process() is driven with synthetic Float32Array blocks (repo AGENTS.md pattern).
-//
-// Behavior contract (context/audio-normalizer-loudness-2026-12-09/spec.md, addendum):
-//   loud signal  -> cut binds to the -16 LUFS target
-//   quiet signal -> boost reaches the target after warm AND after reset + re-warm
-//   a feed program reset preserves the gated integrated measurement
-//   the applied gain never carries across elements; measurement carries, gain re-derives
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -50,7 +40,6 @@ function newProcessor(opts = {}) {
   return proc;
 }
 
-// Drive a steady sine through the worklet. Returns the processor.
 function drive(proc, amp, seconds, freq = 1000) {
   const quanta = Math.round((SR * seconds) / BLOCK);
   for (let q = 0; q < quanta; q++) {
@@ -62,10 +51,6 @@ function drive(proc, amp, seconds, freq = 1000) {
   return proc;
 }
 
-// Amplitude for a desired input LUFS. K-weighted loudness of a steady tone scales exactly
-// with 20*log10(amplitude), so one probe at a reference amplitude calibrates the constant
-// and every further amplitude is solved analytically. Each level is verified once against
-// the worklet's own integrated meter before it is used, so a wrong constant fails loudly.
 let lufsAtUnit = null;
 function calibrate() {
   const probe = drive(newProcessor(), 0.1, 12);
@@ -234,14 +219,9 @@ test('loud after quiet (scroll): the next loud element is cut, not boosted', () 
 });
 
 test('cold probe: a louder program is cut fast, and the quiet side still reaches target', () => {
-  // The cold probe is deliberately cut-only (desired = min(carried, probe)). Making it
-  // bidirectional was measured to break SPEC_FEED F3 (+5.952 dB at 250 ms against a
-  // 1.5 dB bound) and the QUIET anti-jump gate, so the quiet side is lifted by the slow
-  // loop instead. This test binds the whole cold contract, not just one direction.
   const quietAmp = amplitudeForLufs(-30);
   const loudAmp = amplitudeForLufs(-6);
 
-  // A quiet cold program must not jump above unity during the 400 ms cold window.
   const cold = newProcessor();
   const coldQuanta = Math.round((SR * 0.4) / BLOCK);
   let maxColdGain = -Infinity;
@@ -256,7 +236,6 @@ test('cold probe: a louder program is cut fast, and the quiet side still reaches
   assert.ok(maxColdGain <= 0.1,
     'no positive jump inside the cold window (max applied ' + maxColdGain.toFixed(3) + ' dB)');
 
-  // A louder program after a quiet one is caught by the fast onset probe.
   const proc = drive(newProcessor(), quietAmp, 20);
   proc.port.onmessage({ data: { type: 'reset-program', generation: 1 } });
   const quanta = Math.round((SR * 0.25) / BLOCK);
@@ -269,7 +248,6 @@ test('cold probe: a louder program is cut fast, and the quiet side still reaches
   assert.ok(proc.currentLoudnessDb + proc.currentAgcDb < 0,
     'a louder next program is already cutting at 250 ms, not still boosted');
 
-  // And the quiet side converges to target through the slow loop.
   const settled = drive(newProcessor(), quietAmp, 30);
   const outputLufs = settled.integratedLufsLev + settled.currentLoudnessDb;
   assert.ok(Math.abs(outputLufs - TARGET_LUFS) <= 0.5,
@@ -284,12 +262,7 @@ test('K-weighting sanity: a low-band tone reads less loud than a mid-band tone a
     + ' vs ' + mid.toFixed(2) + ' LUFS');
 });
 
-// --- never-louder contract (2026-12-12) ------------------------------------
-// Positive gain is bounded by the true-peak headroom the raw input leaves, and
-// a boost earned by a quiet item never carries onto the next item.
 
-// A burst train: 50 ms at `peak` every 250 ms. High crest, so the program sits
-// at/above target while its peaks leave almost no headroom.
 function driveBurst(proc, peak, seconds) {
   const quanta = Math.round((SR * seconds) / BLOCK);
   const period = Math.round(SR / 4);

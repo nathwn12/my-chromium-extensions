@@ -475,7 +475,7 @@
       const src = typeof entry === "string" ? entry : entry && entry.src;
       const url = httpsUrl(src);
       if (!url) continue;
-      let area = i; // document order is the tiebreak
+      let area = i;
       const sizes = typeof entry === "object" && entry ? entry.sizes : null;
       if (typeof sizes === "string") {
         const m = /^(\d+)\s*x\s*(\d+)$/.exec(sizes.trim());
@@ -607,7 +607,7 @@
       try {
         data = JSON.parse(raw);
       } catch (_) {
-        continue; // malformed JSON-LD is never fatal
+        continue;
       }
       const items = flattenJsonLd(data);
       for (let i = 0; i < items.length; i += 1) {

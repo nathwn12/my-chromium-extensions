@@ -57,7 +57,7 @@ if (typeof pushTabState !== 'function') {
 }
 
 (async () => {
-  await new Promise((r) => setTimeout(r, 50)); // let the import-time rehydrate settle
+  await new Promise((r) => setTimeout(r, 50));
   stats.sendMessageCalls = 0;
   stats.executeScriptCalls = 0;
   const result = await pushTabState(7);

@@ -11,7 +11,7 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 function loadHook() {
   const src = fs.readFileSync(HOOK_PATH, 'utf8');
   const windowListeners = {};
-  const scheduled = []; // { delay } for every setTimeout after load
+  const scheduled = [];
   const observedRoots = [];
   let observerCallback = null;
 

@@ -7,13 +7,6 @@ import { dirname, join } from "node:path";
 const here = dirname(fileURLToPath(import.meta.url));
 const extensionDir = join(here, "..", "..");
 
-/**
- * The rate tolerance used to live as a literal in three files. background.js
- * and activity.js are ES modules and now share one exported definition;
- * content.js is a classic content script (manifest content_scripts.js has no
- * module type) and cannot import, so it keeps a literal. This guard reads the
- * three files as text and pins every remaining literal to the one export.
- */
 const SOURCES = ["activity.js", "background.js", "content.js"];
 const LITERAL = /\b(?:var|let|const)\s+RATE_EPSILON\s*=\s*(-?[0-9]*\.?[0-9]+)\s*;/;
 const EXPORT = /^export\s+const\s+RATE_EPSILON\s*=/;

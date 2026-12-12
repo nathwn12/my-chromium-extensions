@@ -1,7 +1,3 @@
-// The JSON-LD branch of readUnsafe is the only one that can return a total
-// with no playhead on a cold playing read. No playhead is invented there;
-// every measured timing source must win and a conflict must yield nothing.
-// Pure vm sandbox: no browser, no network, no audio.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -19,7 +15,6 @@ const LD = {
   duration: "PT2M47S",
 };
 
-/** A fake document: only the selectors the extractor uses need to exist. */
 function fakeDoc(overrides = {}) {
   const nodes = Object.assign(
     {
@@ -102,7 +97,6 @@ test("a real playhead is clamped inside the total (clamp invariant)", () => {
     duration: 167, currentTime: 300, paused: false, playbackRate: 1,
     currentSrc: "https://music.youtube.com/audio",
   };
-  // readVideoEntries queries the whole selector list as one comma-joined string.
   const VIDEO_SELECTORS = "#movie_player video.html5-main-video,video.html5-main-video,video,audio";
   const state = read(fakeDoc({ [VIDEO_SELECTORS]: [video] }));
   assert.equal(state.duration, 167);

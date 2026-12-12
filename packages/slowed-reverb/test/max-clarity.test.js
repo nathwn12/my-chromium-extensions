@@ -71,7 +71,6 @@ function loadWorkletClass() {
 
 const Cls = loadWorkletClass();
 
-// Baseline control: the pre-cap mapping, fully wet at maximum.
 function baselineParams(intensity) {
   const i = Math.max(0, Math.min(1, intensity));
   if (i <= 0) return { wetGain: 0, decay: 0, damping: 1, preDelay: 0 };

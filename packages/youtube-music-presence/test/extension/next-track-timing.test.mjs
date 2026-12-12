@@ -52,12 +52,6 @@ function bootWorker() {
   return { chrome, clock, port, worker };
 }
 
-/**
- * One content realm on the shared clock. A=366 s at 0:47 with a coherent media
- * element whose source stays the same across the next track — the shape the
- * 1.1.16 owned-reset gate mishandles when B's real total becomes readable
- * mid-song instead of at 0:00.
- */
 function bootPage(clock) {
   const media = audio({ duration: 366, currentTime: 47, paused: false, currentSrc: SRC });
   const page = musicPage({
@@ -115,12 +109,6 @@ function detail(state) {
   return `title=${state.title} elapsed=${state.position} total=${state.duration} paused=${state.paused}`;
 }
 
-/**
- * Natural auto-advance: the player swaps the title/URL while the outgoing 366 s
- * timing is still readable, then B's genuine 4:11 (251 s) first becomes
- * coherent at 0:25 with the same media source. The card must end with the real
- * incoming total and playhead, never A's 366 and never no timer at all.
- */
 test("natural auto-advance publishes real incoming total when timing arrives mid-song", async () => {
   const { chrome, clock, port, worker } = bootWorker();
   await worker.start();
@@ -131,10 +119,10 @@ test("natural auto-advance publishes real incoming total when timing arrives mid
   assert.equal(frames(port)[0].activity.timestamps.end - frames(port)[0].activity.timestamps.start, 366);
 
   env.setB();
-  env.advance(); // stale 366 still readable under B's identity: hold arms
+  env.advance();
   assert.equal(env.states().at(-1).duration, null, detail(env.states().at(-1)));
 
-  env.setRealTiming(25, 251); // coherent 4:11 clock + element, same source
+  env.setRealTiming(25, 251);
   env.advance();
   const b = env.states().at(-1);
   assert.equal(b.title, "Song B", detail(b));
@@ -148,11 +136,6 @@ test("natural auto-advance publishes real incoming total when timing arrives mid
   assert.equal(stamped.start, Math.floor(clock.now() / 1000) - 25, "elapsed follows the real playhead");
 });
 
-/**
- * Explicit Next: a media event reports the switch before the player bar updates,
- * so the first read is the stale 366 pair; B's real 4:11 becomes coherent at
- * 0:30 under the same source. Same downstream assertion as the natural path.
- */
 test("explicit Next publishes real incoming total when timing arrives mid-song", async () => {
   const { chrome, clock, port, worker } = bootWorker();
   await worker.start();
@@ -162,7 +145,7 @@ test("explicit Next publishes real incoming total when timing arrives mid-song",
   sendState(chrome, { ...a, at: clock.now() });
 
   env.setB();
-  env.event("play"); // explicit Next: event reports on the stale pair
+  env.event("play");
   assert.equal(env.states().at(-1).duration, null, detail(env.states().at(-1)));
 
   env.setRealTiming(30, 251);
@@ -179,12 +162,6 @@ test("explicit Next publishes real incoming total when timing arrives mid-song",
   assert.equal(stamped.start, Math.floor(clock.now() / 1000) - 30, "elapsed follows the real playhead");
 });
 
-/**
- * Negative control: the outgoing element carries the new clock's total but an
- * old playhead, while the incoming element is not ready. Duration agreement
- * alone is not ownership, so this read must not unlock a hold armed at A's
- * 366 s. A bare `currentSrc` from that outgoing element is not evidence either.
- */
 test("an outgoing element matching the new clock's total cannot unlock the hold", () => {
   const outgoing = audio({ duration: 366, currentTime: 47, paused: false, currentSrc: SRC });
   const incoming = audio({ duration: 0, currentTime: 0, paused: false, currentSrc: "https://media.example/new" });
@@ -208,14 +185,12 @@ test("an outgoing element matching the new clock's total cannot unlock the hold"
 
   assert.equal(states()[0].duration, 366, detail(states()[0]));
 
-  // B arrives while the old pair is still readable: the hold arms at 366 s.
   page.doc.querySelector("ytmusic-player-bar .title").textContent = "Song B";
   page.navigator.mediaSession = { metadata: { title: "Song B" }, playbackState: "playing" };
   page.setHref(PAGE_B);
   poll();
   assert.equal(states().at(-1).duration, null, detail(states().at(-1)));
 
-  // New clock 2:09, outgoing media 129 @ 1:40, incoming media 0 @ 0.
   page.doc.querySelector(".time").textContent = "0:00 / 2:09";
   outgoing.duration = 129;
   outgoing.currentTime = 100;

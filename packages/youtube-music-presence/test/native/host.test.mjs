@@ -40,7 +40,6 @@ function makeFakeClients() {
   return { clients, scenario, createClient };
 }
 
-/** One fake Discord IPC client per source, with a connect count the host cannot fake. */
 function makeFakeIpcClients() {
   const clients = [];
 
@@ -326,7 +325,6 @@ test("a reconnect does not replay an activity whose timestamps.end is past", asy
 
   await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "ipc" });
 
-  // A finished seconds-epoch pair: Discord would render it as an elapsed-only card.
   const activity = {
     name: "Muse",
     type: 2,
@@ -367,7 +365,6 @@ test("a reconnect still replays an activity whose timestamps.end is in the futur
 
   await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "ipc" });
 
-  // Year 2100 in seconds; still a live pair, so replay must be preserved.
   const activity = {
     name: "Muse",
     type: 2,

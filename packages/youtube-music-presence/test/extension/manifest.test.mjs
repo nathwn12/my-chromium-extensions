@@ -17,7 +17,6 @@ const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 
 const EXPECTED_EXTENSION_ID = "mnmmfbjinpokfnendlbhbbdmfjidgikf";
 
-/** Chrome derives the extension ID from the manifest `key` (see extension-key.mjs). */
 function extensionIdFromKey(key) {
   const der = Buffer.from(key, "base64");
   const digest = createHash("sha256").update(der).digest();

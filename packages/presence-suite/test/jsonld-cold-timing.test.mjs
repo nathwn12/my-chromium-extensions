@@ -1,8 +1,3 @@
-// A cold playing YTM read whose only total is JSON-LD must not invent a
-// playhead. The bar can appear mid-track later; that measured pair is the
-// first timer. Loads both real classic scripts in one vm sandbox, so the
-// outgoing state is what the extractor and content script actually produce.
-// No browser, no network, no audio, no live playback.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -17,7 +12,6 @@ const contentCode = readFileSync(join(dir, "content.js"), "utf8");
 
 const NOW = 1_700_000_000_000;
 const LOC = { href: "https://music.youtube.com/watch?v=aaaaaaaaaaa" };
-/** PT18M8S is 1088 seconds — the 18:08 total in the hold candidate. */
 const LD = { "@type": "VideoObject", name: "Mid Song", duration: "PT18M8S" };
 
 function progressBar(position, total) {

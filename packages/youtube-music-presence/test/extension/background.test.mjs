@@ -180,7 +180,6 @@ function connect(port) {
 }
 
 const activities = (port) => port.sent.filter((message) => message.t === "activity");
-/** A clear is not a publish: only non-null activities put a card on screen. */
 const presence = (port) => activities(port).filter((frame) => frame.activity !== null);
 
 function musicState(overrides = {}) {
@@ -863,7 +862,7 @@ test("a delayed close from the replaced port cannot disconnect its replacement",
 
   const replacement = chrome.ports[1];
   assert.ok(replacement);
-  delayedClose(); // a queued old-socket close runs after the replacement exists
+  delayedClose();
   connect(replacement);
 
   assert.equal(worker.status().bridgeState, "connected");
