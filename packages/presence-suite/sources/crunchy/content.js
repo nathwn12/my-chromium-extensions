@@ -1,23 +1,9 @@
-/**
- * Crunchy Presence — content script (classic script).
- *
- * Reads the page through `extract.js` (loaded first by the manifest) and
- * reports `{t:"presence-state", source:"crunchy", state:{...}}` payloads to
- * the service worker.
- *
- * Crunchyroll plays inside an iframe: the top frame reports metadata, the
- * player frame reports the <video>, so EVERY frame with a video or with
- * non-null metadata reports. No URLs are sent — the worker uses the tab's own
- * URL, which only the top frame can supply truthfully.
- */
 (function () {
   "use strict";
 
   const EXTRACT = globalThis.CrunchyrollExtract;
   if (!EXTRACT || typeof EXTRACT.extract !== "function") return;
 
-  // "seeking" fires many times during one drag; each event would run a full
-  // extract() plus sendMessage. "seeked" reports once when the seek finishes.
   const MEDIA_EVENTS = [
     "loadedmetadata",
     "play",
@@ -30,9 +16,6 @@
   const DEBUG_KEY = "debugTiming";
   const SPA_SETTLE_MS = 300;
   const KEEPALIVE_MS = 30000;
-  // A non-1x playhead drifts from the worker's send-time anchor between
-  // keepalives. Refresh on a short cadence only while such a video is playing;
-  // 1x and paused keep the cheap 30 s keepalive.
   const RATE_CADENCE_MS = 2500;
   const RATE_EPSILON = 0.01;
 
@@ -78,7 +61,6 @@
     pollTimer = null;
   }
 
-  /** Off stops the poll; on republishes at once and resumes polling. */
   function setEnabled(next) {
     const value = next !== false;
     if (value === enabled) return;
@@ -145,7 +127,6 @@
     );
   }
 
-  /** Report interval for the current video: short only for live non-1x play. */
   function cadenceFor(video) {
     if (!video || video.paused !== false) return KEEPALIVE_MS;
     const rate = Number(video.playbackRate);
@@ -155,8 +136,6 @@
   }
 
   function report(isKeepalive = false) {
-    // A URL change opens a settle window. Media events from the old video may
-    // still fire in it; they must not publish stale state after the gone.
     if (!enabled || settleTimer !== null) return;
     const state = extract();
     if (!informative(state)) {
@@ -210,10 +189,6 @@
       clearInterval(pollTimer);
       pollTimer = null;
     }
-    // The manifest injects into every frame. An iframe unloading (player swap,
-    // ad frame) must not delete the tab entry while another frame still plays.
-    // `window.top === window` touches no cross-origin properties; guard it
-    // anyway so a hostile frame cannot throw out of the unload handler.
     let isTop = false;
     try {
       isTop = window.top === window;
@@ -249,10 +224,6 @@
     if (!enabled) return;
     checkUrl();
     const video = document.querySelector("video");
-    // Do not stop the poll here. During an SPA transition the video can appear
-    // a few hundred ms later; if the observer did not restart the poll the tab
-    // would stay silent forever. Keep the 1 s tick cheap and let the observer
-    // and report paths own starting it. Only pagehide stops it (a real unload).
     if (video && video !== lastVideo) report(false);
     if (video && Date.now() - lastReportAt >= cadenceFor(video)) report(true);
   }

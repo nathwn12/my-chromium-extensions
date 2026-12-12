@@ -1,18 +1,3 @@
-/**
- * Popup controller.
- *
- * Music-only: show the bridge and the YouTube Music activity, and let
- * presence be switched off without leaving the popup. Plain ES modules, no
- * build: the same `config.js` and `bridge-status.js` the worker imports are
- * imported here, so the vocabulary cannot drift between the worker and this
- * surface.
- *
- * `status.detail` is a raw native diagnostic. It is never rendered: only
- * `presentStatus().reason` (friendly copy) reaches the page. The expanded
- * card stays `Listening to YouTube Music` (track plus artist); the
- * member-list line is the artist via `status_display_type: 1` on the wire —
- * live Discord rendering is UNVERIFIED (see activity.js header).
- */
 
 import { SOURCE_YOUTUBE_MUSIC, resolveEnabled } from "./config.js";
 import { STATUS_KEY, presentStatus } from "./bridge-status.js";
@@ -23,7 +8,6 @@ const bridgeEl = el("bridge");
 const reasonEl = el("reason");
 const enabledEl = el("enabled");
 
-/** One `{ title, detail }` pair for the Music activity, or the empty state. */
 function describeActivity(activity) {
   if (!activity || typeof activity !== "object") return { title: "Nothing playing", detail: "" };
   const title = typeof activity.details === "string" && activity.details ? activity.details : "Listening";
@@ -76,7 +60,6 @@ function ask(message) {
   });
 }
 
-/** The worker's live view, or the last persisted one while it restarts. */
 async function readStatus() {
   const live = await ask({ t: "ytmp-get-status" });
   if (live) return live;

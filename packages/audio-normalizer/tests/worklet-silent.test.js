@@ -1,7 +1,4 @@
 'use strict';
-// Silent DSP harness: stubs AudioWorkletProcessor/sampleRate/registerProcessor
-// in Node vm and drives process() with synthetic Float32Array blocks. No audio
-// device, no browser, no playback.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,8 +6,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..');
-// Normalised to LF: the anchors below are multi-line, and a CRLF checkout
-// (CI on Windows) would otherwise make every anchor miss silently.
 const SRC = fs.readFileSync(path.join(ROOT, 'audio', 'normalizer-worklet.js'), 'utf8').replace(/\r\n/g, '\n');
 const SR = 48000;
 const BLOCK = 128;
@@ -238,8 +233,6 @@ test('silent DSP: all three reset paths share one measurement-clear contract', (
     assert.equal(snap.meterWarm, false);
     for (const k of ZEROED) assert.equal(snap[k], true, k + ' zeroed');
   }
-  // A program boundary retains the feed-session anchor and keeps reporting it; the
-  // mode-switch and meter resets are hard clears that drop it (spec addendum A4).
   assert.ok(Number.isFinite(anchors[0].carried) && anchors[0].blocks > 0,
     'a program reset retains the integrated anchor');
   assert.equal(snapshots[0].telemetryIntegrated, anchors[0].carried,

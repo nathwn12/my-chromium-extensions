@@ -1,20 +1,3 @@
-/**
- * presence-suite - MV3 service worker (module).
- *
- * One native port, one shared send budget, two independent sources. Tab state
- * is kept per source so a Crunchyroll iframe merge can never overwrite a
- * YouTube Music tab. The status payload carries a per-source activities map and
- * the host's per-source bridge map. Messages are presence-state / presence-gone
- * / presence-get-status - new names that cannot collide with the older
- * single-site extensions' message kinds.
- *
- * Pure helpers are exported so tests can import this file without a chrome
- * global; createWorker takes the API object. Identity comes from config.js,
- * activity rules from activity.js and sources/crunchy/activity.js, status copy
- * from bridge-status.js. A total seen once is cached locally (TOTALS_KEY) and
- * reused on a cold sample so the first card is timed; a live total wins only
- * with ownership evidence, else the remembered one drives the outgoing card.
- */
 
 import {
   CLOCK_MINIMAL,
@@ -69,59 +52,23 @@ export const TAB_TTL_MS = 30 * 60 * 1000;
 export const RESTORED_TTL_MS = 5 * 60 * 1000;
 export const WINNER_FRESH_MS = 1500;
 export const PONG_TIMEOUT_MS = 10000;
-/** No connected ack for an IPC hello within this window retries hello over arRPC. */
 export const HELLO_FALLBACK_MS = PONG_TIMEOUT_MS;
-/** An unchanged stored status rewrites only on the watchdog touch or after this age; a changed write stamps now. */
 export const STATUS_TOUCH_MS = 20000;
 export const MAX_UPDATES = 5;
 export const UPDATE_WINDOW_MS = 20000;
 export const MIN_GAP_MS = 1000;
-/** Playback rates off 1x are re-anchored on this cadence. */
 export const RATE_INTERVAL_MS = 2500;
-/** Minimal mode keeps one listening clock across songs; this is the stop window. */
 export const LISTEN_GRACE_MS = 30_000;
-/** Past this idle window the last card is cleared, not left as a paused look. */
 export const IDLE_CLEAR_MS = 300_000;
-/**
- * A continuing play refreshes the stored last-seen stamp at most this often.
- * Transitions (play start, pause, anchor clear) still write immediately, and
- * the 10 s grace absorbs the staleness so a reload mid-track keeps the clock.
- */
 export const LISTEN_PERSIST_INTERVAL_MS = 5000;
-/**
- * A playhead this close to the start proves a fresh play. Mirrors the
- * content script's FRESH_POSITION_SECONDS hold-gate evidence.
- */
 export const FRESH_POSITION_SECONDS = 2;
 export const MIN_HANDOVER_TOTAL_SECONDS = 10;
-/**
- * Cap on remembered totals; least recently remembered entries go first.
- * ~80 bytes per entry x 1000 = ~80 KB against chrome.storage.local's 10 MB
- * quota, so the cap needs no unlimitedStorage permission and stays the bound.
- */
 export const TOTALS_MAX_ENTRIES = 1000;
-/** A play is a session: a new key, or this much time after the last one. */
 export const TOTALS_SESSION_GAP_MS = 10 * 60 * 1000;
-/**
- * score = plays * 0.5 ** (ageDays / 90). Relistening beats mere recency, yet an
- * abandoned favourite still decays below current listening.
- */
 export const TOTALS_HALF_LIFE_DAYS = 90;
-/** At most one local-storage write of the totals map per this interval. */
 export const TOTALS_WRITE_INTERVAL_MS = 5000;
-/**
- * A timed card whose end passed this long ago cannot still be playing: a live
- * player turns the page or loops and reports, and a stopped one has no pair.
- * Kept as a grace so a report in flight at the boundary still lands first.
- */
 export const EXPIRED_CARD_GRACE_MS = 30_000;
 
-/**
- * True for a card that carries an end well in the past. Minimal and paused
- * cards carry no end, so they are never expired; a live mid-song pair is not
- * either. The worker drops such a card instead of storing presence a host
- * would refuse to replay and Discord would freeze at the end.
- */
 export function isExpiredCard(card, at, graceMs = EXPIRED_CARD_GRACE_MS) {
   const timestamps = card && typeof card === "object" ? card.timestamps : null;
   if (!timestamps || typeof timestamps !== "object") return false;
@@ -133,14 +80,8 @@ export const BACKOFF_MIN_MS = 500;
 export const BACKOFF_MAX_MS = 8000;
 export const SOURCE_LIST = SOURCES;
 
-/** States in which a desired activity may be handed to the host. */
 const SENDABLE = new Set([BRIDGE.CONNECTED, BRIDGE.CONNECTING, BRIDGE.WAITING]);
 
-/**
- * At most `max` frames per `windowMs`, with `minGapMs` between any two
- * sends. A newer ordinary payload replaces the pending one; a clear is
- * queued and sent in turn. Force and urgent never bypass either limit.
- */
 export function createCoalescingLimiter({
   send,
   max = MAX_UPDATES,
@@ -220,9 +161,6 @@ export function createCoalescingLimiter({
       const at = now();
       sentAt = sentAt.filter((t) => at - t < windowMs);
       if (isClear(payload)) {
-        // A clear supersedes any queued-but-unemitted card for its own source:
-        // per-source order is monotonic, so the older card must never be
-        // emitted after the clear that replaced it.
         if (hasPending && pending && typeof pending === "object" && pending.source === payload.source) {
           pending = null;
           hasPending = false;
@@ -277,7 +215,6 @@ export function createCoalescingLimiter({
   };
 }
 
-/** Playing beats paused, newest report wins; unshowable titles never win. */
 export function pickBestYoutubeTab(entries) {
   const list = (Array.isArray(entries) ? entries : [...(entries?.values?.() ?? [])]).filter(
     (entry) => entry && entry.state && clampYoutube(entry.state.title)
@@ -289,29 +226,18 @@ export function pickBestYoutubeTab(entries) {
   return list[0] || null;
 }
 
-/** A ping awaiting its pong past the window means the bridge is hung. */
 export function isPongOverdue(lastPingAt, lastPongAt, at, timeoutMs = PONG_TIMEOUT_MS) {
   if (!Number.isFinite(lastPingAt) || lastPingAt <= 0) return false;
   if (Number.isFinite(lastPongAt) && lastPongAt >= lastPingAt) return false;
   return at - lastPingAt >= timeoutMs;
 }
 
-/**
- * A finite rate more than RATE_EPSILON from 1. Missing or junk means 1x: an
- * absent field must never change the cadence or the anchor by itself.
- */
 export function isRateScaled(state) {
   const rate = state && typeof state === "object" ? state.playbackRate : undefined;
   if (typeof rate !== "number" || !Number.isFinite(rate)) return false;
   return Math.abs(rate - 1) > RATE_EPSILON;
 }
 
-/**
- * Anchor offset for a non-1x sample: half a rate interval of drift, negated,
- * so the error straddles the truth instead of always lagging. Discord counts
- * elapsed in wall time and carries no rate. Clamped to half the interval and
- * to what has already played, so a track at 0:00 still reads 0:00.
- */
 export function rateBiasMs(state) {
   if (!isRateScaled(state)) return 0;
   const limit = RATE_INTERVAL_MS / 2;
@@ -322,12 +248,6 @@ export function rateBiasMs(state) {
   return Math.max(-played, Math.min(played, bias));
 }
 
-/**
- * The instant a sample was taken: its state.at when finite and no more than
- * SAMPLE_SKEW_MS ahead of the stored receipt fallback, else that fallback. A
- * stored fallback keeps a rejected stamp from drifting with every rebuild; a
- * future stamp would put the card's bar in the future.
- */
 export function sampleAt(entry, fallback = 0) {
   if (!entry || typeof entry !== "object") return fallback;
   const sampled = entry.state ? entry.state.at : undefined;
@@ -339,11 +259,6 @@ export function sampleAt(entry, fallback = 0) {
   return fallback;
 }
 
-/**
- * Read a stored listening session field by field. A junk record is dropped as
- * a whole; a missing or junk individual field is tolerated, so a partial
- * record still keeps whatever anchor or idle stamp it has.
- */
 export function readListenSession(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const clean = (value) =>
@@ -355,7 +270,6 @@ export function readListenSession(raw) {
   return { anchorMs, lastSeenMs, pausedAtMs };
 }
 
-/** Build the worker around a chrome-like API object. */
 export function createWorker({
   chrome: api,
   now = () => Date.now(),
@@ -367,14 +281,6 @@ export function createWorker({
   let settings = resolveSettings(null);
   let debugTiming = false;
   let clientIds = {};
-  /**
-   * storage.local[LISTEN_SESSION_KEY] is the authority for the minimal clock.
-   * It outlives the worker, an extension reload and a browser restart, so the
-   * stamp also carries expiry evidence: a session left overnight is already
-   * past both windows. This is its hydrated mirror for synchronous recompute:
-   * start reads it, changes write through (throttled while playing), and no
-   * timer is needed to expire it.
-   */
   let listenSession = null;
   let lastListenPersistAt = null;
   const desired = {};
@@ -418,9 +324,7 @@ export function createWorker({
   const totals = new Map();
   let totalsWriteTimer = null;
   let lastTotalsWriteAt = -Infinity;
-  /** Session state is per source; the other source's publishes cannot add plays. */
   const lastRemembered = new Map();
-  /** Last published timed sample per source; a changed total mid-play is stale. */
   const lastTimed = new Map();
   let restored = false;
   let hydrated = false;
@@ -664,8 +568,6 @@ export function createWorker({
     return restorePromise;
   }
 
-  // Dedupe is per-connection: a fresh port starts with nothing sent, so the
-  // watchdog re-emits the current card instead of trusting a dead port's log.
   function resetLastSent() {
     for (const source of SOURCES) lastSent[source] = undefined;
   }
@@ -756,9 +658,6 @@ export function createWorker({
         backoffMs = BACKOFF_MIN_MS;
         hungCount = 0;
         setBridge(BRIDGE.CONNECTED, null, { availability: AVAILABILITY.AVAILABLE, reason: null, reasonKind: null });
-        // The worker may have slept past the stop window; a replay must use
-        // the clock now, not a timer built before the reconnect. Before boot
-        // hydration there is no trustworthy card to recompute yet.
         if (hydrated) {
           recompute();
           push(true);
@@ -881,8 +780,6 @@ export function createWorker({
       const json = JSON.stringify(desired[source]);
       if (hasQueuedJson(source, json)) continue;
       if (json === "null" && clearEpisodeSent.has(source)) continue;
-      // Nothing was sent on this connection yet, so a null desired has
-      // nothing to clear on a fresh host; a queued card still gets its clear.
       if (!force && json === "null" && lastSent[source] === undefined && !hasQueuedFor(source)) continue;
       if (!force && json === lastSent[source]) continue;
       limiter.push({ source, activity: desired[source] });
@@ -896,13 +793,6 @@ export function createWorker({
     return Number.isFinite(stamp) && at - stamp < RESTORED_TTL_MS;
   }
 
-  /**
-   * A confirmed-audible playing sample is liveness evidence on its own. The
-   * YouTube Music content script stays silent on a steady playhead, so a
-   * message-age TTL would prune a track that is still playing. Refresh the
-   * stamp on each watchdog pass while audio is live; a paused or silent tab
-   * still ages out, and the idle window clears its card.
-   */
   function isLivePlayingYoutubeEntry(tabId, entry) {
     return entry && audibleTabs.get(tabId) === true && validPlayingSample(entry.state);
   }
@@ -923,7 +813,6 @@ export function createWorker({
     }
   }
 
-  /** Only card text is cached; art and links always come from the live page. */
   const CACHED_TEXT_FIELDS = ["title", "channel", "album", "views"];
   const YT_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
@@ -948,11 +837,6 @@ export function createWorker({
     }
   }
 
-  /**
-   * The page URL and the player-bar track link must name the same video. An
-   * SPA can leave the URL on the previous song, and a title names nothing, so
-   * neither alone may borrow or persist named fields under a new ID.
-   */
   function confirmedYoutubeId(state) {
     if (!state || typeof state !== "object") return null;
     const fromUrl =
@@ -985,25 +869,10 @@ export function createWorker({
     }
   }
 
-  /**
-   * One evaluation of the listening clock. `playing` is a live, valid playing
-   * sample or null. Every stage is derived from stored stamps against `at`:
-   * a worker waking inside the grace resumes the same anchor, and a worker
-   * waking past either window lands directly in that window. No timer runs
-   * while the worker is suspended.
-   */
   function evaluateListenSession(playing, at) {
     if (playing) {
       const stored = listenSession;
       const paused = stored && stored.pausedAtMs !== null;
-      /**
-       * A live playing sample is continuity evidence by itself: the content
-       * script reports changes, not steady seconds, so a watchdog recompute or
-       * a silent 11-30 s gap over a still-playing tab is normal. The grace
-       * measures a stop (pausedAtMs) and a sample that is no longer playing;
-       * applying it to an active sample is what dropped the clock to 0:00
-       * mid-track. A session left behind past the idle window still re-anchors.
-       */
       const stoppedAfterGrace = Boolean(stored) && paused && at - stored.pausedAtMs >= LISTEN_GRACE_MS;
       const abandoned = Boolean(stored) && !paused && stored.lastSeenMs !== null &&
         at - stored.lastSeenMs >= IDLE_CLEAR_MS;
@@ -1014,9 +883,6 @@ export function createWorker({
         lastSeenMs: at,
         pausedAtMs: null,
       };
-      // A play start (fresh session, resume from pause, or re-anchor after
-      // expiry) writes at once; a continuing play only refreshes the stamp on
-      // the throttle interval.
       if (restarting || at - lastListenPersistAt >= LISTEN_PERSIST_INTERVAL_MS) {
         persistListenSession(at);
       }
@@ -1030,9 +896,6 @@ export function createWorker({
       persistListenSession(at);
       return "paused";
     }
-    // Keep the first stop stamp: a paused keepalive must not restart the
-    // five-minute window. A late wake has no pause sample, so backdate to the
-    // stored last-seen stamp and measure from the real stop instead.
     const stopAt = stored.pausedAtMs !== null ? stored.pausedAtMs : idleSince;
     if (at - idleSince >= IDLE_CLEAR_MS || at - idleSince >= LISTEN_GRACE_MS) {
       listenSession = { ...stored, anchorMs: null, pausedAtMs: stopAt };
@@ -1046,21 +909,12 @@ export function createWorker({
     return "paused";
   }
 
-  /**
-   * Minimal mode's stamp is the session's anchor in whole seconds, never a
-   * position rebuilt from the current pass. An identity change does not touch
-   * it; a sample with no stable identity still gets no invented anchor.
-   */
   function minimalStartSeconds(source, state, anchorMs) {
     if (!totalsKey(source, state)) return undefined;
     const at = Number(anchorMs);
     return Number.isFinite(at) && at > 0 ? Math.floor(at / 1000) : undefined;
   }
 
-  /**
-   * YouTube Music only. Crunchyroll reads its own crunchy keys in
-   * crunchyActivity, so a YouTube Music setting cannot reach that card.
-   */
   function youtubeDisplayOptions(state, anchorMs) {
     const start = settings.clock === CLOCK_MINIMAL
       ? minimalStartSeconds(SOURCE_YOUTUBE_MUSIC, state, anchorMs)
@@ -1068,7 +922,6 @@ export function createWorker({
     return { ...settings, start };
   }
 
-  /** A cache key needs a source and a stable identity; no identity, no borrow. */
   function totalsKey(source, state) {
     if (!state || typeof state !== "object") return null;
     let identity = null;
@@ -1087,7 +940,6 @@ export function createWorker({
     return text ? source + "|" + text : null;
   }
 
-  /** Decayed play count; a missing count is one play, never NaN. */
   function totalScore(entry, at) {
     const plays = Number.isFinite(entry.plays) && entry.plays > 0 ? entry.plays : 1;
     const stamp = Number(entry.at);
@@ -1097,7 +949,6 @@ export function createWorker({
     return plays * Math.pow(0.5, ageDays / TOTALS_HALF_LIFE_DAYS);
   }
 
-  /** Evict the lowest score first; an older `at` breaks ties. */
   function capTotals() {
     if (totals.size <= TOTALS_MAX_ENTRIES) return;
     const at = now();
@@ -1108,7 +959,6 @@ export function createWorker({
     for (const [key] of lowestFirst.slice(0, totals.size - TOTALS_MAX_ENTRIES)) totals.delete(key);
   }
 
-  /** Corrupt or absent storage starts empty, the same way loadConfig does. */
   async function loadTotals() {
     let stored = null;
     try {
@@ -1129,8 +979,6 @@ export function createWorker({
           at: stamp,
           plays: Number.isFinite(plays) && plays > 0 ? plays : 1,
         };
-        // Duration-only records stay valid; only card text is ever read back,
-        // so a legacy art/link field cannot survive a reload.
         if (key.startsWith(SOURCE_YOUTUBE_MUSIC + "|")) {
           for (const field of CACHED_TEXT_FIELDS) {
             const text = cachedText(value[field]);
@@ -1143,7 +991,6 @@ export function createWorker({
     capTotals();
   }
 
-  /** One write at a time; the flushed snapshot is always the current map. */
   function flushTotals() {
     if (totalsWriteTimer !== null) {
       cancel(totalsWriteTimer);
@@ -1179,8 +1026,6 @@ export function createWorker({
     const totalChanged = !previous || Math.abs(previous.total - value) > 0.5;
     const playsChanged = !previous || plays !== previous.plays;
     const record = { total: value, at, plays };
-    // Only live text for the exact confirmed ID is written; a cache-filled
-    // sample cannot launder the previous song's fields under a new identity.
     if (cachedTextKey(source, state) === key) {
       for (const field of CACHED_TEXT_FIELDS) {
         const live = cachedText(state[field]);
@@ -1192,20 +1037,10 @@ export function createWorker({
     totals.set(key, record);
     lastRemembered.set(source, { key, at });
     capTotals();
-    // A new total, or a new play, must survive suspension; a timestamp refresh can wait.
     if (totalChanged || playsChanged) flushTotals();
     else scheduleTotalsWrite();
   }
 
-  /**
-   * A changed live total for an identity we already remember is trusted only
-   * with ownership evidence. The worker has no media-element source, so a
-   * near-zero playhead counts only on a coherent identity with no timed sample
-   * yet in this play - a cold start or a genuinely new source. A read taken
-   * mid-play fails closed: its total belongs to an outgoing element. A
-   * different key has no remembered total and is always accepted. Mirrors the
-   * content script's ownsFreshTiming / playheadInside / pendingTiming gates.
-   */
   function ownsLiveTotal(source, state, key, cachedTotal, live) {
     if (!(Number.isFinite(live) && live > 0)) return true;
     if (!(Number.isFinite(cachedTotal) && cachedTotal > 0)) return true;
@@ -1227,11 +1062,6 @@ export function createWorker({
     return measured && position >= 0 && position <= FRESH_POSITION_SECONDS;
   }
 
-  /**
-   * Decide the outgoing card's total before the builder stamps it. Without
-   * ownership evidence the remembered total drives the card and the cache is
-   * left untouched; cached text still fills warm cards exactly as before.
-   */
   function withGuardedTotals(source, state) {
     if (!state || state.paused !== false) return { state, trusted: true };
     const key = totalsKey(source, state);
@@ -1243,16 +1073,10 @@ export function createWorker({
     return { state: withCachedMetadata(source, effective), trusted };
   }
 
-  /** Remember the key we just published so a later changed total reads as stale. */
   function markTimed(source, state) {
     lastTimed.set(source, totalsKey(source, state));
   }
 
-  /**
-   * A remembered total fills only a missing total; text fills only fields the
-   * live read left empty. An owned live value wins, art and links are never
-   * borrowed, and no position is ever invented.
-   */
   function withCachedMetadata(source, state) {
     if (!state || state.paused !== false) return state;
     const key = totalsKey(source, state);
@@ -1280,9 +1104,6 @@ export function createWorker({
     const sampled = sampleAt(entry, entry.at);
     const anchor = sampled + bias;
     const options = youtubeDisplayOptions(state, listenAnchorMs);
-    // Minimal mode's timer belongs to the session, not this pass, so a short
-    // pause keeps showing it. Only the builder's timestamp gate sees a playing
-    // sample; cache ownership still reads the real paused one.
     const wireState = keepSessionClock ? { ...state, paused: false } : state;
     const activity = buildYoutube(bias ? { ...wireState, at: anchor } : wireState, anchor, options);
     if (noTimestamps && activity?.timestamps) delete activity.timestamps;
@@ -1293,10 +1114,6 @@ export function createWorker({
     return activity;
   }
 
-  /**
-   * Crunchy-only display options: the crunchy keys never reuse the YouTube
-   * Music keys, so a YouTube Music choice cannot thin this card.
-   */
   function crunchyActivity(state, at, noTimestamps = false) {
     const { state: effective, trusted } = withGuardedTotals(SOURCE_CRUNCHY, state);
     const activity = buildCrunchy(effective, at, {
@@ -1312,11 +1129,6 @@ export function createWorker({
     return activity;
   }
 
-  /**
-   * A sample can drive the listening clock only when it is playing, with a
-   * measured position and a positive duration. The builders enforce the same
-   * gate before any stamp goes on the wire.
-   */
   function validPlayingSample(state) {
     if (!state || state.paused !== false) return false;
     const duration = Number(state.duration);
@@ -1376,12 +1188,7 @@ export function createWorker({
     pruneStale(tabs.get(SOURCE_CRUNCHY), at, SOURCE_CRUNCHY);
     persistTabs();
 
-    // Minimal mode keeps the last known YouTube Music track as a paused look
-    // (no timestamps) until the idle window clears it. Crunchyroll
-    // publishes only while playing, under its own display keys.
     const keepPaused = settings.clock === CLOCK_MINIMAL;
-    // A warm card is eligible only when the exact current ID can fill its
-    // title; an arbitrary title or a stale page ID never promotes a tab.
     const youtubeEntries = [];
     for (const [tabId, entry] of tabs.get(SOURCE_YOUTUBE_MUSIC)) {
       if (!entry.state || !isRestoredFresh(entry, at)) continue;
@@ -1427,20 +1234,12 @@ export function createWorker({
     const firstClear = stage === "clear" && lastIdleStage !== "clear";
     lastIdleStage = stage;
     const anchorMs = listenSession ? listenSession.anchorMs : null;
-    // A live session anchor keeps the uptime clock on the card even when the
-    // last sample is paused, until the 30 s stop window expires.
     const keepSessionClock = settings.clock === CLOCK_MINIMAL && anchorMs !== null;
 
     const youtubeCard = stage === "clear" || !bestYoutube ? null
       : youtubeActivity(bestYoutube, at, anchorMs, keepSessionClock, Boolean(bestYoutube.restored));
     const crunchyCard = stage === "clear" || !crunchyUsable ? null
       : crunchyActivity(crunchyPresence, at, Boolean(bestCrunchy.restored));
-    /**
-     * A silent source cannot keep an expired pair on the wire: the host
-     * refuses to replay it and the last frame freezes at its end. Dropping the
-     * card leaves the other source free to win and clears this one, and the
-     * next real sample republishes at once.
-     */
     const youtubeLive = isExpiredCard(youtubeCard, at) ? null : youtubeCard;
     const crunchyLive = isExpiredCard(crunchyCard, at) ? null : crunchyCard;
 
@@ -1631,10 +1430,6 @@ export function createWorker({
       }
     }
     retryHelloArRpc(port, false);
-    // A watchdog wake during boot can land before loadListenSession has read
-    // the stored anchor. Recomputing against a null in-memory session would
-    // re-anchor a still-playing tab and overwrite the anchor before hydration.
-    // The final recompute in start() covers this wake once hydration is done.
     if (hydrated) recompute();
     } finally {
       touchStatusPersist = false;
@@ -1769,15 +1564,9 @@ export function createWorker({
       } catch (_) {}
     }
     armWatchdog();
-    // Open the local host as soon as the switches are known. Cache and tab
-    // hydration stay local and finish before the first card is built, so no
-    // first playback waits on unrelated metadata work to reach the worker.
     if (SOURCES.some((source) => enabled[source])) ensurePort();
     await loadTotals();
     await restore();
-    // A worker restart loses the in-memory audible map while a tab may have
-    // been playing before it suspended. Re-read audio state so a restored
-    // playing tab keeps its liveness proof instead of expiring in five minutes.
     if (api.tabs?.query) {
       try {
         const allTabs = await api.tabs.query({});
@@ -1811,15 +1600,6 @@ export function createWorker({
   };
 }
 
-/**
- * Register the worker's handlers on a chrome-like API object.
- *
- * No runtime.onInstalled/onStartup handler: Chrome fires onInstalled with
- * reason "update" on every unpacked reload, so an install-time reset here
- * would wipe storage.local - the listening anchor and the mode setting.
- * Every listener is added synchronously before start(), because Chromium only
- * restores listeners registered on the first evaluation of the service worker.
- */
 export function wire(worker, api) {
   api.runtime.onMessage.addListener((message, sender, sendResponse) =>
     worker.handleMessage(message, sender, sendResponse) === true

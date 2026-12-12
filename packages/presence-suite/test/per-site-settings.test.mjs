@@ -86,9 +86,6 @@ function sendCrunchy(worker, state) {
   );
 }
 
-// Regression for the owner report: minimal YouTube Music display settings must
-// never thin out the Crunchyroll card. Crunchyroll obeys only its own keys;
-// its defaults keep the full card that shipped before those keys existed.
 test("minimal YouTube Music displaySettings still emits a fully detailed Crunchyroll card", async () => {
   const chrome = fakeChrome();
   chrome.state.local[SETTINGS_KEY] = {
@@ -135,8 +132,6 @@ test("Crunchyroll display settings drop its own watch button and timestamps", as
   assert.equal("timestamps" in card, false, "crunchy timestamps switch off drops the pair");
 });
 
-// The builder takes Crunchyroll-only options as its third argument. YouTube
-// Music keys in that object cannot change the payload.
 test("the Crunchyroll builder respects crunchy keys and ignores YouTube Music keys", () => {
   assert.equal(buildCrunchy.length, 3, "signature is (state, now, options)");
   const clean = buildCrunchy(crunchyState(), BASE);
@@ -158,8 +153,6 @@ test("the Crunchyroll builder respects crunchy keys and ignores YouTube Music ke
   assert.equal("timestamps" in thinned, false, "crunchy timestamps off drops the pair");
 });
 
-// Settings are per-site: YouTube Music switches sit in their group, and the
-// Crunchyroll group carries only Crunchyroll switches.
 test("options has two per-site groups with Crunchyroll toggles in its own group", async () => {
   const dir = fileURLToPath(new URL("..", import.meta.url));
   const chrome = createChrome({});

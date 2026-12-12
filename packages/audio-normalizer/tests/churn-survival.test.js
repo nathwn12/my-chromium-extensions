@@ -396,7 +396,7 @@ test('a page-captured element is skipped and left unmuted by us', async () => {
   assert.equal(D.__tnAttached, true, 'element captured');
   const before = h.counts().createCalls;
   const source = D.__tnSource;
-  D.__tnWebAudio = true; // a later failed page-side capture labels it
+  D.__tnWebAudio = true;
   h.fireMutations([{ addedNodes: [], removedNodes: [D] }]);
   await sleep(300);
   h.fireMutations([{ addedNodes: [D], removedNodes: [] }]);

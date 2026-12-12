@@ -1,13 +1,3 @@
-/**
- * Discord IPC transport for the native host.
- *
- * Two framings live here:
- *  - Chrome native messaging: uint32LE length + UTF-8 JSON (stdin/stdout)
- *  - Discord IPC:             uint32LE opcode + uint32LE length + UTF-8 JSON
- *
- * Both decoders reassemble partial reads, so a frame split at any byte
- * boundary decodes exactly once.
- */
 
 import net from 'node:net';
 
@@ -20,13 +10,6 @@ export const DISCORD_PIPES = Object.freeze(
 export const MAX_NATIVE_MESSAGE = 1024 * 1024;
 export const MAX_DISCORD_FRAME = 8 * 1024 * 1024;
 
-/**
- * Whether a remembered activity may be replayed after a reconnect. Only a
- * proven-expired range is withheld: Discord renders a finished {start,end}
- * pair as an elapsed-only card, a stale 0:00 counting up. A missing or junk
- * end is not proof of staleness, so it may be replayed. Ends below 1e12 are
- * seconds; larger ones are milliseconds.
- */
 export function isReplayable(activity, now = Date.now()) {
   if (!activity || typeof activity !== 'object' || Array.isArray(activity)) return true;
   const timestamps = activity.timestamps;
@@ -82,7 +65,6 @@ function decodeJson(raw) {
   }
 }
 
-/** Decoder for `opcode + length + json` frames read off the Discord pipe. */
 export class DiscordFrameDecoder {
   constructor() {
     this.buffer = Buffer.alloc(0);
@@ -115,7 +97,6 @@ export class DiscordFrameDecoder {
   }
 }
 
-/** Decoder for `length + json` frames read off stdin (Chrome native messaging). */
 export class NativeMessageDecoder {
   constructor() {
     this.buffer = Buffer.alloc(0);
@@ -169,8 +150,6 @@ export class DiscordPipeClient {
     this.pid = options.pid ?? process.pid;
 
     // Backstop guard only: the extension already coalesces to 4 ordinary
-    // sends per 20 s plus bypassing clears, so the host allows bursts up to
-    // 5 per 20 s without adding a second throttle layer.
     this.rateLimit = options.rateLimit ?? 5;
     this.rateWindowMs = options.rateWindowMs ?? 20_000;
     this.backoffStart = options.backoffStart ?? 250;
@@ -509,7 +488,6 @@ export class DiscordPipeClient {
   }
 
 
-  /** Remember an activity without requiring a live pipe (republished on reconnect). */
   remember(activity) {
     this.lastActivity = activity ?? null;
     this.hasActivity = true;

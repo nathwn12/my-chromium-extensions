@@ -144,9 +144,6 @@ async function writeSiteRecord(siteKey, record) {
 
 const RELOAD_NOTICE_MESSAGE = 'Enabled. Reload applies this.';
 
-/**
- * The MAIN-world call the worker makes on the hook.
- */
 function tnHookControl(action, payload) {
   const entry = /** @type {any} */ (globalThis).__tnHookV6;
   if (typeof entry !== 'function') {
@@ -159,9 +156,6 @@ function tnHookControl(action, payload) {
   }
 }
 
-/**
- * Broadcast teardown into EVERY frame of a tab.
- */
 function tnHookTeardownAll(mode) {
   const entry = /** @type {any} */ (globalThis).__tnHookV6;
   if (typeof entry !== 'function') return { ok: true, stopped: 0 };
@@ -317,10 +311,6 @@ function installFrameGate(excludedHosts) {
     present: Boolean(globalThis.__tabNormalizerContentScriptV5),
   };
   try {
-    // A started hook owns this dispatcher. Deleting it here would make STOP,
-    // gain and teardown unreachable, and a re-injection would early-return on
-    // the __tnConnect latch without reinstalling it. Real teardown already
-    // disposes the dispatcher; only clear a stale non-callable value.
     if (!hookAlive) {
       try { delete globalThis.__tnHookV6; } catch {}
     }
@@ -384,9 +374,6 @@ function extractIntentSet(message) {
   return legacy;
 }
 
-/**
- * Migrate legacy `activeSites` enables into per-site keys, clearing ONLY
- */
 async function migrateActiveSitesOnce() {
   return withStorageWrite(async () => {
     const stored = await chrome.storage.local.get({ activeSites: {}, siteSettings: {}, siteToggles: {}, siteSeq: {} });
@@ -569,13 +556,9 @@ function registrationMatchesDerivation(current, wanted) {
   if (sorted(current.excludeMatches).join('|') !== sorted(wanted.excludeMatches).join('|')) return false;
   if (current.runAt !== wanted.runAt) return false;
   if (current.allFrames !== wanted.allFrames) return false;
-  // Chrome omits defaults in getRegisteredContentScripts: normalize both sides
-  // so an omitted world/persist compares equal, while a real mismatch rewrites.
   const currentWorld = current.world || 'ISOLATED';
   const wantedWorld = wanted.world || 'ISOLATED';
   if (currentWorld !== wantedWorld) return false;
-  // Chrome omits the false default here too. Normalize both sides so an
-  // omitted value cannot be accepted as the wanted true value.
   const currentFallback = typeof current.matchOriginAsFallback === 'boolean'
     ? current.matchOriginAsFallback : false;
   const wantedFallback = typeof wanted.matchOriginAsFallback === 'boolean'
@@ -617,9 +600,6 @@ async function applyRegistrationOnce() {
     }
   }
   const { matches, excludeMatches } = derived;
-  // Both descriptors consume the SAME derivation: identical exact+www matches
-  // and identical exclusions. The ISOLATED pair drives state; the MAIN hook
-  // patches prototypes at document_start before page audio code can run.
   /** @type {chrome.scripting.RegisteredContentScript[]} */
   const descriptors = [
     {
@@ -714,9 +694,6 @@ async function runRegistrationPass() {
   }
 }
 
-/**
- * Every registration sync goes through ONE promise chain (a mutex).
- */
 function syncContentScriptRegistration() {
   const run = registrationChain.then(runRegistrationPass, runRegistrationPass);
   registrationChain = run.catch(() => {});

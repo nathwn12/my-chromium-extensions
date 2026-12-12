@@ -1,10 +1,4 @@
 'use strict';
-// Capture preflight: a cross-origin element without CORS approval must NOT be
-// captured. createMediaElementSource on such an element outputs silence by
-// platform design and is irreversible (Web Audio 1.22.4 Security), so capturing
-// it is worse than leaving it native. Same-origin, blob:/MSE, MediaStream and
-// CORS-approved sources stay eligible. DRM/EME media is never captured.
-// Silent: page-hook.js runs in a VM, no browser, no audio device.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

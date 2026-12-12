@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-/**
- * Chrome native-messaging host for Presence Suite (YouTube Music + Crunchyroll).
- *
- * One Discord desktop IPC connection per source, opened on hello so an idle
- * bridge settles connected/waiting honestly. The host keeps the last
- * activity and resends it after a reconnect unless its range
- * has already expired, acks every activity by its id, and never lets a missing
- * Discord pipe end the native loop: no client means `status waiting`, not a crash.
- *
- *   node native/host.mjs           (stdio protocol; started by Chrome)
- *   node native/host.mjs --selftest
- */
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,17 +24,6 @@ function stderrLogger() {
   return { info: (...args) => write(args), warn: (...args) => write(args), error: (...args) => write(args) };
 }
 
-/**
- * Test-only transport overrides, so an integration run never probes a real
- * Discord or arRPC listener.
- *
- *   PS_ARRPC_PORTS   comma-separated ports for the arRPC probe
- *   PS_DISCORD_PIPES semicolon-separated pipe/socket paths for the IPC probe
- *
- * Unset or empty means the production defaults inside each client, untouched.
- * Invalid entries are ignored rather than thrown: a typo must not silence the
- * host that the extension is waiting on.
- */
 export function transportOverridesFromEnv(env = process.env) {
   const ports = (typeof env?.PS_ARRPC_PORTS === "string" ? env.PS_ARRPC_PORTS : "")
     .split(",")
@@ -63,12 +40,6 @@ export function transportOverridesFromEnv(env = process.env) {
   };
 }
 
-/**
- * Whether a remembered activity may be replayed after a reconnect. Only a
- * A remembered activity also carries a send wall-clock stamp; past
- * REPLAY_MAX_AGE_MS it is withheld even when its range is unknown or still
- * ahead. Ends below 1e12 are seconds; larger ones are milliseconds.
- */
 export function isReplayable(activity, now = Date.now()) {
   if (!activity || typeof activity !== "object" || Array.isArray(activity)) return true;
   const stampedAt = activity[SEND_STAMP];
@@ -86,10 +57,6 @@ export function isReplayable(activity, now = Date.now()) {
   return (end < 1e12 ? end * 1000 : end) > current;
 }
 
-/**
- * Build the protocol state machine. All I/O and clocks are injected so the
- * host can be driven without a Chrome pipe, a real socket, or a real timer.
- */
 export function createHost({
   send = () => {},
   createClient = (options) => new ArRpcClient(options),
@@ -107,9 +74,7 @@ export function createHost({
 } = {}) {
   let closed = false;
   let currentClientId = clientId;
-  /** What the last hello asked for; null until a hello arrives. */
   let preference = null;
-  /** The first transport that actually connected, reused for the other source. */
   let preferred = null;
   const sources = new Map();
 
@@ -160,12 +125,6 @@ export function createHost({
     });
   }
 
-  /**
-   * What the status frame reports: one transport while every connected source
-   * agrees, `mixed` when they do not. With nothing connected, the remembered
-   * preference wins, then the primary leg of the requested preference. Before
-   * any hello the host reports the arRPC leg it would try first.
-   */
   function currentTransport() {
     const live = new Set();
     for (const entry of sources.values()) {
@@ -178,7 +137,6 @@ export function createHost({
     return TRANSPORT.IPC;
   }
 
-  /** Transports to try for one source, in order. Forced preferences never fall back. */
   function transportPlan() {
     if (preference === null || preference === TRANSPORTS.ARRPC) return [TRANSPORT.ARRPC];
     if (preference === TRANSPORTS.IPC) return [TRANSPORT.IPC];
@@ -219,11 +177,6 @@ export function createHost({
     return { error: "transport-unavailable", reason: "discord-closed", detail, fatal: false };
   }
 
-  /**
-   * Attach the source to its first working transport, or report the absence of
-   * the primary one. Under `auto` the first success becomes the preference for
-   * the other source; a forced preference is tried alone.
-   */
   async function connectSource(source, entry) {
     if (closed) {
       return { ok: false, error: "discord-closed", reason: "discord-closed", detail: "host closed" };
@@ -288,7 +241,6 @@ export function createHost({
     if (closed || entry.reconnectTimer !== null) return;
     if ((entry.lastActivity === undefined || entry.lastActivity === null) && !entry.pendingClear && !entry.replayOwed) return;
 
-    // Jitter keeps several hosts from retrying in lockstep after a restart.
     const jitter = 1 + (randomImpl() * 2 - 1) * RECONNECT.jitter;
     const wait = Math.min(Math.round(delay * jitter), maxReconnectDelayMs);
     const timer = setTimeoutImpl(() => {
@@ -309,7 +261,6 @@ export function createHost({
 
   function handleFailure(source, entry, error) {
     const text = typeof error === "string" && error.length > 0 ? error : "rejected";
-    // Failures keep the growing backoff; only a confirmed activity resets it.
     if (text === "hung") {
       entry.state = "error";
       publish("hung", "SET_ACTIVITY reply timed out");
@@ -330,7 +281,6 @@ export function createHost({
     publish("rejected", text);
   }
 
-  /** A transport that went away or never answered is waiting, not an error. */
   function closeReason(text) {
     return text.startsWith("discord") ? "discord-closed" : "arrpc-closed";
   }
@@ -352,8 +302,6 @@ export function createHost({
         if (activity === null) {
           if (entry.pendingClear?.generation === clearGeneration) entry.pendingClear = null;
         } else if (entry.lastActivity === activity) {
-          // A newer live card on the wire supersedes any earlier clear that
-          // never landed; a later reconnect must not null this card.
           if (!entry.pendingClear || entry.pendingClear.generation <= clearGeneration) {
             entry.pendingClear = null;
           }
@@ -388,10 +336,6 @@ export function createHost({
           return;
         }
       }
-      // A clear sent while Discord was down wins the replay slot: it goes on
-      // the wire before any remembered activity, never after it. It stays
-      // pending until the host confirms it; a failed clear is rescheduled
-      // on the existing backoff instead of being dropped.
       if (entry.pendingClear) {
         const clearGeneration = entry.pendingClear.generation;
         const clearResult = await entry.client.setActivity(null);
@@ -407,8 +351,6 @@ export function createHost({
         entry.reconnectDelay = reconnectDelayMs;
         return;
       }
-      // A finished pair would land as an elapsed-only card; the worker
-      // republishes a live one once the bridge reports connected.
       if (!isReplayable(entry.lastActivity, Date.now())) {
         entry.replayOwed = false;
         entry.reconnectDelay = reconnectDelayMs;
@@ -419,8 +361,6 @@ export function createHost({
       const result = await entry.client.setActivity(replayActivity);
       if (closed) return;
       if (!result.ok) {
-        // A failed replay is owed again: reschedule on the same bounded
-        // backoff instead of dropping the remembered card.
         entry.replayOwed = true;
         handleFailure(source, entry, result.error);
         scheduleReconnect(source, entry);
@@ -437,16 +377,9 @@ export function createHost({
     }
   }
 
-  /**
-   * Open a connection for every source under the current plan, in source
-   * order so the first success steers the transport for the rest. Queued per
-   * source: an activity sent right after the hello delivers behind this.
-   */
   async function attemptConnections() {
     for (const [source, entry] of sources) {
       if (closed) return;
-      // reconnect() connects and replays (pending clear first) in the one
-      // order the activity path already trusts; it never throws.
       entry.queue = entry.queue.then(() => reconnect(source, entry));
       await entry.queue;
     }
@@ -468,8 +401,6 @@ export function createHost({
       publish("rejected", `unsupported transport ${String(message.transport)}`, "error");
       return;
     }
-    // Each hello states the full identity set: a source absent from clientIds
-    // uses the host-level id, and a malformed value is ignored, never fatal.
     const idsOf = () => [...sources.values()].map((entry) => entry.clientId).join("|");
     const before = idsOf();
     for (const entry of sources.values()) entry.clientId = resolved;
@@ -484,9 +415,6 @@ export function createHost({
     }
     const clientIdsChanged = idsOf() !== before;
 
-    // An identical re-hello needs no reset, but a bridge that never settled
-    // (Discord was down at the first hello, with nothing owed a replay)
-    // still gets its connection attempt instead of sitting idle.
     if (resolved === currentClientId && transport === preference && !clientIdsChanged) {
       const settled = [...sources.values()].every(
         (entry) => entry.state === "connected" || entry.state === "error",
@@ -495,8 +423,6 @@ export function createHost({
       return;
     }
 
-    // A per-source id change needs the same full reset as a host-level one;
-    // closing a client without resetting state leaves a connected zombie.
     currentClientId = resolved;
     preference = transport;
     preferred = null;
@@ -514,9 +440,6 @@ export function createHost({
     }
     publish(null, null, "connecting");
 
-    // The hello is the bridge asking for a connection: open one now for
-    // every source so an idle bridge reports connected/waiting honestly
-    // instead of holding `connecting` until the first activity lands.
     await attemptConnections();
   }
 
@@ -612,11 +535,6 @@ export function createHost({
 }
 
 
-/**
- * Chrome starts the host with the caller's origin and, on Windows, its parent
- * window handle: `host.mjs chrome-extension://<id>/ --parent-window=<n>`.
- * Those are expected launcher arguments, not a usage error.
- */
 const CHROME_ARGUMENTS = ["chrome-extension://", "--parent-window="];
 
 const isChromeArgument = (argument) =>
@@ -648,8 +566,6 @@ async function main(argv) {
     clientOptions: overrides.clientOptions,
     ipcOptions: overrides.ipcOptions,
   });
-  // Chrome can close the native port while a write is in flight; an async
-  // EPIPE must not become an uncaught exception.
   process.stdout.on("error", (error) => {
     try {
       process.stderr.write(`[presence-suite] stdout error: ${error?.message ?? error}\n`);

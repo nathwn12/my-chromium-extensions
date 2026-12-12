@@ -1,7 +1,3 @@
-// Regression coverage for long steady YouTube Music play.
-// The content script stays silent on a steady 1x playhead, so the worker must
-// use the tab's confirmed audio state as liveness evidence instead of treating
-// message silence as an expired tab.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

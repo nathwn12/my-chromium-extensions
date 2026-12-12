@@ -8,14 +8,11 @@ const BASE = 1_700_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WATCH_URL = "https://music.youtube.com/watch?v=abc12345678";
 
-/** The same fake chrome shape background.test.mjs drives, with an injectable clock. */
 function fakeChrome(seedTotals) {
   const clock = { t: BASE };
   const timers = [];
   const writes = [];
   let nextHandle = 1;
-  // These assertions describe detailed mode: opt in explicitly, since the
-  // shipped default is now the minimal clock.
   const state = {
     local: { [TOTALS_KEY]: seedTotals, [SETTINGS_KEY]: { clock: CLOCK_DETAILED } },
     session: {},
@@ -348,7 +345,6 @@ test("a new total is written immediately and a same-total refresh is debounced",
 
 test("two sources never steal each other's play sessions", async () => {
   const fx = fakeChrome({});
-  // Crunchyroll frames expire against the real clock; keep the injected clock near it.
   fx.clock.t = Date.now();
   await fx.worker.start();
   for (let i = 0; i < 50; i += 1) {
@@ -367,7 +363,6 @@ test("two sources never steal each other's play sessions", async () => {
 
 test("a key switch is a session inside the gap; the other source is untouched", async () => {
   const fx = fakeChrome({});
-  // Crunchyroll frames expire against the real clock; keep the injected clock near it.
   fx.clock.t = Date.now();
   await fx.worker.start();
   sendYoutube(fx.worker, { ...coldState("track-A"), duration: 200 });
@@ -387,7 +382,6 @@ test("a key switch is a session inside the gap; the other source is untouched", 
 
 test("20 continuous rebuilds of one key are one play", async () => {
   const fx = fakeChrome({});
-  // Crunchyroll frames expire against the real clock; keep the injected clock near it.
   fx.clock.t = Date.now();
   await fx.worker.start();
   sendCrunchy(fx.worker, crunchyState());

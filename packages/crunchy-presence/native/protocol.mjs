@@ -1,17 +1,11 @@
-/**
- * Shared message + activity validation for the native host and the extension bridge.
- *
- * Nothing here touches I/O: every function is pure so both the host and the
- * tests can reason about the exact same rules.
- */
 
 export const ACTIVITY_TYPE_WATCHING = 3;
 export const MAX_TEXT_LENGTH = 128;
 export const MAX_BUTTONS = 2;
 export const MAX_BUTTON_LABEL = 32;
 export const MAX_ASSET_KEY = 256;
-export const MIN_TS_SECONDS = 1e8; // 1973-03-03
-export const MAX_TS_SECONDS = 1e11; // year 5138
+export const MIN_TS_SECONDS = 1e8;
+export const MAX_TS_SECONDS = 1e11;
 export const MAX_NATIVE_PAYLOAD = 1024 * 1024;
 
 export const CLIENT_ID_RE = /^[0-9]{17,20}$/;
@@ -46,8 +40,6 @@ function validateText(value, field) {
 
 function validateTimestamp(value, field) {
   if (!Number.isInteger(value)) return fail(`${field} must be an integer (unix seconds)`);
-  // Seconds are the wire unit. A legacy millisecond value is accepted, but
-  // only isReplayable normalises it to compare against the clock.
   const seconds = value < 1e12 ? value : value / 1000;
   if (seconds < MIN_TS_SECONDS || seconds > MAX_TS_SECONDS) {
     return fail(`${field} must be a unix timestamp in seconds`);
@@ -93,10 +85,6 @@ function validateButtons(buttons) {
   return pass(buttons);
 }
 
-/**
- * Validate a Discord activity object as the extension may send it.
- * `null` is the documented "clear presence" value.
- */
 export function validateActivity(activity) {
   if (activity === null) return pass(null);
   if (!isPlainObject(activity)) return fail('activity must be an object or null');
@@ -149,15 +137,12 @@ export function validateActivity(activity) {
   return pass(activity);
 }
 
-/** Validate one extension -> host message envelope. */
 export function validateMessage(message) {
   if (!isPlainObject(message)) return fail('message must be a JSON object');
   if (typeof message.t !== 'string' || !MESSAGE_TYPES.has(message.t)) {
     return fail(`message.t must be one of ${[...MESSAGE_TYPES].join(', ')}`);
   }
   if (message.t === 'hello') {
-    // C1: a valid per-source id may stand in for the host-level one; a
-    // malformed clientIds value is ignored, never a rejected hello.
     const ids = message.clientIds;
     const per = ids && typeof ids === 'object' && !Array.isArray(ids) ? ids.crunchy : undefined;
     const text = typeof per === 'string' ? per.trim() : '';
@@ -189,17 +174,6 @@ export const WAITING_REASONS = Object.freeze([
   'hung',
 ]);
 
-/**
- * Status payload shape, kept next to the validators so both sides agree.
- *
- * `waiting` is the neutral absence state (Discord closed, host not installed,
- * a transient timeout). `error` is reserved for a permanent rejection; `fatal`
- * is explicit so a transient diagnostic can never be promoted to an error by a
- * raw string match on the extension side.
- *
- * `transport` names the chosen path once a hello has picked one; it is omitted
- * on frames written before any transport exists.
- */
 export function statusMessage(state, extra = {}) {
   const transport = STATUS_TRANSPORTS.has(extra.transport) ? extra.transport : undefined;
   if (state === 'error') {

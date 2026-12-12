@@ -30,7 +30,6 @@ function waitFor(predicate, label = 'condition', timeoutMs = 2_000) {
   });
 }
 
-/** A WebSocket stand-in: records what was sent, and lets a test play the server. */
 class FakeSocket {
   constructor(url, { openError = null } = {}) {
     this.url = url;
@@ -85,7 +84,6 @@ class FakeSocket {
   }
 }
 
-/** `behaviour` runs once the socket opens, playing the arRPC server side. */
 function makeTransport(behaviour, options = {}) {
   const sockets = [];
   class Impl extends FakeSocket {
@@ -149,7 +147,6 @@ function fakeTimers() {
   };
 }
 
-/** Auto-answer SET_ACTIVITY so a test can await a reply without a timer. */
 function answerActivity(socket) {
   socket.onSend = (frame) => {
     socket.receive({
@@ -220,7 +217,7 @@ test('a listener that never sends READY times out instead of hanging the hello',
   const { client } = makeClient(impl, { connectTimeoutMs: 40, timers });
 
   const connecting = client.connect();
-  await new Promise((resolve) => queueMicrotask(resolve)); // let the fake socket open silently
+  await new Promise((resolve) => queueMicrotask(resolve));
   timers.advance(40);
   await assert.rejects(connecting, /arrpc.*(timeout|timed out)/i);
   assert.equal(sockets[0].closed, true);

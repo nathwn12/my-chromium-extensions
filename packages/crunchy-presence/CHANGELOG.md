@@ -4,6 +4,11 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-12
+
+- Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
+
+
 ## [1.3.5] - 2026-12-08
 - Sync vendored UI kit CSS; no behavior change.
 

@@ -4,6 +4,11 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-12
+
+- Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
+
+
 ## [1.2.4] - 2026-12-08
 
 - Fix: a future worker stamp is rejected before the 5 s skew check, so the card never starts in the future.

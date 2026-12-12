@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: install the native messaging host for Presence Suite (Chrome, Edge, Brave).
- *
- *   node scripts/install-host.mjs [--check] [--json]
- *
- * `--check` verifies without writing. Every registry write is a `reg add` child
- * process; every verification reads the key's default value back.
- */
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,7 +15,6 @@ const execFileAsync = promisify(execFile);
 export const HOST_NAME = 'com.nathwn12.presence_suite';
 export const INSTALL_DIR_NAME = 'presence_suite';
 
-/** Fixed runnable payload, copied into the install dir with its layout intact. */
 export const PAYLOAD = Object.freeze([
   'native/host.mjs',
   'native/arrpc.mjs',
@@ -33,12 +24,9 @@ export const PAYLOAD = Object.freeze([
   'bridge-status.js',
   'package.json',
 ]);
-/** Minimal module marker so the app-local payload loads without a type warning. */
 export const HOST_PACKAGE_JSON = '{"type":"module"}\n';
-/** Launcher target, resolved from the launcher's own directory by cmd.exe. */
 export const HOST_SCRIPT_REL = 'native\\host.mjs';
 
-/** Stable runtime location shared with setup.ps1. No unzip-folder path survives. */
 export const HOSTS_DIR_NAME = 'presence-hosts';
 export const NODE_EXE_NAME = 'node.exe';
 export const STABLE_NODE_REL = `${HOSTS_DIR_NAME}/${NODE_EXE_NAME}`;
@@ -58,12 +46,6 @@ export function isInside(root, target) {
   return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-/**
- * Lexical containment is not enough on Windows: a junction can redirect a
- * path outside LocalAppData while its spelling stays inside. Walk every
- * existing segment, reject reparse points, and confirm the resolved ancestor
- * still lives under the resolved LocalAppData root.
- */
 export function assertContainedPath(root, target, label) {
   if (!isInside(root, target)) throw new Error(`${label} escapes LocalAppData: ${target}`);
   const realRoot = realpathSync(path.resolve(root));
@@ -83,11 +65,6 @@ export function assertContainedPath(root, target, label) {
   return path.resolve(target);
 }
 
-/**
- * Create a directory tree one segment at a time and compare each real path
- * with its spelled path. A junction can appear after an earlier validation;
- * this check catches it before any file is written into that directory.
- */
 export async function ensureSafeDirectory(root, dir, label, created = []) {
   const lexicalRoot = path.resolve(root);
   const realRoot = realpathSync(lexicalRoot);
@@ -96,8 +73,6 @@ export async function ensureSafeDirectory(root, dir, label, created = []) {
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error(`${label} escapes LocalAppData: ${dir}`);
   }
-  // Anchor at the resolved root: a junction above LocalAppData is resolved and
-  // accepted. Only reparse points at or below the suite's paths are refused.
   let expected = realRoot;
   let lexical = lexicalRoot;
   for (const segment of relative.split(path.sep).filter(Boolean)) {
@@ -128,17 +103,9 @@ function tempPathFor(target) {
 }
 
 async function discard(file) {
-  try { await rm(file, { force: true }); } catch { /* already gone */ }
+  try { await rm(file, { force: true }); } catch { }
 }
 
-/**
- * Write to a unique temp name in the destination folder, verify that temp
- * file's real path, rename, then verify the final file's real path. A parent
- * swapped between the checks cannot produce ok:true with a file outside the
- * resolved LocalAppData root, and every failure removes what this call wrote.
- * This is not immunity to a concurrent process with the same user rights:
- * such a process can already replace the installed host.
- */
 async function safeWrite(root, target, label, write, onPhase = () => {}, created = []) {
   assertContainedPath(root, target, label);
   await ensureSafeDirectory(root, path.dirname(target), `${label} parent`, created);
@@ -175,10 +142,8 @@ export const REGISTRY_ROOTS = Object.freeze([
   { label: 'Brave', key: 'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts' },
 ]);
 
-/** Default registry runner: one `reg` child process, no shell. */
 export const REG_TIMEOUT_MS = 10_000;
 
-/** A hung reg.exe is a named error, never an unbounded wait. */
 export function regError(args, error) {
   const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT';
   const wrapped = timedOut
@@ -228,8 +193,6 @@ export function payloadFiles({ root, dir }) {
 }
 
 export function buildHostCmd() {
-  // cmd.exe decodes batch bytes in the OEM code page. Keep the file ASCII-only
-  // and resolve both targets from %~dp0 at launch time.
   const node = `"%~dp0..\\${HOSTS_DIR_NAME}\\${NODE_EXE_NAME}"`;
   return `@echo off\r\nrem Chrome native messaging host for presence-suite\r\nset "NODE_OPTIONS="\r\n${node} "%~dp0${HOST_SCRIPT_REL}" %*\r\n`;
 }
@@ -240,7 +203,6 @@ async function sha256File(file) {
   return hash.digest('hex');
 }
 
-/** The shared runtime may only be installed from the pinned release bytes. */
 export async function assertPinnedNode(source) {
   if (!existsSync(source)) throw new Error(`Node source is missing: ${source}`);
   const hash = await sha256File(source);
@@ -250,7 +212,6 @@ export async function assertPinnedNode(source) {
   return hash;
 }
 
-/** Copy the pinned Node to the stable path and verify the bytes after the copy. */
 export async function copyStableNode({ source, target, localAppData, onPhase = () => {}, created = [] }) {
   assertContainedPath(localAppData, target, 'portable node');
   const sourceHash = await assertPinnedNode(source);
@@ -395,13 +356,11 @@ export async function installHost(options = {}) {
   const nodeSource = options.nodeSource ?? paths.nodeSource;
 
   const checks = [];
-  // Test-only seams: default hooks write nothing and change no behavior.
   const onBeforeWrite = options.onBeforeWrite ?? (() => {});
   const onPhase = options.onPhase ?? (() => {});
   const createdDirs = [];
   if (!checkOnly) {
     try {
-      // Refuse an unpinned runtime before any host file or registry write.
       await assertPinnedNode(nodeSource);
       await onBeforeWrite({ paths, localAppData });
       await ensureSafeDirectory(localAppData, paths.dir, 'install dir', createdDirs);
@@ -429,9 +388,6 @@ export async function installHost(options = {}) {
         }
       }
     } catch (error) {
-      // A failed write strategy aborts before any success check. Directories
-      // recorded at creation time are named here; directories that already
-      // existed before this run are never named or deleted.
       const created = createdDirs.length ? ` (created this run: ${createdDirs.join(', ')})` : '';
       checks.push({ name: 'safe write', ok: false, detail: `${error.message}${created}` });
     }

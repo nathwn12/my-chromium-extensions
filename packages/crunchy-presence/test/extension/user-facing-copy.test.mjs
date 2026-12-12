@@ -27,7 +27,7 @@ async function workerStatus(missingHost) {
     },
   };
   const realTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = () => 0; // Prevent reconnect timers from launching external work.
+  globalThis.setTimeout = () => 0;
   try {
     await import(`${new URL("background.js", root)}?copy=${++sequence}`);
     await tick();

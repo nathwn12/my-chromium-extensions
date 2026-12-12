@@ -1,7 +1,3 @@
-// One navigation event storm must cost at most one frame per real change.
-// YouTube Music fires yt-page-data-updated on unrelated UI work, and a track
-// change fires both a media event and the URL settle; an unchanged re-read is
-// a duplicate card on the shared send budget and can shift the card's anchor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

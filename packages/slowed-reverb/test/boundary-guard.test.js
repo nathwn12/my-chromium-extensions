@@ -225,10 +225,6 @@ function createHarness(sections) {
   };
 }
 
-// The fake element records playbackRate but never advances currentTime on a
-// clock. A "modeled accelerated boundary" below is a media-time position
-// near the end (DURATION - 0.25 s), not simulated 1.3x wall-clock playback.
-// The numeric proof at the end models rate 1.3 arithmetically only.
 async function armedAtBoundary(rate, sections) {
   const harness = createHarness(sections);
   await harness.start();
@@ -242,10 +238,6 @@ async function armedAtBoundary(rate, sections) {
   return harness;
 }
 
-// The early push is the page hook reporting the queued next id on
-// videodatachange/loadedmetadata before the current media has ended. YTM has
-// already moved the watch URL, and the content script forwards the pushed id
-// and href to setSongId.
 function pushEarlyNext(harness) {
   harness.setHref(songUrl('song-b'));
   harness.pushSong('song-b');
@@ -426,8 +418,6 @@ test('handoff: suspendSongIdentity releases a held push on a new-media source si
   await settle();
   assert.equal(harness.fromValue(), '0:30', 'precondition: the early push is held');
 
-  // This is the exact call content-script.js makes on loadedmetadata/emptied
-  // before it asks the page for the new id.
   harness.controller.suspendSongIdentity();
   harness.controller.sync();
   assert.equal(harness.fromValue(), '', 'the suspend handoff alone releases the held id');
@@ -453,7 +443,6 @@ test('transport: user Next at the held boundary works on a same-node source sign
   await settle();
   assert.equal(harness.fromValue(), '0:30', 'precondition: the early push is held');
 
-  // YTM reuses the same element for the next track. No media replacement.
   media.currentSrc = songUrl('song-b');
   media.currentTime = 0;
   harness.controller.suspendSongIdentity();

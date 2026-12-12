@@ -1,20 +1,8 @@
-/**
- * arRPC transport for the native host.
- *
- * arRPC runs a WebSocket listener that speaks Discord's RPC commands, so the
- * host reaches Discord Web the same way Vencord does. Frames are plain JSON
- * text; only the READY, ERROR and nonce-matched replies matter here.
- *
- * Nothing in this file binds a port: it is a client, and every socket is
- * injected in tests. No `Origin` header is set (arRPC rejects a foreign one,
- * and Node's global WebSocket sends none).
- */
 
 export const ARRPC_PORTS = Object.freeze(
   Array.from({ length: 10 }, (_, i) => 6463 + i),
 );
 
-/** arRPC's mock user: the only identity that proves this listener is arRPC. */
 export const ARRPC_MOCK_USER_ID = '1045800378228281345';
 
 export class ProtocolError extends Error {
@@ -40,7 +28,6 @@ const noop = () => {};
 
 const defaultLogger = { info: noop, warn: noop, error: noop, status: noop };
 
-/** A listener that answers READY with arRPC's mock user is arRPC. */
 function isArRpcReady(payload) {
   const user = payload?.data?.user;
   return user?.id === ARRPC_MOCK_USER_ID || user?.username === 'arrpc';
@@ -323,7 +310,6 @@ export class ArRpcClient {
   }
 
 
-  /** Remember an activity without requiring a live socket (republished on reconnect). */
   remember(activity) {
     this.lastActivity = activity ?? null;
     this.hasActivity = true;

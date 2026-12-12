@@ -16,7 +16,6 @@ import { CLOCK_DETAILED, CLOCK_MINIMAL } from "../config.js";
 const NOW = 1700000000000;
 const SEC = Math.floor(NOW / 1000);
 
-// Mutation: remove the text.slice(0, max) cap from youtube clampText.
 test("youtube activity: title and state hard-cap at 128 chars; short titles are unshowable", () => {
   const activity = buildYoutube({ title: "T".repeat(300), channel: "C".repeat(300) }, NOW);
   assert.equal(activity.details.length, 128);
@@ -26,7 +25,6 @@ test("youtube activity: title and state hard-cap at 128 chars; short titles are 
   assert.equal(buildYoutube({ title: "A" }, NOW), null);
 });
 
-// Mutation: slice by UTF-16 code unit and leave a lone surrogate at the cap.
 test("youtube clamp truncates on code points, never splitting an emoji", () => {
   const song = "A".repeat(126) + "😀😀";
   assert.equal(clampYoutube(song), song, "128 code points stay intact");
@@ -35,7 +33,6 @@ test("youtube clamp truncates on code points, never splitting an emoji", () => {
   assert.equal(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(activity.details), true);
 });
 
-// Mutation: replace Math.floor(duration) with a rate-scaled duration for seconds.
 test("youtube activity: start/end maths at position 0 and mid-episode keep the real duration", () => {
   const base = { title: "Song", channel: "Artist", paused: false, duration: 240, at: NOW };
   const atZero = buildYoutube({ ...base, position: 0 }, NOW);
@@ -45,7 +42,6 @@ test("youtube activity: start/end maths at position 0 and mid-episode keep the r
   assert.equal(mid.timestamps.end - mid.timestamps.start, 240);
 });
 
-// Mutation: change the repeat-boundary test from >= to >.
 test("youtube activity: at/past the end the start rolls over, end stays future, total stays real", () => {
   const base = { title: "Song", channel: "Artist", paused: false, duration: 240, at: NOW };
   for (const position of [240, 300, 10000]) {
@@ -56,14 +52,12 @@ test("youtube activity: at/past the end the start rolls over, end stays future, 
   }
 });
 
-// Mutation: drop "if (!details) return null" from youtube buildActivity.
 test("youtube activity: null when there is nothing showable", () => {
   assert.equal(buildYoutube(null, NOW), null);
   assert.equal(buildYoutube({ title: "   " }, NOW), null);
   assert.equal(buildYoutube("crunchy", { title: "Song" }, NOW), null);
 });
 
-// Mutation: change "else if (artistUrl)" to "if (artistUrl)", emitting three buttons.
 test("youtube activity: at most two buttons, https and music host only", () => {
   assert.equal(pickYoutubeButton("http://music.youtube.com/watch?v=abc12345678"), null);
   assert.equal(pickYoutubeButton("https://music.youtube.com.evil.com/watch?v=abc12345678"), null);
@@ -92,7 +86,6 @@ test("youtube activity: at most two buttons, https and music host only", () => {
   assert.equal(httpOnly.buttons, undefined);
 });
 
-// Mutation: remove the 128-char slice in the crunchy clampText.
 test("crunchy activity: title and state clamp to 128, empty titles are unshowable", () => {
   assert.equal(clampCrunchy("A".repeat(200)).length, 128);
   assert.equal(clampCrunchy("A"), null);
@@ -102,8 +95,6 @@ test("crunchy activity: title and state clamp to 128, empty titles are unshowabl
   assert.equal(buildCrunchy({ series: null, episodeTitle: " " }, NOW), null);
 });
 
-// Mutation: put the progress clock back in state, or concatenate the series
-// and episode into details instead of keeping the series name alone.
 test("crunchy activity: details is the series and state is badge plus episode title", () => {
   const activity = buildCrunchy({
     series: "Series", episodeTitle: "Beerus", seasonNumber: 1, episodeNumber: 8,
@@ -115,7 +106,6 @@ test("crunchy activity: details is the series and state is badge plus episode ti
   assert.equal(activity.state.includes("/"), false, "no progress clock in the state line");
 });
 
-// Mutation: use durationSec as the fallback when position is missing instead of 0.
 test("crunchy activity: start/end maths at 0 and mid-episode keep the real duration", () => {
   const base = { series: "Series", paused: false, duration: 240 };
   const zero = buildCrunchy({ ...base, position: 0 }, NOW);
@@ -125,7 +115,6 @@ test("crunchy activity: start/end maths at 0 and mid-episode keep the real durat
   assert.equal(mid.timestamps.end - mid.timestamps.start, 240);
 });
 
-// Mutation: drop Math.min(reportedSec, durationSec - 1) and use reportedSec directly.
 test("crunchy activity: at/past the end the end stays future and the total stays the real duration", () => {
   for (const position of [240, 300, 10000]) {
     const activity = buildCrunchy(
@@ -137,14 +126,12 @@ test("crunchy activity: at/past the end the end stays future and the total stays
   }
 });
 
-// Mutation: drop "if (!details) return null" from crunchy buildActivity.
 test("crunchy activity: null when no series or episode title is showable", () => {
   assert.equal(buildCrunchy(null, NOW), null);
   assert.equal(buildCrunchy({}, NOW), null);
   assert.equal(buildCrunchy({ series: " ", episodeTitle: null }, NOW), null);
 });
 
-// Mutation: raise the buttons.slice(0, 2) cap to 3 and add a pageUrl button.
 test("crunchy activity: at most two buttons and https crunchyroll URLs only", () => {
   assert.equal(pickCrunchyButton("http://www.crunchyroll.com/watch/G6VU774M5/x"), null);
   assert.equal(pickCrunchyButton("https://evil.example/watch/G6VU774M5"), null);
@@ -209,8 +196,6 @@ test("youtube detailed: a known album with no artwork reaches the state line bes
   assert.ok(long.state.startsWith("A"), "the artist keeps priority when truncated");
 });
 
-// Mutation: emit an end under the minimal clock, or add the end by rebuilding
-// the pair from the current position instead of using the remembered anchor.
 test("youtube display options: minimal is start-only, detailed keeps today's exact pair", () => {
   const minimal = buildYoutube(SAMPLE, NOW, {
     clock: CLOCK_MINIMAL, listenButton: true, albumButton: true, start: SEC,
@@ -251,7 +236,6 @@ test("youtube minimal builder stamps only the supplied anchor, never a rebuilt o
   assert.equal("timestamps" in paused, false, "paused tabs get no timer in either mode");
 });
 
-// Mutation: let a minimal session's remembered start leak into detailed mode.
 test("youtube detailed: fixed fixture is byte-identical with and without a minimal session", () => {
   const detailed = {
     name: "YouTube Music",
@@ -274,8 +258,6 @@ test("youtube detailed: fixed fixture is byte-identical with and without a minim
   }), detailed, "a remembered minimal start cannot leak into the detailed pair");
 });
 
-// Mutation: emit a small_image with an invented key, or fill a missing field
-// with 0 or an empty string instead of omitting it.
 test("crunchy activity: artwork tooltip names the series, missing fields are omitted", () => {
   const full = buildCrunchy({
     series: "Series", episodeTitle: "Beerus", seasonNumber: 1, episodeNumber: 8,
@@ -325,10 +307,9 @@ test("youtube a slowed track re-anchors elapsed on the player event instant", ()
   assert.equal(activity.timestamps.end - activity.timestamps.start, 295, "207 s at 0.7x lasts 295 wall seconds");
 });
 
-// Mutation: gate the pair against the biased now instead of the stripped anchor.
 test("youtube a slow rate near the end keeps its pair past the biased whole second", () => {
   const eventAt = NOW + 800;
-  const biasedNow = eventAt + 500; // 0.6x uses the worker's +500 ms bias.
+  const biasedNow = eventAt + 500;
   const activity = buildYoutube({
     title: "Song",
     channel: "Artist",

@@ -260,10 +260,6 @@ function startStatusPolling() {
   });
 }
 
-/**
- * Render the exclusion: the switch and the slider are disabled and the one
- * quiet line says why. The button flips into its "stop excluding" state.
- */
 function applyExcludedState() {
   if (excludeBtnEl) {
     excludeBtnEl.textContent = excluded ? 'Stop excluding' : 'Exclude site';
@@ -281,11 +277,6 @@ function applyExcludedState() {
   syncGainControlState();
 }
 
-/**
- * Flip the exclusion. ONE field-level intent: `{ excluded: boolean }`. The
- * background owns the record, so `enabled` and `gainDb` are never sent and
- * never touched — undo restores them exactly.
- */
 async function toggleExclusion() {
   if (!siteKey || excludeInFlight) return;
   const wanted = !excluded;
@@ -519,12 +510,6 @@ function hasUnsavedPreview() {
   return false;
 }
 
-/**
- * Reset gain in ONE message / ONE storage write.
- * Field-level: ONLY the field the reset touches — never `enabled`.
- * The field applies and the popup renders the returned truth,
- * never the sent 0.
- */
 async function saveResetInner() {
   if (!toggle.checked) return;
   saveInFlight += 1;
@@ -745,8 +730,6 @@ async function refreshDocumentStatus() {
     const enabled = Boolean(doc?.enabled);
     const hookAlive = Boolean(doc?.hookAlive);
     const hookActive = Boolean(doc?.hookActive);
-    // Armed is not processing. Only a verified receipt paints the pill Active;
-    // older documents without the field fall back to their hookActive report.
     const processing = doc?.processing === undefined ? hookActive : Boolean(doc.processing);
     const hookPresent = doc?.hookPresent === false ? false : true;
     const unprocessed = Number(doc?.unprocessed) || 0;

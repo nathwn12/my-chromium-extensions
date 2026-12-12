@@ -1,8 +1,3 @@
-// Production entry for a warm replay: the REAL extractor and content script
-// run in one sandbox, and the state they actually send is fed to the REAL
-// worker so the native-port card is checked on both sides. A titleless sample
-// is eligible only with the exact current video ID; nothing is invented.
-// No browser, no network, no audio, no live playback.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -24,7 +19,6 @@ const WATCH = "https://music.youtube.com/watch?v=" + ID;
 const OTHER_WATCH = "https://music.youtube.com/watch?v=" + OTHER;
 const KEY = SOURCE_YOUTUBE_MUSIC + "|" + ID;
 
-/** A playing page with no title source at all, but a player-bar track link. */
 function contentHarness({ link = WATCH, playbackState = "playing" } = {}) {
   const node = { getAttribute: (name) => (name === "href" ? link : null), textContent: "" };
   const sent = [];
@@ -72,7 +66,6 @@ function contentHarness({ link = WATCH, playbackState = "playing" } = {}) {
   };
 }
 
-/** The same worker harness cached-text-metadata.test.mjs drives. */
 function workerHarness(seedTotals) {
   const state = { local: { [TOTALS_KEY]: seedTotals, [SETTINGS_KEY]: { clock: CLOCK_MINIMAL, listenButton: true, albumButton: true } }, session: {} };
   const area = (name) => ({

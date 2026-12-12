@@ -1,7 +1,3 @@
-// Slowed Reverb routes audio through WebAudio, so the media element is muted
-// and chrome reports the tab inaudible while it plays. A non-1x, paused:false
-// sample is still playback, and must keep the card and its ranking; a silent
-// or paused tab must not, and a 1x sample keeps the old audible requirement.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CLOCK_DETAILED, SETTINGS_KEY, SOURCE_CRUNCHY, SOURCE_YOUTUBE_MUSIC } from "../config.js";
@@ -53,7 +49,6 @@ async function harness({ audible = true } = {}) {
   for (const fn of [...chrome.listeners]) fn({ t: "ack", ok: true, transport: "discord-ipc" });
   const youtubeSender = { id: "ext", frameId: 0, url: WATCH, tab: { id: 7, url: WATCH } };
   const crunchySender = { id: "ext", frameId: 0, url: CRUNCHY_URL, tab: { id: 8, url: CRUNCHY_URL } };
-  // A tab is tracked only once it reports, so the audible flag is set after.
   const setAudible = (tabId, value) => worker.handleTabUpdated(tabId, { audible: value });
   return {
     clock, worker, setAudible,
@@ -102,7 +97,7 @@ test("a slowed, inaudible play survives the tab TTL and the idle window", async 
   h.music(slowed);
   h.setAudible(7, false);
   let position = 40;
-  for (let step = 0; step < 240; step += 1) {          // 10 minutes at the 2.5 s re-anchor cadence
+  for (let step = 0; step < 240; step += 1) {
     h.clock.advance(2500);
     position += 1.875;
     h.music({ ...slowed, position });

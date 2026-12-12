@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: install the native messaging host for YouTube Music Presence (Chrome, Edge, Brave).
- *
- *   node scripts/install-host.mjs [--check] [--json]
- *
- * `--check` verifies without writing. Every registry write is a `reg add` child
- * process; every verification reads the key's default value back.
- */
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -28,10 +20,8 @@ export const REGISTRY_ROOTS = Object.freeze([
   { label: 'Brave', key: 'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts' },
 ]);
 
-/** Default registry runner: one `reg` child process, no shell. */
 export const REG_TIMEOUT_MS = 10_000;
 
-/** A hung reg.exe is a named error, never an unbounded wait. */
 export function regError(args, error) {
   const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT';
   const wrapped = timedOut

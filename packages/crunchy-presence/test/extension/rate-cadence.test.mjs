@@ -1,14 +1,3 @@
-/**
- * Non-1x playback cadence at the content/worker boundary.
- *
- * buildActivity anchors `start` at the send instant minus the media position.
- * That is exact only between reports; the worker paces real sends at 4/20 s,
- * so a video playing slower or faster than 1x drifts between the content
- * script's 30 s keepalives. While the playhead rate is not 1x, the content
- * script must emit short reports so the worker can re-anchor on the media
- * clock. This file proves the report reaches the worker and re-anchors before
- * the 30 s keepalive, and that 1x gains no extra report stream.
- */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -62,7 +51,6 @@ function makeClock() {
   };
 }
 
-/** Boot the real content.js with a fake clock; tag every send with its time. */
 function bootContent({ clock, extract, videoProps = {} }) {
   const messages = [];
   const docL = new Map();
@@ -110,7 +98,6 @@ function bootContent({ clock, extract, videoProps = {} }) {
   return { messages };
 }
 
-/** Feed tagged reports through the real worker helpers and its limiter. */
 function makeWorker(clock) {
   const entry = { tabId: 1, top: null, frames: {}, pageUrl: HREF, updatedAt: 0, rankAt: 0 };
   const sent = [];

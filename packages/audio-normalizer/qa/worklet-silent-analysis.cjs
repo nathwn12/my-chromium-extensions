@@ -18,12 +18,12 @@ const typecheckPath = path.join(sessionDir, 'silent-typecheck.txt');
 
 const SR = 48000;
 const BLOCK = 128;
-const CEILING_LINEAR = Math.pow(10, -1 / 20); // -1 dBFS soft-knee / limiter ceiling
+const CEILING_LINEAR = Math.pow(10, -1 / 20);
 
 const LOUDNESS_OFFSET = -0.691;
 const BAND_LIMITS = {
-  quietFloorInternalDb: (-23.5 - LOUDNESS_OFFSET) - 1.3, // COMFORT_MIN_LUFS - BAND_DEADBAND_DB
-  loudCeilingInternalDb: (-18 - LOUDNESS_OFFSET) + 1.3,  // COMFORT_MAX_LUFS + BAND_DEADBAND_DB
+  quietFloorInternalDb: (-23.5 - LOUDNESS_OFFSET) - 1.3,
+  loudCeilingInternalDb: (-18 - LOUDNESS_OFFSET) + 1.3,
   comfortMinInternalDb: (-23.5 - LOUDNESS_OFFSET),
   comfortMaxInternalDb: (-18 - LOUDNESS_OFFSET),
 };
@@ -32,7 +32,7 @@ const AM_DEPTH_DB = 5;
 const AM_RATE_HZ = 1.5;
 const AM_CARRIER_HZ = 200;
 const AM_DURATION_SECONDS = 60;
-const AM_ANALYSIS_START = 52; // last 8 s
+const AM_ANALYSIS_START = 52;
 const AM_ANALYSIS_END = 60;
 
 const THRESHOLDS = {
@@ -148,7 +148,7 @@ function renderVariant(source, signal, opts = {}) {
   const outR = new Float32Array(n);
   const nBlocks = Math.ceil(n / BLOCK);
   const gains = new Float32Array(nBlocks);
-  const shorts = new Float32Array(nBlocks); // short-window loudness level (internal dBFS), per block
+  const shorts = new Float32Array(nBlocks);
 
   let b = 0;
   for (let pos = 0; pos < n; pos += BLOCK, b++) {
@@ -175,13 +175,13 @@ function fillSineSeg(x, t0, t1, amp, freq) {
 
 function buildEquivalence() {
   const x = new Float32Array(Math.round(SR * 3.0));
-  fillSineSeg(x, 0.00, 0.50, 0.02, 220); // quiet
-  fillSineSeg(x, 0.50, 1.20, 0.90, 300); // loud (engages limiter, true-peak > ceiling)
-  fillSineSeg(x, 1.20, 1.50, 0.02, 220); // quiet
-  fillSineSeg(x, 1.50, 2.10, 0.02, 220); // quiet bed under hits
-  for (const t of [1.55, 1.75, 1.95]) fillSineSeg(x, t, t + 0.025, 0.70, 450); // transient hits
-  fillSineSeg(x, 2.10, 2.60, 0.02, 220); // quiet
-  fillSineSeg(x, 2.60, 3.00, 1.20, 180); // burst
+  fillSineSeg(x, 0.00, 0.50, 0.02, 220);
+  fillSineSeg(x, 0.50, 1.20, 0.90, 300);
+  fillSineSeg(x, 1.20, 1.50, 0.02, 220);
+  fillSineSeg(x, 1.50, 2.10, 0.02, 220);
+  for (const t of [1.55, 1.75, 1.95]) fillSineSeg(x, t, t + 0.025, 0.70, 450);
+  fillSineSeg(x, 2.10, 2.60, 0.02, 220);
+  fillSineSeg(x, 2.60, 3.00, 1.20, 180);
   return x;
 }
 
@@ -204,7 +204,7 @@ function buildAm() {
   const x = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const t = i / SR;
-    const db = AM_DEPTH_DB * Math.sin(2 * Math.PI * AM_RATE_HZ * t); // +/-5 dB AM at 1.5 Hz
+    const db = AM_DEPTH_DB * Math.sin(2 * Math.PI * AM_RATE_HZ * t);
     const amp = AM_BASE_AMP * Math.pow(10, db / 20);
     x[i] = amp * Math.sin(2 * Math.PI * AM_CARRIER_HZ * t);
   }

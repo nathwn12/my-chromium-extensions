@@ -1,12 +1,3 @@
-/**
- * Episode handoff at the worker boundary.
- *
- * The top frame carries episode identity; the player frame carries video
- * timing. Neither frame sends a shared episode ID, so this file proves only
- * what the fixture boundary can prove: a frameId-tagged message stream. When
- * one source changes and the other has not reported the change, no card may
- * join them. Once both report the new episode, a coherent card must appear.
- */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -86,7 +77,6 @@ function makeClock() {
   };
 }
 
-/** Boot the real content.js. Every sendMessage is tagged with its frameId. */
 function bootFrame({ extract, frameId = 0, href = urlFor("A"), sink = null } = {}) {
   const clock = makeClock();
   const messages = [];
@@ -144,10 +134,6 @@ function bootFrame({ extract, frameId = 0, href = urlFor("A"), sink = null } = {
   };
 }
 
-/**
- * Feed tagged messages into the real worker merge helpers. A card is recorded
- * only when the worker would actually have a resolved tab state to send.
- */
 function makeTab() {
   const entry = { tabId: 1, top: null, frames: {}, pageUrl: urlFor("A"), updatedAt: 0, rankAt: 0 };
   const cards = [];
@@ -205,7 +191,6 @@ function twoFrames() {
   return { top, vf, tab, tagged, drain };
 }
 
-// ------------------------------------------------------------ RED regressions
 
 test("a stale A media event after crp-gone cannot republish A", () => {
   const rig = bootFrame({ extract: () => fullOf(EP.A) });
@@ -213,8 +198,8 @@ test("a stale A media event after crp-gone cannot republish A", () => {
   rig.setExtractor(() => fullOf({ ...EP.A, paused: true }));
   rig.fireDoc("pause");
   rig.setHref(urlFor("B"));
-  rig.fireWin("popstate");           // gone; extractor still A (page lag)
-  rig.fireDoc("play");               // stale event from A's video element
+  rig.fireWin("popstate");
+  rig.fireDoc("play");
   const goneAt = rig.messages.findIndex((m) => m.message.kind === "crp-gone");
   assert.ok(goneAt >= 0, "navigation sent a gone");
   for (const { message } of rig.messages.slice(goneAt + 1)) {
@@ -223,7 +208,7 @@ test("a stale A media event after crp-gone cannot republish A", () => {
     assert.notEqual(message.episodeTitle, EP.A.episodeTitle, "no A episode after gone");
   }
   rig.setExtractor(() => fullOf(EP.B));
-  rig.clock.advance(301);            // settle publishes the real B
+  rig.clock.advance(301);
   tab.drain(rig);
   assertCoherent(tab.last(), EP.B, "stale-resurrection");
 });
@@ -274,7 +259,7 @@ test("a duplicate A metadata report does not release a video-first hold", () => 
   vf.fireDoc("play");
   drain();
   const held = tab.size();
-  top.fireDoc("play");                 // outgoing duplicate, extractor still A
+  top.fireDoc("play");
   drain();
   assert.equal(tab.size(), held, "unchanged A metadata must not confirm B video");
   assert.equal(tab.from(held).some((c) => isMixed(c, EP.B, EP.A)), false);
@@ -294,7 +279,7 @@ test("a duplicate A video report does not release a top-first hold", () => {
   top.clock.advance(301);
   drain();
   const held = tab.size();
-  vf.fireDoc("play");                  // outgoing duplicate, extractor still A
+  vf.fireDoc("play");
   drain();
   assert.equal(tab.size(), held, "unchanged A video must not confirm B metadata");
   assert.equal(tab.from(held).some((c) => isMixed(c, EP.A, EP.B)), false);
@@ -312,7 +297,7 @@ test("a new player frame does not release a hold with duplicate A timing", () =>
   top.clock.advance(301);
   drain();
   const held = tab.size();
-  tab.receive(1, { kind: "crp-gone", scope: "frame" });  // old player frame removed
+  tab.receive(1, { kind: "crp-gone", scope: "frame" });
   tab.receive(2, {
     kind: "crp-state", hasVideo: true, visible: true, paused: false,
     position: 12, duration: 100
@@ -335,8 +320,8 @@ test("a pruned player frame cannot latch the hold past the deadline", () => {
   mergeFrame(entry, { frameId: 1, hasVideo: true, paused: false, position: 10, duration: 100 }, 1100);
   mergeFrame(entry, topB, 2000);
   assert.equal(resolveTab(entry, 2100), null, "hold is active");
-  mergeFrame(entry, topB, 100000);   // keep top fresh while frame 1 ages out
-  mergeFrame(entry, topB, 130000);   // frame 1 is now past FRAME_TTL_MS
+  mergeFrame(entry, topB, 100000);
+  mergeFrame(entry, topB, 130000);
   assert.equal(entry.frames[1], undefined, "old player frame was pruned");
   const adopted = resolveTab(entry, 130100);
   assert.ok(adopted, "the expired hold adopts the newest evidence instead of clearing");
@@ -387,15 +372,11 @@ test("a delayed A duplicate cannot freeze progress after a completed handoff", (
   const done = resolveTab(entry, 3100);
   assert.equal(done.series, EP.B.series);
   assert.equal(done.position, 20, "handoff completed on frame 3");
-  // A late outgoing duplicate from the old episode carries a different
-  // duration. It is not a new episode and must not open another hold.
   mergeFrame(entry, { frameId: 5, hasVideo: true, paused: false, position: 12, duration: 100,
     receivedAt: 3000 }, 3000);
   const afterDup = resolveTab(entry, 3100);
   assert.ok(afterDup, "duplicate does not block the card");
   assert.equal(afterDup.position, 20, "duplicate does not own the card");
-  // A genuine same-episode replacement advances while the old frame lingers,
-  // even with the same receivedAt as the duplicate.
   mergeFrame(entry, { frameId: 4, hasVideo: true, paused: false, position: 60, duration: 200,
     receivedAt: 3000 }, 3000);
   const afterAdvance = resolveTab(entry, 3100);
@@ -434,8 +415,6 @@ test("a pinned frame reporting B identity before the top opens a hold", () => {
   mergeFrame(entry, { frameId: 5, ...EP.A, hasVideo: true, paused: false,
     position: 10, duration: 100 }, 1100);
   assert.equal(resolveTab(entry, 1200).series, EP.A.series, "coherent A before conflict");
-  // The trusted video frame changes to B while the top still says A. The
-  // disagreement must hold the card, not publish A identity with B timing.
   mergeFrame(entry, { frameId: 5, ...EP.B, hasVideo: true, paused: false,
     position: 20, duration: 200 }, 2000);
   assert.equal(resolveTab(entry, 2100), null, "identity conflict opens a hold");
@@ -472,8 +451,8 @@ test("a duplicate A report inside the deadline does not release a top-first hold
   top.clock.advance(301);
   drain();
   const held = tab.size();
-  vf.clock.advance(2000);              // still inside HOLD_TIMEOUT_MS
-  vf.fireDoc("play");                  // outgoing duplicate from A
+  vf.clock.advance(2000);
+  vf.fireDoc("play");
   drain();
   assert.equal(tab.size(), held, "duplicate evidence carries no new episode");
   assert.equal(tab.from(held).some((c) => isMixed(c, EP.A, EP.B)), false);
@@ -483,7 +462,6 @@ test("a duplicate A report inside the deadline does not release a top-first hold
   assertCoherent(tab.last(), EP.B, "released by real B video");
 });
 
-// ------------------------------------------------------------ preserved behavior
 
 test("untrusted frame metadata stays ignored while its video still merges", () => {
   const entry = { tabId: 5, top: null, frames: {}, pageUrl: urlFor("A"), updatedAt: 0, rankAt: 0 };
@@ -510,10 +488,6 @@ test("same-episode reports keep publishing and never look like a handoff", () =>
 });
 
 test("an equal-duration cross-origin seek is not rejected as a handoff", () => {
-  // Production signals here: frameId 5 is untrusted for metadata, duration is
-  // unchanged at 100, only position moves. An equal-duration cross-origin
-  // episode change is indistinguishable from this seek. We do not invent an
-  // ID and we do not blanket-reject seeks; the seek still publishes.
   const entry = { tabId: 6, top: null, frames: {}, pageUrl: urlFor("A"), updatedAt: 0, rankAt: 0 };
   mergeFrame(entry, { frameId: 0, series: EP.A.series, episodeTitle: EP.A.episodeTitle,
     seasonNumber: 1, episodeNumber: 1, hasVideo: false, visible: true }, 1000);
@@ -533,8 +507,6 @@ test("same-episode recovery resumes after a real identity change", () => {
   drain();
   const held = tab.size();
   assert.equal(tab.size(), held, "hold is active");
-  // The top moves back to its own new identity. Changed evidence, not a
-  // duplicate, releases the hold.
   top.setHref(urlFor("B"));
   top.setExtractor(() => metaOf(EP.B));
   top.fireWin("popstate");

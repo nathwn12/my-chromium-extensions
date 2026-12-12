@@ -12,7 +12,6 @@ const ROOT = path.join(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(ROOT, name), 'utf8');
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
-/** Two worker boots sharing one session store, with a frozen clock (same-ms restart). */
 function loadWorker(sessionData, nowMs) {
   const listeners = [];
   const sent = [];

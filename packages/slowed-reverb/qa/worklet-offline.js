@@ -10,7 +10,7 @@ const BLOCK = 128;
 const RUN_SECONDS = 6;
 const STEP_SECONDS = 1;
 const INTENSITY = 0.5;
-const STEP_DELTA_FACTOR = 2; // step deltas must stay within 2x the steady-state max delta
+const STEP_DELTA_FACTOR = 2;
 
 globalThis.sampleRate = SR;
 globalThis.AudioWorkletProcessor = function AudioWorkletProcessor() {
@@ -68,12 +68,12 @@ for (const key of Object.keys(expected)) {
 }
 
 const totalSamples = Math.floor((RUN_SECONDS * SR) / BLOCK) * BLOCK;
-const stepSample = Math.ceil((STEP_SECONDS * SR) / BLOCK) * BLOCK; // 44160 = 345 * 128
+const stepSample = Math.ceil((STEP_SECONDS * SR) / BLOCK) * BLOCK;
 const toneStart = Math.round(0.01 * SR);
 
 function buildInput() {
   const input = new Float32Array(totalSamples);
-  input[0] = 0.5; // impulse
+  input[0] = 0.5;
   for (let n = toneStart; n < totalSamples; n++) {
     input[n] = 0.25 * Math.sin((2 * Math.PI * 440 * n) / SR);
   }
@@ -87,7 +87,7 @@ function runScenario(kind) {
   const post = (message) => processor.port.onmessage({ data: message });
 
   post({ type: 'setParams', params: { ...enabled, wetGain: 0 } });
-  if (kind === 'cold') post({ type: 'reset' }); // explicit fresh start
+  if (kind === 'cold') post({ type: 'reset' });
 
   const outL = new Float32Array(totalSamples);
   const outR = new Float32Array(totalSamples);

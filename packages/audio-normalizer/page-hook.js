@@ -300,10 +300,6 @@
       }
       return WORKLET_URL;
     };
-    // Without a pinned origin the START payload is not trusted on its own: the
-    // content-script-written attribute establishes the pin, and the payload
-    // must then name that same origin. A hook that loaded before the attribute
-    // was written recovers here instead of failing closed for the document.
     if (!pinnedWorkletOrigin && !accept(readWorkletUrlAttribute())) return null;
     const fromCandidate = accept(candidate);
     if (fromCandidate) return fromCandidate;
@@ -350,10 +346,6 @@
   let workletFailureReported = false;
 
   const elementProgramGenerations = new WeakMap();
-  // One registry for every instance in this document: an element's single
-  // MediaElementAudioSourceNode survives a destroy/re-inject, and a later
-  // instance adopts the node instead of calling createMediaElementSource again
-  // (which throws) or leaving the element silent forever.
   const elementSources = (() => {
     const existingScopes = /** @type {any} */ (globalThis);
     if (existingScopes.__tnElementSources instanceof WeakMap) return existingScopes.__tnElementSources;
@@ -635,11 +627,6 @@
   globalThis.__tnHookV6 = tnDispatch;
   globalThis.__tnDisposeV6 = dispose;
 
-  // Load-time patches (document_start), not START-time. The page builds its
-  // own MediaElementSourceNode and its shadow roots before the user's first
-  // toggle; a prototype patched only at START would have missed that ownership
-  // and the element would be captured into silence. Every wrapper below is
-  // inert while the hook is inactive, so this costs the page nothing.
   installLoadTimePatches();
 
   function installLoadTimePatches() {
@@ -1721,10 +1708,6 @@
         captureTrigger(mediaElement);
         handlePlaybackSignal(mediaElement);
       });
-      // Event-driven capture triggers. `playing` is what an autoplay start
-      // fires without ever calling play(); `canplay`/`loadedmetadata` cover a
-      // source that arrives after the element; `timeupdate` catches a feed
-      // rewind on a reused element whose src never changes.
       trackElementListener(mediaElement, 'canplay', () => captureTrigger(mediaElement));
       trackElementListener(mediaElement, 'loadedmetadata', () => {
         captureTrigger(mediaElement);
@@ -1952,10 +1935,6 @@
   function armHookGuard(mediaElement, quiet = false) {
     if (mediaElement.__tnGuarding) return;
     guardedMediaElements.add(mediaElement);
-    // A cached source means this element is already captured into WebAudio: muting it
-    // would stop VideoTrack frame capture (W3C mediacapture-fromelement) while audio
-    // still flows through the graph, i.e. TikTok's frozen-video/flowing-audio state.
-    // Keep the guard/timer for reentrancy, but do not touch muted or its saved value.
     if (!mediaElement.__tnSource) {
       mediaElement.__tnGuardPrevMuted = mediaElement.muted;
       if (!quiet) {
@@ -2156,9 +2135,6 @@
           if (s && sessions.has(s) && s.context && s.context.state !== 'closed' && s.inputNode) {
             owner = s;
           } else {
-            // A source parked by a previous instance keeps its identity but is
-            // still wired to the parked graph's unity path. Cut that one edge
-            // before re-routing, so the element never plays twice.
             try { cachedSource.disconnect(); } catch {}
           }
         } catch {}

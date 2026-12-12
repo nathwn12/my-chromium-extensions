@@ -20,7 +20,6 @@ function nextPipeName() {
   return `\\\\.\\pipe\\crp-test-${process.pid}-${pipeSeq}-${Date.now().toString(36)}`;
 }
 
-/** Deterministic clock: the client's timers only fire when `advance` says so. */
 function makeClock() {
   let now = 0;
   let seq = 0;
@@ -165,7 +164,6 @@ class Capture extends Writable {
   }
 }
 
-/** A socket that fails to connect, as a missing Discord pipe does. */
 function missingPipeSocket() {
   const socket = new EventEmitter();
   socket.destroyed = false;

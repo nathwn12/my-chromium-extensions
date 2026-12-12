@@ -5,10 +5,6 @@ import { test } from "node:test";
 
 const SCRIPT = fileURLToPath(new URL("../../scripts/e2e-arrpc.mjs", import.meta.url));
 
-/**
- * Runs the real script rather than re-implementing it: the script owns the
- * WebSocket server, the spawned host, and the Music-only payload/clear assertions.
- */
 test("e2e-arrpc drives the native host over a real WebSocket", { timeout: 30_000 }, async () => {
   const child = spawn(process.execPath, [SCRIPT], { stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "";

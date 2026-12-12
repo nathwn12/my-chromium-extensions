@@ -1,9 +1,3 @@
-// A live duration is evidence only when it is owned. The worker already
-// remembers a total per identity; a stale read from an outgoing media element
-// must not replace that total mid-track. Mirrors the content-script guards in
-// content.js (ownsFreshTiming / playheadInside / pendingTiming): a changed
-// total needs a near-zero measured playhead on a freshly owned source, or a
-// coherent new identity. No browser, no network, no live playback.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -18,11 +12,9 @@ const OTHER_WATCH = "https://music.youtube.com/watch?v=" + OTHER;
 const KEY = SOURCE_YOUTUBE_MUSIC + "|" + ID;
 const OTHER_KEY = SOURCE_YOUTUBE_MUSIC + "|" + OTHER;
 
-/** Same fake chrome shape the other timing tests drive, with an injectable clock. */
 function fakeChrome(seedTotals) {
   const clock = { t: BASE };
   const timers = [];
-  // These span assertions describe the detailed clock; the default is minimal.
   const state = {
     local: { [TOTALS_KEY]: seedTotals, [SETTINGS_KEY]: { clock: CLOCK_DETAILED } },
     session: {},
@@ -111,12 +103,9 @@ test("a stale live 200 mid-track keeps the remembered 1088 and never overwrites 
   const fx = fakeChrome({ [KEY]: remembered() });
   await fx.start();
 
-  // A published, timed card puts the worker mid-track on this identity.
   fx.feed({ duration: null, position: 30 });
   assert.equal(spanOf(fx.activity()), 1088, "the remembered total drives the mid-track card");
 
-  // The outgoing element reports its old total with a reset playhead. There
-  // is no fresh source ownership here, so neither the card nor the cache moves.
   fx.feed({ duration: 200, position: 0 });
   assert.equal(spanOf(fx.activity()), 1088, "the outgoing card still spans the remembered total");
   assert.equal(fx.state.local[TOTALS_KEY][KEY].total, 1088, "the stale read leaves the cache alone");
@@ -126,8 +115,6 @@ test("a real cold start with owned near-zero evidence accepts a live 200", async
   const fx = fakeChrome({ [KEY]: remembered() });
   await fx.start();
 
-  // First live read for this identity: coherent URL/bar ID plus a measured
-  // playhead at the start is a freshly owned source, so the live total wins.
   fx.feed({ duration: 200, position: 0 });
   assert.equal(spanOf(fx.activity()), 200, "the owned live total is used");
   assert.equal(fx.state.local[TOTALS_KEY][KEY].total, 200, "the owned live total is cached");
@@ -154,8 +141,6 @@ test("a stale read without a measured playhead gains no timestamps and changes n
   fx.feed({ duration: null, position: 30 });
   assert.ok(fx.activity()?.timestamps, "the measured mid-track read is timed");
 
-  // No playhead at all is never a fresh play: no pair may be invented and the
-  // remembered total stays authoritative for the card when a head returns.
   fx.feed({ duration: 200, position: null });
   fx.clock.t += 1010;
   fx.flushTimers();

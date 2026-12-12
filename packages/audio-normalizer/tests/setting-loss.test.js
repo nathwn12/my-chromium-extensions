@@ -543,7 +543,6 @@ test('defect3c: a slider drag back to zero is a single storage write carrying ga
   const writesBefore = storage._setCalls.length;
   popup.els['gain-slider'].disabled = false;
   popup.els.toggle.checked = true;
-  // Drag to another value and back to zero: only the release persists.
   for (const v of ['2', '0']) {
     popup.els['gain-slider'].value = v;
     await popup.els['gain-slider'].fire('input');
@@ -876,7 +875,6 @@ test('popup slider drag renders the returned truth, never the sent values', asyn
   await settle(50);
   popup.els['gain-slider'].disabled = false;
   popup.els.toggle.checked = true;
-  // Drag to another value and back to zero: the popup must show the returned truth, not the sent 0.
   for (const v of ['2', '0']) {
     popup.els['gain-slider'].value = v;
     await popup.els['gain-slider'].fire('input');

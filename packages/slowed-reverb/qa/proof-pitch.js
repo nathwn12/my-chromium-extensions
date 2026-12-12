@@ -66,7 +66,7 @@ function measureResampledHz(rate) {
     media.preservesPitch = true;
     media.mozPreservesPitch = true;
     media.webkitPreservesPitch = true;
-    if (i % 2 === 1) media.playbackRate = 1; // page also forces its own rate
+    if (i % 2 === 1) media.playbackRate = 1;
     media.dispatchEvent(new Event('ratechange'));
     await env.settle(4);
     if (allOff() && media.playbackRate === 0.8) corrected++;
@@ -131,7 +131,7 @@ function measureResampledHz(rate) {
   for (const slow of [0.7, 0.85, 1.3]) {
     await applySettings({ slow, reverbIntensity: 0.5 });
     const rate = media.playbackRate;
-    const follows = measureResampledHz(rate); // the branch preservesPitch === false selects
+    const follows = measureResampledHz(rate);
     const expected = TONE_HZ * rate;
     const relErr = Math.abs(follows - expected) / expected;
     measured['rate=' + rate] = {

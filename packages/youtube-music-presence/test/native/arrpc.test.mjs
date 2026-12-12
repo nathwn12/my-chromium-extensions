@@ -16,7 +16,6 @@ const READY = (user) => ({
 
 const ARRPC_USER = { id: ARRPC_USER_ID, username: "arrpc" };
 
-/** Minimal WebSocket stand-in: records sends, drives events, no ports. */
 class FakeWebSocket {
   static instances = [];
   static handler = null;

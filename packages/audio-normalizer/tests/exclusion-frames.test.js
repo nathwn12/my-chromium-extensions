@@ -324,14 +324,6 @@ function createTabWorld(frames) {
     unregisterContentScripts: async () => {},
   };
 
-  /**
-   * Model a NAVIGATION: a brand-new document in the same frame. Registration is
-   * what injects at document_start, and it now covers `seen || enabled` minus
-   * `excluded` — so an excluded host and a never-seen off host get no content
-   * script at all, while a seen-but-off host gets the pair and loads the hook
-   * passively. Everything after injection (page hook, start) still runs through
-   * the real worker, so "then navigate: normal" is the product path.
-   */
   async function navigate(frameId) {
     const frame = world.find((entry) => entry.frameId === frameId);
     if (!frame) throw new Error(`no frame ${frameId}`);
@@ -939,8 +931,6 @@ test('first-ever enable on an already-playing document arms in place: no reload,
   assert.equal(frame.sandbox, null, 'a never-seen off host loads no content script and no hook');
   assert.deepEqual(bg.tabsReloaded, [], 'navigation itself reloads nothing');
 
-  // A plain, already-loaded document that is playing its own media. The
-  // extension has no hook here yet: this is the first-ever enable case.
   const sandbox = tab.ensureSandbox(frame);
   sandbox.document.readyState = 'complete';
   const Media = vm.runInContext('HTMLMediaElement', sandbox);
@@ -1020,7 +1010,7 @@ test('first enable on a page-owned source stays limited: armed but not Active', 
   const Media = vm.runInContext('HTMLMediaElement', sandbox);
   const media = new Media();
   media.paused = false;
-  frame.mediaSourceByElement.set(media, 1); // the page already owns the source
+  frame.mediaSourceByElement.set(media, 1);
   frame.mediaElements.push(media);
 
   const res = await bg.sendMessage({ type: 'SET_SITE_STATE', siteKey: 'owned.test', tabId: 7, set: { enabled: true } });
@@ -1062,7 +1052,6 @@ test('a first-ever enable touches only the enabling tab, never another tab; same
   media.paused = false;
   top.mediaElements.push(media);
 
-  // A second tab, same site, gets no enable message at all.
   const secondTab = createTabWorld([{ frameId: 0, url: 'https://top.test/' }]);
   loadBackground(secondTab, storage, 'https://top.test/');
   await secondTab.navigate(0);

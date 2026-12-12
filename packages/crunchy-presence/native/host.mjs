@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-/**
- * Native messaging host: bridges Chrome's stdin/stdout framing to Discord IPC.
- *
- * stdout carries protocol frames only; every diagnostic goes to stderr.
- * Run with `--selftest` to exercise the whole bridge against an in-process
- * fake Discord pipe and print the result as JSON.
- */
 
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -27,7 +20,6 @@ import { classifyBridgeFailure } from '../bridge-status.js';
 export const RECONNECT = Object.freeze({ baseMs: 1_000, maxMs: 5_000, jitter: 0.3 });
 const CLIENT_ID_RE = /^\d{17,20}$/;
 
-/** A hello may name one id per source; malformed values never fail the hello. */
 function clientIdFromHello(message) {
   const ids = message.clientIds;
   const per = ids && typeof ids === 'object' && !Array.isArray(ids) ? ids.crunchy : undefined;
@@ -66,15 +58,6 @@ export class Host {
     this.makeArrpc = options.makeArrpc ?? this.defaultArrpc;
   }
 
-  /**
-   * The wire resolves one client per preference. `ipc` and `arrpc` are forced;
-   * `auto` starts on Discord IPC, the primary desktop path, and only reaches
-   * arRPC through `connectClient`'s fallback. An `auto` host narrowed to a
-   * custom IPC client and no custom arRPC factory has no fallback to make, so
-   * it can never probe the network behind an embedder's back. Measured per
-   * hello because a caller may assign `makeClient` after construction (the
-   * existing host tests do).
-   */
   arrpcWired() {
     return this.makeClient === this.defaultIpc || this.makeArrpc !== this.defaultArrpc;
   }
@@ -123,7 +106,6 @@ export class Host {
     );
   }
 
-  /** Write the neutral waiting frame for a non-fatal connect failure. */
   emitFailure(error) {
     if (error && error.fatal) {
       this.write(
@@ -269,7 +251,6 @@ export class Host {
     );
   }
 
-  /** Build the client for the resolved preference and record the transport. */
   createClient(clientId) {
     if (this.preference === 'arrpc') {
       if (!this.arrpcWired()) return false;
@@ -282,13 +263,6 @@ export class Host {
     return true;
   }
 
-  /**
-   * Connect the chosen client. Under `auto` an unavailable Discord IPC falls
-   * back to arRPC once per hello; the forced preferences never fall back, so
-   * the caller's catch reports the absence. When both are absent the primary
-   * failure is the one reported, so a desktop user still reads "Discord is not
-   * running" rather than an arRPC diagnostic.
-   */
   async connectClient(clientId) {
     try {
       await this.client.connect();
@@ -317,8 +291,6 @@ export class Host {
     this.lastActivity = activity;
     if (activity === null) this.pendingClear = true;
     if (!this.client) {
-      // The pending clear is replayed by the next hello's connect, which is
-      // the only place a client id (and therefore a client) exists.
       this.write({ t: 'ack', id, ok: false, error: 'not connected' });
       return;
     }
@@ -338,7 +310,6 @@ export class Host {
 
   scheduleConnectRetry() {
     if (this.closing || this.retryTimer) return;
-    // The shared 5 s backoff with +/-30% jitter keeps hosts out of lockstep.
     const jitter = 1 + (this.randomImpl() * 2 - 1) * RECONNECT.jitter;
     const delay = Math.min(Math.round(this.retryDelay * jitter), RECONNECT.maxMs);
     this.retryDelay = Math.min(Math.round(this.retryDelay * 2), RECONNECT.maxMs);
@@ -493,7 +464,6 @@ export function fakeDiscordPipe() {
   return {
     connect,
     state,
-    /** Emulate Discord quitting: drop the connected pipe. */
     drop() {
       clientSide.destroy();
       serverSide.destroy();

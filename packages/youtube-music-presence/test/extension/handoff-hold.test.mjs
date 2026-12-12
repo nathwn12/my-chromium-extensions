@@ -52,7 +52,6 @@ function bootWorker() {
   return { chrome, clock, port, worker };
 }
 
-/** One content-script realm with a clock shared by the test and the worker. */
 function bootPage({ clock, title = "First Song", media = {}, children } = {}) {
   const mediaNode = audio({ duration: 366, currentTime: 47, paused: false, currentSrc: "https://media.example/a", ...media });
   const page = musicPage({
@@ -419,7 +418,6 @@ test("a same-track loop seek reconfirms the total held across a blank page", asy
   sendState(chrome, { ...timed, at: clock.now() });
   assert.equal(frames(port)[0].activity.timestamps.end - frames(port)[0].activity.timestamps.start, 251);
 
-  /** A blank page carries one guard across; the first read binds it to B. */
   env.page.dispatchOnWindow("pagehide", {});
   env.setSession("Second Song", "playing");
   media.duration = 251;
@@ -428,7 +426,6 @@ test("a same-track loop seek reconfirms the total held across a blank page", asy
   const held = env.states().at(-1);
   assert.equal(held.duration, 251, `the withheld read keeps the credited total: ${detail(held)}`);
 
-  /** Slowed Reverb's loop: same title, URL, id, total and source; playhead back to 1:38. */
   media.currentTime = 98;
   env.setClock("1:38 / 4:11");
   env.page.dispatchOnDoc("seeked", { target: media });
@@ -457,7 +454,6 @@ for (const seekEvent of ["seeked", "seeking"]) {
     env.advance();
     assert.equal(env.states().at(-1).duration, 251, `the track owns its total: ${detail(env.states().at(-1))}`);
 
-    /** A blank page arms one guard; the first read binds it to this track. */
     env.page.dispatchOnWindow("pagehide", {});
     env.setSession("Second Song", "playing");
     media.duration = 251;
@@ -465,7 +461,6 @@ for (const seekEvent of ["seeked", "seeking"]) {
     env.advance();
     assert.equal(env.states().at(-1).duration, 251, "the hold keeps the credited total");
 
-    /** A non-seek media event reads the loop playhead before the seek flag. */
     media.currentTime = 98;
     env.setClock("1:38 / 4:11");
     env.page.dispatchOnDoc("play", { target: media });
@@ -554,12 +549,6 @@ test("a rate change with a new duration releases and keeps the real total", () =
   assert.equal(fresh.playbackRate, 1.5, detail(fresh));
 });
 
-/**
- * Same-track guard armed by pagehide. An incoherent read (366 media against the
- * old 4:11 clock) leaves the last sample source-less, but the baseline for the
- * next read must stay the last published timed source. A later seek showing a
- * changed 366 total under that same source is outgoing timing and stays held.
- */
 test("a blank-page guard keeps a same-source changed total held across an incoherent gap", () => {
   const env = bootPage({ clock: { now: () => BASE, advance() {} } });
   const media = env.media();
@@ -584,7 +573,6 @@ test("a blank-page guard keeps a same-source changed total held across an incohe
   assert.equal(stale.position, 98, detail(stale));
 });
 
-/** Paired control: the same sequence with a genuinely new source is trustworthy. */
 test("a blank-page guard releases a changed total only with a new coherent source", () => {
   const env = bootPage({ clock: { now: () => BASE, advance() {} } });
   const media = env.media();

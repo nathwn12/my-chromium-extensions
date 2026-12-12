@@ -4,9 +4,6 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-// The content script is a classic script, so evaluate it in a vm with a tiny
-// fake DOM/chrome/window harness. All timers are captured, not real, so a tick
-// or a pagehide can be driven synchronously and asserted on.
 const SOURCE = readFileSync(fileURLToPath(new URL("../sources/crunchy/content.js", import.meta.url)), "utf8");
 
 function boot({ isTop = true, withRaf = true } = {}) {
@@ -24,7 +21,6 @@ function boot({ isTop = true, withRaf = true } = {}) {
     addEventListener(name, fn) {
       (windowHandlers[name] ||= []).push(fn);
     },
-    // Identity only: no cross-origin property is ever read by the script.
     top: null,
   };
   win.top = isTop ? win : { otherFrame: true };
@@ -50,7 +46,7 @@ function boot({ isTop = true, withRaf = true } = {}) {
     runtime: {
       lastError: undefined,
       sendMessage(message, callback) {
-        messages.push({ ...message }); // copy out of the vm realm for deepStrictEqual
+        messages.push({ ...message });
         if (typeof callback === "function") callback();
       },
     },
@@ -133,9 +129,6 @@ function boot({ isTop = true, withRaf = true } = {}) {
   };
 }
 
-// Mutation under test: restore the unconditional scope:"tab" in the pagehide
-// send. A non-top frame would then delete the whole tab entry on an iframe
-// unload while another frame is still playing.
 test("pagehide scopes the gone message to the frame that is unloading", () => {
   const child = boot({ isTop: false });
   child.messages.length = 0;
@@ -152,8 +145,6 @@ test("pagehide scopes the gone message to the frame that is unloading", () => {
   ]);
 });
 
-// Mutation under test: put "seeking" back in MEDIA_EVENTS. A single drag would
-// then fire many full extract()+sendMessage reports instead of one at "seeked".
 test("seeking is silent; seeked reports once", () => {
   const h = boot();
   h.setVideo(h.makeVideo());
@@ -164,24 +155,20 @@ test("seeking is silent; seeked reports once", () => {
   assert.equal(h.messages.filter((m) => m.t === "presence-state").length, 1);
 });
 
-// Mutation under test: restore stopPoll() in tick()'s no-video branch. The
-// poll would die during an SPA gap and no later tick would revive it.
 test("a tick without a video keeps the interval alive; a later tick reports", () => {
   const h = boot();
   assert.equal(h.intervals.length, 1);
   h.messages.length = 0;
 
-  h.intervals[0].fn(); // tick with no <video>
+  h.intervals[0].fn();
   assert.equal(h.intervals[0].cleared, false, "tick must not stop the poll");
   assert.equal(h.messages.length, 0);
 
   h.setVideo(h.makeVideo());
-  h.intervals[0].fn(); // tick after the SPA transition inserts the video
+  h.intervals[0].fn();
   assert.equal(h.messages.filter((m) => m.t === "presence-state").length, 1);
 });
 
-// Mutation under test: restore a per-mutation or per-animation-frame flush.
-// Five synchronous mutations would then run five full observer bodies.
 test("continuous player mutations coalesce into one observer body per 250ms", () => {
   const h = boot();
   const before = h.queryCalls.video;
@@ -195,7 +182,7 @@ test("continuous player mutations coalesce into one observer body per 250ms", ()
   h.mutate(5);
   assert.equal(h.timeouts.filter((entry) => !entry.cleared && !entry.fired).length, 1, "still one flush");
 
-  h.fireWindow("pagehide"); // stop the poll the way a real unload does
+  h.fireWindow("pagehide");
   h.messages.length = 0;
   h.setVideo(h.makeVideo());
   h.mutate(1);

@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: remove the native messaging host installed by install-host.mjs.
- *
- *   node scripts/uninstall-host.mjs [--check] [--json]
- *
- * --check reports presence without removing anything: exit 0 when the host is
- * already gone, exit 1 when any trace is still present.
- */
 
 import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
@@ -25,7 +17,6 @@ import {
 } from './install-host.mjs';
 import { REPO_ROOT } from './extension-key.mjs';
 
-/** The extension folder and its marker are written by setup.ps1's resolver. */
 export const EXTENSION_DIR_NAME = `${INSTALL_DIR_NAME}-extension`;
 export const STATE_FILE = '.install-state.json';
 
@@ -57,8 +48,6 @@ export async function inspectHost(options = {}) {
   ]) {
     checks.push({ name: label, present: existsSync(file), detail: file });
   }
-  // The runtime is shared by all presence products. Report it, but never treat
-  // its presence as a trace this uninstaller is allowed to clean up.
   checks.push({ name: 'shared Node (kept)', present: existsSync(paths.node), detail: paths.node, shared: true });
   for (const slot of REGISTRY_ROOTS) {
     const key = `${slot.key}\\${HOST_NAME}`;
@@ -80,8 +69,6 @@ export async function removeHost(options = {}) {
   let paths;
   let extensionDir;
 
-  // Resolve and validate every target before the first delete. A reparse
-  // point, an escape, or a foreign marker yields the same structured refusal.
   try {
     root = options.root ?? REPO_ROOT;
     localAppData = options.localAppData ?? process.env.LOCALAPPDATA;

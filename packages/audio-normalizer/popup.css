@@ -1,4 +1,3 @@
-/* Audio Suite popup: accent override + package-specific rules. */
 :root {
   --accent: light-dark(#A85E12, #F0A63C);
 }

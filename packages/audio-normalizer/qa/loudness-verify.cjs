@@ -17,19 +17,19 @@ const REPORT_PATH = path.join(__dirname, 'loudness-verify.json');
 const SR = 48000;
 const SR441 = 44100;
 const BLOCK = 128;
-const SEED = 0xC10C; // fixed seed: every fixture is bit-exact reproducible
-const LOUDNESS_OFFSET = -0.691; // mirrored from audio/normalizer-worklet.js (read-only)
-const CEILING_DBTP = -1.0; // pass criterion: processed true peak must be <= -1 dBTP (single ceiling since 5.4.1)
+const SEED = 0xC10C;
+const LOUDNESS_OFFSET = -0.691;
+const CEILING_DBTP = -1.0;
 const DOCUMENTED_DEFAULT_TARGET_LUFS = -16;
 const DOCUMENTED_MAX_BOOST_DB = 30;
 const DOCUMENTED_MAX_CUT_DB = 20;
-const DELTA_TOL_LU = 0.1; // pass criterion: |processor LUFS - reference LUFS| <= 0.1 LU
+const DELTA_TOL_LU = 0.1;
 const EPS_DB = 1e-6;
 const TARGET_PROBE_LUFS = -24;
-const AGC_RIPPLE_MAX_DB = 0.25; // audible gain modulation limit inside a 100 ms window after the meter settles
-const AGC_SLEW_MAX_DB_PER_QUANTUM = 0.05; // hard AGC gain-delta ceiling across one 128-frame render quantum
-const AGC_STEP_RECOVERY_MAX_SECONDS = 0.5; // AGC must reach its post-step target within half a second
-const AGC_STEP_RECOVERY_TOL_DB = 0.3; // recovery tolerance at +0.5 s (a few quanta of slew margin)
+const AGC_RIPPLE_MAX_DB = 0.25;
+const AGC_SLEW_MAX_DB_PER_QUANTUM = 0.05;
+const AGC_STEP_RECOVERY_MAX_SECONDS = 0.5;
+const AGC_STEP_RECOVERY_TOL_DB = 0.3;
 
 const CLOSED_LOOP_TOL_LU = 0.2;
 const SETTLED_WINDOW_SECONDS = 5;
@@ -70,7 +70,7 @@ function makeLcg(seed) {
   let s = seed >>> 0;
   return () => {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296 - 0.5; // [-0.5, 0.5)
+    return s / 4294967296 - 0.5;
   };
 }
 
@@ -97,7 +97,7 @@ function pinkInto(x, seed, peakTarget) {
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
   let peak = 0;
   for (let i = 0; i < x.length; i++) {
-    const w = rnd() * 2; // white in [-1, 1)
+    const w = rnd() * 2;
     b0 = 0.99886 * b0 + w * 0.0555179;
     b1 = 0.99332 * b1 + w * 0.0750759;
     b2 = 0.96900 * b2 + w * 0.1538520;
@@ -268,12 +268,12 @@ const FIXTURES = [
       const n = SR * 20;
       const planar = [];
       for (let c = 0; c < 6; c++) planar.push(new Float32Array(n));
-      sineIntoPlanar(planar, 0, 0, 20, 0.05, 1000); // L: quiet
-      sineIntoPlanar(planar, 1, 0, 20, 0.05, 1000); // R: quiet
-      sineIntoPlanar(planar, 2, 0, 20, 0.02, 1000); // C: quieter
-      sineIntoPlanar(planar, 3, 0, 20, 0.5, 50);    // LFE: loud, excluded
-      sineIntoPlanar(planar, 4, 0, 20, 0.5, 1000);  // Ls: energy
-      sineIntoPlanar(planar, 5, 0, 20, 0.5, 1000);  // Rs: energy
+      sineIntoPlanar(planar, 0, 0, 20, 0.05, 1000);
+      sineIntoPlanar(planar, 1, 0, 20, 0.05, 1000);
+      sineIntoPlanar(planar, 2, 0, 20, 0.02, 1000);
+      sineIntoPlanar(planar, 3, 0, 20, 0.5, 50);
+      sineIntoPlanar(planar, 4, 0, 20, 0.5, 1000);
+      sineIntoPlanar(planar, 5, 0, 20, 0.5, 1000);
       return planar;
     },
   },
@@ -516,8 +516,8 @@ function writeWavFloat32Rate(filePath, samples, rate) {
   hdr.write('WAVE', 8);
   hdr.write('fmt ', 12);
   hdr.writeUInt32LE(16, 16);
-  hdr.writeUInt16LE(3, 20); // IEEE float
-  hdr.writeUInt16LE(1, 22); // mono
+  hdr.writeUInt16LE(3, 20);
+  hdr.writeUInt16LE(1, 22);
   hdr.writeUInt32LE(rate, 24);
   hdr.writeUInt32LE(rate * 4, 28);
   hdr.writeUInt16LE(4, 32);
@@ -590,19 +590,19 @@ function writeWavFloat32PlanarRate(filePath, planar, rate, channelMask) {
   hdr.write('WAVE', 8);
   hdr.write('fmt ', 12);
   hdr.writeUInt32LE(fmtSize, 16);
-  hdr.writeUInt16LE(0xfffe, 20); // WAVE_FORMAT_EXTENSIBLE
+  hdr.writeUInt16LE(0xfffe, 20);
   hdr.writeUInt16LE(channels, 22);
   hdr.writeUInt32LE(rate, 24);
   hdr.writeUInt32LE(rate * channels * 4, 28);
   hdr.writeUInt16LE(channels * 4, 32);
   hdr.writeUInt16LE(32, 34);
-  hdr.writeUInt16LE(22, 36); // cbSize
-  hdr.writeUInt16LE(32, 38); // valid bits
+  hdr.writeUInt16LE(22, 36);
+  hdr.writeUInt16LE(32, 38);
   hdr.writeUInt32LE(mask, 40);
-  hdr.writeUInt32LE(3, 44); // subformat Data1 = float (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)
-  hdr.writeUInt16LE(0, 48); // Data2
-  hdr.writeUInt16LE(0x10, 50); // Data3
-  Buffer.from([0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]).copy(hdr, 52); // Data4
+  hdr.writeUInt32LE(3, 44);
+  hdr.writeUInt16LE(0, 48);
+  hdr.writeUInt16LE(0x10, 50);
+  Buffer.from([0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]).copy(hdr, 52);
   hdr.write('data', 60);
   hdr.writeUInt32LE(n * channels * 4, 64);
   const body = Buffer.alloc(n * channels * 4);
@@ -1053,7 +1053,7 @@ function referenceEntryFor(values, key) {
   return undefined;
 }
 
-function selfCheckHarness(oracle /* oracle of sine-1khz-fs-20 */) {
+function selfCheckHarness(oracle) {
   const problems = [];
   if (!oracle || !Number.isFinite(oracle.integratedLufs)) {
     problems.push('HARNESS BROKEN: ffmpeg parser returned NaN/no integrated value for sine-1khz-fs-20 (expected a finite LUFS number)');
@@ -1840,11 +1840,11 @@ function main() {
   }
 
   const GAIN_ROWS_SPEC = [
-    { gainDb: 0, fixture: 'sine-1khz-fs-20' }, // trim 0, expected tail at effective target
-    { gainDb: 6, fixture: 'sine-1khz-fs-20' }, // trim +6, expected tail at effective target + 6
-    { gainDb: -6, fixture: 'gated-silence' }, // trim -6, expected tail at effective target - 6
-    { gainDb: 12, fixture: 'sine-1khz-loud' }, // trim +12, expected tail at effective target + 12 (loudest legitimate setting)
-    { gainDb: -12, fixture: 'sine-1khz-fs-20' }, // trim -12, expected tail at effective target - 12
+    { gainDb: 0, fixture: 'sine-1khz-fs-20' },
+    { gainDb: 6, fixture: 'sine-1khz-fs-20' },
+    { gainDb: -6, fixture: 'gated-silence' },
+    { gainDb: 12, fixture: 'sine-1khz-loud' },
+    { gainDb: -12, fixture: 'sine-1khz-fs-20' },
   ];
   function tailRmsDb(outs, startSample) {
     let sum = 0, n = 0;
@@ -1970,7 +1970,7 @@ function main() {
         }
       }
     }
-    if (!ff.present && verdict === 'FAIL' && !targetOk) { /* wiring failure stands without oracle */ } else if (!ff.present) {
+    if (!ff.present && verdict === 'FAIL' && !targetOk) { } else if (!ff.present) {
       verdict = 'UNTESTED';
       reason = 'tail/shift oracle checks need ffmpeg';
     }
@@ -2473,9 +2473,6 @@ function main() {
 
   const ONSET_EXPECTED_DB = EFFECTIVE_TARGET + 10;
   const ONSET_BOUND_05_DB = ONSET_EXPECTED_DB + 0.1;
-  // 1.0 s bound checks settled-by-1s (within 0.5 dB of final); overshoot caps the fast side.
-  // HEAD absolute -8.0 targeted the old -20 LUFS expectation (final near -10 dB).
-  // At -16 LUFS final is -6.00 dB, so translate relative to expected gain: -5.50 dB.
   const ONSET_BOUND_10_DB = ONSET_EXPECTED_DB + 0.5;
   const ONSET_QUIET_TOL_DB = 0.1;
   const ONSET_OVERSHOOT_DB = 1.5;
@@ -2975,7 +2972,7 @@ function main() {
       : (Number.isFinite(telAfter) && telAfter >= toDb(zOutPeak) - HOLD_TOL_DB);
     const expectDb = 20 * Math.log10(TEL_VALUE_AMP) + (EFFECTIVE_TARGET - p1.telemetry.integratedLufs);
     const valueOk = Number.isFinite(tel1) && Math.abs(tel1 - expectDb) <= 1.0;
-    const verdictTel = (zeroOk && valueOk && toneOk && burstOk && clipOk && holdOk) ? 'PASS' : 'FAIL'; // clipNeverUnder reported, not gated (see above)
+    const verdictTel = (zeroOk && valueOk && toneOk && burstOk && clipOk && holdOk) ? 'PASS' : 'FAIL';
     telemetryRow = { outPeak0, tel0: Number.isFinite(tel0) ? tel0 : -Infinity, zeroOk, tel1: Number.isFinite(tel1) ? tel1 : -Infinity, expectDb, telInputPeakDb: 20 * Math.log10(TEL_VALUE_AMP), telInputLufs: p1.telemetry.integratedLufs, telExpectedGainDb: EFFECTIVE_TARGET - p1.telemetry.integratedLufs, valueOk, cubTone, toneDiff, toneOk, cubBurst, burstDiff, burstHonest, burstOk, burstAgreeTolDb: TP_BURST_AGREE_DB, telB: Number.isFinite(telB) ? telB : -Infinity, telC: Number.isFinite(telC) ? telC : -Infinity, cubClip, clipRail, clipNeverUnder, clipOk, trackBefore, telBefore, zOutPeak, telAfter, predictedDb, holdDiff, holdOk, tpTolDb: TP_TOL_DB, holdTolDb: HOLD_TOL_DB, verdict: verdictTel };
   }
 

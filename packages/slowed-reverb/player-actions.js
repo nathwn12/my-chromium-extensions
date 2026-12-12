@@ -184,7 +184,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return list.slice(list.length - max);
   }
 
-  /** Validates a list before it is written back; no entry is rewritten. */
   function validateSavedList(value) {
     if (!Array.isArray(value)) return { ok: false, reason: 'list' };
     const seen = new Set();
@@ -197,7 +196,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return { ok: true, sections: value };
   }
 
-  /** Merges a validated batch: the saved destination wins, new ids append. */
   function mergeSavedLists(existing, incoming, limit) {
     const list = Array.isArray(existing) ? existing.slice() : [];
     const batch = Array.isArray(incoming) ? incoming : [];
@@ -223,7 +221,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
   }
 
 
-  /** YTM media URLs are transient and reused; only the URL `v` names a song. */
   const SONG_KEY_CACHE_LIMIT = 128;
   const songKeyCache = new Map();
 
@@ -326,7 +323,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return { remainder: 0 };
   }
 
-  /** YTM element volume is not player scale; only the vanilla seed uses it. */
   function playerVolumeFromElement(elementVolume) {
     const value = Number(elementVolume);
     if (!Number.isFinite(value)) return null;
@@ -392,12 +388,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     return chain;
   }
 
-  /**
-   * The two surfaces that carry the wheel: the persistent player bar, and the
-   * player panel (artwork in song mode, the video in video mode). The panel must
-   * be visible: an inactive player keeps it offscreen with `visibility: hidden`,
-   * which is exactly the state where the wheel belongs to the browse page.
-   */
   function isPlayerSurface(node, getStyle) {
     if (!node || typeof node !== 'object') return false;
     if (typeof node.tagName === 'string' && node.tagName.toUpperCase() === PLAYER_BAR_TAG) return true;
@@ -423,7 +413,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
     }
   }
 
-  /** Native scroll wins; only a `handle` verdict may preventDefault. */
   const WHEEL_VERDICT_TTL_MS = 200;
   const WHEEL_VERDICT_CACHE_LIMIT = 256;
   const wheelVerdictCache = new Map();
@@ -627,7 +616,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
 
     function currentSongIdentity() {
       if (boundaryHoldId !== null) {
-        // on the armed song until a genuine end or source change releases it.
         return { key: session.songKey, source: 'blip' };
       }
       const fromUrl = songKeyFrom(currentHref());
@@ -654,7 +642,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       return currentSongIdentity().key;
     }
 
-    /** YTM pushes a v-less Home id while the old song still plays; use adoption history. */
     function ambiguousVlessPush(identity, key) {
       return identity.source === 'push'
         && songKeyFrom(currentHref()) === null
@@ -676,12 +663,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       session.displayEndSeconds = null;
     }
 
-    /**
-     * Adopts native player-scale truth pushed by the page (a YTM slider drag
-     * or keyboard step changes the player volume with no wheel involved). An
-     * absolute value, so last-writer-wins is exact; like an applied reply, it
-     * owns the cache from here on and syncs never overwrite it.
-     */
     function setPlayerVolume(next, options) {
       const value = Number(next);
       if (!Number.isFinite(value)) return;
@@ -694,12 +675,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       }
     }
 
-    /**
-     * The page hook force-pushes the queued next id on metadata and data
-     * events. YTM can do that before the current media ends, so adopting it
-     * now would clear the armed section and lose the loop's seek. Hold it
-     * while an armed loop sits at its end boundary.
-     */
     function shouldHoldAtBoundary(id) {
       if (!started || id === null || id === '') return false;
       if (session.songKey === null || id === session.songKey) return false;
@@ -792,7 +767,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       return Number.isFinite(media.currentTime) ? media.currentTime : null;
     }
 
-    /** YTM unit mismatch makes a re-seed ratchet scroll-UP into a drop; replies own the cache. */
     function readMediaVolume() {
       if (!media) return null;
       return playerVolumeFromElement(media.volume);
@@ -904,14 +878,7 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         clearBoundaryHold();
         cancelSeekRetry();
         clearSettleCheck();
-        // YT Music swaps player elements on collapse/expand. When the visible
-        // player still names the same song, the committed range and its
-        // confirmation belong to the song, not to the old element: dropping
-        // them here leaves A unarmed until a fresh identity push arrives.
         const identity = currentSongIdentity();
-        // An unreadable idle/background player pushes a transient null id. The
-        // section handler already keeps committed points through that blip; a
-        // player swap during it must not turn the blip into a song change.
         const blip = identity.key === null
           && session.songKey !== null
           && songIdPushed
@@ -927,8 +894,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
           clearPendingRestore(session);
           rememberSavedDisplay();
         } else if (Number(media.currentTime) <= UNCONFIRMED_SEEK_GUARD_SECONDS) {
-          // A freshly mounted element at the top still needs the saved start;
-          // the committed points and their confirmation stay in place.
           session.restoredSongKey = null;
         }
         fromDirty = false;
@@ -964,7 +929,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       mediaBindingDirty = true;
     }
 
-    /** The element never names its loaded song; only a push or a top-of-song read confirms it. */
     function handleSourceChange() {
       if (!started) return;
       mediaBindingDirty = true;
@@ -1363,11 +1327,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       volumeRestoreSettled = false;
     }
 
-    /**
-     * Applies a stored volume once, through the same page-hook path the wheel
-     * uses. It waits for the first real playback start, because that is when
-     * YouTube Music has restored its own value, then leaves the page alone.
-     */
     function restoreVolume(percent) {
       if (percent === null || percent === undefined || percent === '') return;
       if (typeof percent !== 'number' && typeof percent !== 'string') return;
@@ -1529,11 +1488,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
       settleTimer = null;
     }
 
-    /**
-     * One late correction after a restore seek: YTM can apply its own startup
-     * position after ours lands. Re-apply the saved start once, and only when
-     * the URL still names the same song and the player reset to the top.
-     */
     function armSettleCheck(key, startSeconds) {
       clearSettleCheck();
       if (!Number.isFinite(startSeconds) || startSeconds <= SETTLE_NEAR_ZERO_SECONDS) return;
@@ -1839,8 +1793,6 @@ const UNCONFIRMED_SEEK_GUARD_SECONDS = 1;
         return;
       }
 
-      // A commit now would seek the reused element and save the edit to the
-      // outgoing song. A dropped song (null key) can still vouch by press.
       if (session.identityPending && session.songKey !== null) {
         paintStatus();
         return;

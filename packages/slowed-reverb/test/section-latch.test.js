@@ -294,7 +294,6 @@ function createStorage(sections) {
   };
 }
 
-/** Load a source variant in memory; nothing is written outside this test file. */
 function loadActions(source) {
   const filename = path.join(__dirname, '..', 'player-actions.js');
   const loaded = new Module(filename, module);
@@ -304,7 +303,6 @@ function loadActions(source) {
   return loaded.exports;
 }
 
-/** The shipped module with only the equal-key arm of sameSong removed. */
 function withoutEqualKeyArm() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'player-actions.js'), 'utf8');
   const arm = "const sameSong = blip || (identity.key !== null && identity.key === session.songKey);";
@@ -312,7 +310,6 @@ function withoutEqualKeyArm() {
   return loadActions(source.replace(arm, 'const sameSong = blip;'));
 }
 
-/** Records every currentTime write on a replacement element. */
 function recordSeekWrites(media) {
   const writes = [];
   let value = Number(media.currentTime) || 0;
@@ -390,7 +387,6 @@ function createHarness(options) {
   };
 }
 
-/** A saved section for the current song, restored and armed. */
 async function armed(options) {
   const settings = options || {};
   const harness = createHarness({
@@ -403,7 +399,6 @@ async function armed(options) {
   return harness;
 }
 
-/** One pass through the section, driven by the backstop tick. */
 function tickPass(harness) {
   const media = harness.media();
   media.currentTime = SECTION.endSeconds;
@@ -411,7 +406,6 @@ function tickPass(harness) {
   return media.currentTime;
 }
 
-/** One pass through the section, driven by the element's own timeupdate. */
 function timeupdatePass(harness, at) {
   const media = harness.media();
   media.currentTime = at === undefined ? SECTION.endSeconds : at;
@@ -481,16 +475,12 @@ test('latch: an idle blip during a player swap keeps the section armed', async (
   const harness = await armed({ sections: [SECTION, SONG_B] });
   assert.equal(tickPass(harness), SECTION.startSeconds);
 
-  // An idle or backgrounded player cannot always be read, so the hook pushes
-  // a null id. The committed range already treats that blip as transient.
   harness.pushSong(null);
   assert.equal(harness.fromValue(), '0:30', 'the blip alone keeps A');
   harness.dom.document.visibilityState = 'hidden';
   harness.dom.document.dispatch('visibilitychange');
   assert.equal(harness.backstop(), true, 'hiding the tab alone keeps the loop');
 
-  // The same idle transition swaps in YT Music's replacement element. The
-  // backstop rebinds at most 100 ms later, with the blip still unresolved.
   const replacement = harness.dom.makeMedia('song-a');
   replacement.currentSrc = 'https://music.youtube.com/stream/song-a?sig=idle';
   replacement.currentTime = SECTION.startSeconds + 5;
@@ -503,14 +493,12 @@ test('latch: an idle blip during a player swap keeps the section armed', async (
   assert.equal(harness.backstop(), true, 'the rebind must not tear down the loop');
   assert.equal(replacement.currentTime, SECTION.startSeconds + 5, 'the swap does not restart A');
 
-  // The player becomes readable again and re-advertises the same id.
   harness.pushSong('song-a', songUrl('song-a'));
   await settle();
   replacement.currentTime = SECTION.endSeconds;
   replacement.dispatchEvent('timeupdate');
   assert.equal(replacement.currentTime, SECTION.startSeconds, 'A still loops after the idle swap');
 
-  // A real song change still releases A and only arms B's own section.
   harness.setHref(songUrl('song-b'));
   harness.pushSong('song-b', songUrl('song-b'));
   await settle();
@@ -582,12 +570,6 @@ test('guard: no identity, no seek, even on a timeupdate', async () => {
 });
 
 
-/**
- * Background continuity. A hidden tab keeps the armed latch. Chromium may
- * withhold the 100 ms interval and deliver only a late timeupdate, so neither
- * loop handler may gate on document visibility. "Timers withheld" is staged
- * explicitly: no tickIntervals() call at all, only the element's own event.
- */
 function hideTab(harness) {
   harness.dom.document.visibilityState = 'hidden';
   harness.dom.document.dispatch('visibilitychange');
@@ -650,9 +632,6 @@ test('background: a hidden seek keeps identity, paused/seeking and song isolatio
   harness.timers.tickIntervals();
   assert.equal(media.currentTime, SECTION.endSeconds, 'a hidden tab still refuses a seek without identity');
 
-  // Handoff to B while hidden. Move inside A first so the existing boundary
-  // handoff guard does not hold the queued id; B must still restore its own
-  // section in the hidden tab and A's section must never seek B.
   media.currentTime = SECTION.startSeconds + 5;
   harness.setHref(songUrl('song-b'));
   harness.pushSong('song-b', songUrl('song-b'));
@@ -1179,7 +1158,6 @@ test('rate: a section that runs to the song end loops at 1.3x', async () => {
 });
 
 
-/** Records extension writes with the source and elapsed time at write time. */
 function recordSeeks(media) {
   const writes = [];
   let elapsed = media.currentTime;
@@ -1206,7 +1184,7 @@ test('identity: a v-less Home push never seeks an unconfirmed source', async () 
   media.__setTime(0.2);
   writes.length = 0;
 
-  harness.pushSong('song-b', home);       // metadata leads the source on Home
+  harness.pushSong('song-b', home);
   harness.timers.tickIntervals();
 
   assert.equal(writes.some((w) => w.from === 0.2), false,
@@ -1215,7 +1193,7 @@ test('identity: a v-less Home push never seeks an unconfirmed source', async () 
 
   media.currentSrc = 'https://music.youtube.com/stream/song-b';
   media.__setTime(0);
-  media.dispatchEvent('loadedmetadata');  // the genuine source finally arrives
+  media.dispatchEvent('loadedmetadata');
   harness.pushSong('song-b', home);
   harness.timers.tickIntervals();
 
@@ -1232,7 +1210,6 @@ test('identity: a v-less Home push skips restore until a watch URL confirms', as
   const srcB = 'https://music.youtube.com/stream/song-b';
   const seeks = (writes) => writes.filter((w) => w.to === 30);
 
-  // 1. The source arrives before the pushed id. The restore is still skipped.
   const early = createHarness({ storage: createStorage([incoming]) });
   early.setHref(home);
   const first = early.media();
@@ -1248,7 +1225,6 @@ test('identity: a v-less Home push skips restore until a watch URL confirms', as
   assert.deepEqual(seeks(firstWrites), [],
     'an ambiguous v-less push skips the automatic restore');
 
-  // 2. Unrelated metadata on the outgoing source, including emptied, must not seek.
   const held = createHarness({ storage: createStorage([incoming]) });
   held.setHref(home);
   const outgoing = held.media();
@@ -1266,7 +1242,6 @@ test('identity: a v-less Home push skips restore until a watch URL confirms', as
   assert.deepEqual(seeks(heldWrites), [],
     'same-source emptied and metadata never approve a seek');
 
-  // 3. The same key corroborated by a watch URL releases without a metadata event.
   const watched = createHarness({ storage: createStorage([incoming]) });
   watched.setHref(home);
   const watchedMedia = watched.media();
@@ -1307,7 +1282,7 @@ test('identity: consecutive push-first handoffs never seek the outgoing source',
     media.__setTime(0.2);
     writes.length = 0;
 
-    harness.pushSong('song-b', home);   // A to B, source still A
+    harness.pushSong('song-b', home);
     harness.timers.tickIntervals();
     assert.deepEqual(seeks(writes, 30), [], 'precondition: B waits for its own source');
 
@@ -1316,7 +1291,7 @@ test('identity: consecutive push-first handoffs never seek the outgoing source',
     media.dispatchEvent('loadedmetadata');
     writes.length = 0;
 
-    harness.pushSong('song-c', home);   // B to C, source still B
+    harness.pushSong('song-c', home);
     harness.timers.tickIntervals();
     return writes;
   }
@@ -1339,7 +1314,7 @@ test('identity: an unknown outgoing source never approves a v-less transition', 
   const unknown = createHarness({ storage: createStorage([savedB, SONG_C]), startWithoutMedia: true });
   unknown.setHref(home);
   await unknown.start();
-  unknown.pushSong('song-a', home);           // adopted with no media at all
+  unknown.pushSong('song-a', home);
   await settle();
   const lateMedia = unknown.dom.makeMedia('song-a');
   unknown.setMedia(lateMedia);
@@ -1349,7 +1324,7 @@ test('identity: an unknown outgoing source never approves a v-less transition', 
   lateMedia.__setTime(0.2);
   lateWrites.length = 0;
 
-  unknown.pushSong('song-b', home);           // v-less push over a source learned too late
+  unknown.pushSong('song-b', home);
   unknown.timers.tickIntervals();
   assert.deepEqual(lateWrites.filter((w) => w.to === 30), [],
     'a source learned after A adoption cannot approve B');
@@ -1363,12 +1338,12 @@ test('identity: an unknown outgoing source never approves a v-less transition', 
   await settle();
   media.__setTime(0.2);
   writes.length = 0;
-  first.pushSong('song-b', home);             // A to B, source-first on B
+  first.pushSong('song-b', home);
   media.currentSrc = 'https://music.youtube.com/stream/song-b';
   media.__setTime(0);
   media.dispatchEvent('loadedmetadata');
   writes.length = 0;
-  first.pushSong('song-c', home);             // B to C, no new source signal
+  first.pushSong('song-c', home);
   first.timers.tickIntervals();
   assert.deepEqual(writes.filter((w) => w.to === 40), [],
     'back-to-back source-first pushes never seek C into B');
@@ -1414,7 +1389,6 @@ test('identity: a watch visit leaving for Home must not restore a pushed section
   assert.deepEqual(writes.filter((w) => w.to === 30), [], 'no tick or seeked handler restores to 30');
   assert.ok(writes.some((w) => w.to === 15), 'recorder reachability: the element setter is observed');
 
-  // Same controller: adopt song-a, drop identity, then re-adopt the same key.
   const sameSong = createHarness({ storage: createStorage([SECTION]) });
   sameSong.setHref(home);
   await sameSong.start();
@@ -1532,7 +1506,7 @@ test('status: an in-progress edit keeps reporting the committed armed range', as
 
   const to = toEmpty.panel('To');
   to.value = '';
-  to.dispatchEvent('input');                 // dirty, no change or blur
+  to.dispatchEvent('input');
   assert.equal(to.value, '', 'the in-progress edit stays in the box');
   assert.equal(to.getAttribute('data-editing'), 'true', 'the dirty field is marked as being edited');
   assert.equal(toEmpty.status(), '0:30 → 1:00', 'status still reports the committed range');
@@ -1582,7 +1556,6 @@ test('latch: a mid-stream collapse and expand keep the section armed without a n
   const harness = await armed();
   assert.equal(tickPass(harness), SECTION.startSeconds);
 
-  // Collapse: YT Music replaces the player element but keeps the song's position.
   const collapsed = harness.dom.makeMedia('song-a');
   collapsed.currentTime = 45;
   harness.setMedia(collapsed);
@@ -1597,7 +1570,6 @@ test('latch: a mid-stream collapse and expand keep the section armed without a n
   collapsed.dispatchEvent('timeupdate');
   assert.equal(collapsed.currentTime, SECTION.startSeconds, 'the loop returns to A after collapse');
 
-  // Expand: the full player replaces the compact element, still mid-stream.
   const expanded = harness.dom.makeMedia('song-a');
   expanded.currentTime = 52;
   harness.setMedia(expanded);
@@ -1611,8 +1583,6 @@ test('latch: a mid-stream collapse and expand keep the section armed without a n
 });
 
 test('latch: a pushed same-song swap with a new source signature does not restart at A', async () => {
-  // SR_MUTATION_PROOF=1 runs this same assertion against the shipped source
-  // with only the push arm removed; it must then fail on the extra seek.
   const harness = process.env.SR_MUTATION_PROOF === '1'
     ? await armed({ actions: withoutEqualKeyArm() })
     : await armed();

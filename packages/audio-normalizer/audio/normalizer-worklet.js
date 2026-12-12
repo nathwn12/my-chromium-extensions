@@ -30,9 +30,9 @@ const LIMITER_RELEASE_SECONDS = 0.1;
 
 const AGC_BAND_DB = 2.5;
 const AGC_BOOST_CAP_DB = 6;
-const AGC_ATTACK_TC_SECONDS = 0.003; // 3 ms conventional program-AGC attack: follows a level rise before it is audible
-const AGC_RELEASE_TC_SECONDS = 0.25; // 250 ms conventional program-AGC release: recovers without audible pumping
-const AGC_SLEW_DB_PER_QUANTUM = 0.05; // hard per-quantum ceiling that the attack constant alone cannot guarantee at high sample rates
+const AGC_ATTACK_TC_SECONDS = 0.003;
+const AGC_RELEASE_TC_SECONDS = 0.25;
+const AGC_SLEW_DB_PER_QUANTUM = 0.05;
 const AGC_SILENCE_FLOOR_LUFS = -70;
 const SLOW_LOCK_LO_DB = 6;
 const SLOW_LOCK_HI_DB = 15;
@@ -347,9 +347,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     };
   }
 
-  // The loudness shown for the current program once it has its own gated
-  // measurement; before that, the retained feed-session anchor. Never -Infinity
-  // while a previous program in this session produced a measurement.
   reportedIntegratedLufs() {
     if (Number.isFinite(this.integratedLufs)) return this.integratedLufs;
     return this.carriedIntegratedLufs;
@@ -400,12 +397,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.fastCount = 0;
     this.fastSum = 0;
     this.onsetCutDb = 0;
-    // A program boundary re-arms the fast onset probe. The levelled measurement is
-    // per-program: it is the AGC-corrected history of THIS program and drives the
-    // slow-loop gain, so it is rebuilt from the new program rather than inherited.
-    // The raw integrated measurement is cleared here too (resetProgram retains it
-    // separately as the reported feed-session anchor); inheriting it would bias the
-    // AGC reference toward the previous program and defeat the F3 onset cut.
     this.clearLevelledMeasurement();
     this.programCold = true;
     this.coldRise = true;
@@ -438,22 +429,10 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
   resetProgram() {
     let folded = this.currentLoudnessDb + this.currentAgcDb;
     if (!Number.isFinite(folded)) folded = 0;
-    // A cut may carry across the boundary: it is the safety side, and dropping
-    // it would slam a louder next item to unity for a moment. A boost may not
-    // carry: the next item must earn its lift from its own measured loudness,
-    // otherwise a quiet item's boost lands on the next (louder) item and the
-    // boundary is heard as a jump.
     if (folded > 0) folded = 0;
     if (folded < -MAX_CUT_DB) folded = -MAX_CUT_DB;
     this.currentLoudnessDb = folded;
     this.currentAgcDb = 0;
-    // A program boundary is not a measurement boundary. The gated integrated
-    // measurement is retained for this tab's feed session instead of being thrown
-    // away, so the meter never drops back to a cold -Infinity readout on a scroll.
-    // The retained anchor is kept OUT of the gain paths: the AGC reference and the
-    // slow-loop levelled history are per-program, because a louder next program
-    // must still be caught by the fast onset probe (SPEC_FEED F3). Measurement
-    // carries; gain re-derives; the applied gain never moves at the reset instant.
     if (Number.isFinite(this.integratedLufs)) {
       this.carriedIntegratedLufs = this.integratedLufs;
       this.carriedBlockCount = this.blockCount;
@@ -635,9 +614,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     return peak;
   }
 
-  // Same 4x oversampled detector as interpPeak, on the raw INPUT and its own
-  // history: the applied-gain headroom decision needs the input peak, and the
-  // output detector is already carrying the post-gain signal.
   rawPeak(preCh, nCh) {
     let peak = 0;
     let ch, f, t;
@@ -794,10 +770,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
         else if (probeDesired < -MAX_CUT_DB) probeDesired = -MAX_CUT_DB;
         if (!Number.isFinite(probeDesired)) probeDesired = MAX_BOOST_DB;
       }
-      // The cold probe is cut-only by design: desired = min(carried, probe). A louder
-      // next program is caught within the fast onset window (SPEC_FEED F3), and a
-      // quieter one is lifted by the slow loop once the gate engages, so the quiet
-      // side still reaches target without a positive jump at the transition.
       if (probeDesired < coldDesired) coldDesired = probeDesired;
       if (coldDesired < 0) this.onsetCutDb = coldDesired;
       else this.onsetCutDb = 0;
@@ -815,12 +787,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     } else {
       desiredLoudnessDb = this.currentLoudnessDb;
     }
-    // A positive need is only honoured when the measured short-term loudness
-    // agrees. The levelled measurement is AGC-corrected history: on a loud
-    // passage inside a quiet program it under-reads, and a boost released on
-    // that reading is exactly the "sometimes louder" defect. The positive side
-    // is also capped by the true-peak headroom left by the raw input, so the
-    // sum of norm + AGC + user trim can never stack past the ceiling.
     let boostWithheld = false;
     if (desiredLoudnessDb > 0) {
       const stRef = Number.isFinite(this.shortTermLufs) ? this.shortTermLufs : -Infinity;
@@ -834,8 +800,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       if (desiredLoudnessDb > capDb) desiredLoudnessDb = capDb;
     }
     const prevLoudnessDb = this.currentLoudnessDb;
-    // Slew-limited rise runs at RISE_SLEW_DB_PER_SECOND until the target is
-    // reached; coldRise clears only then, not at the first gated block.
     if (desiredLoudnessDb > this.currentLoudnessDb && this.coldRise) {
       const maxRiseDb = RISE_SLEW_DB_PER_SECOND * frameCount / sr;
       const gapDb = desiredLoudnessDb - this.currentLoudnessDb;
@@ -859,9 +823,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
 
     let quantumTruePeak = 0;
     let quantumInputPeak = 0;
-    // Frame-local headroom: the previous frame's tracked peak is the estimate,
-    // but the current frame's own detected peak may be larger (a loud item's
-    // first frame). Tightening the cap inside the frame closes that window.
     let frameCapDb = this.headroomLimitDb;
 
     let readIndex = this.writeIndex + this.bufferLength - this.delayFrames;
@@ -1006,8 +967,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
           }
           const blockEnergyLev = this.sumBlockLev / this.blockSize;
           if (blockEnergyLev >= ABS_GATE_ENERGY) {
-            // This block belongs to the current program: its own measurement now
-            // exists, so the cold probe retires and the warm branch takes over.
             this.programCold = false;
             if (this.blockCountLev < SLOW_WINDOW_BLOCKS) {
               this.blocksLev[this.blockWriteLev] = blockEnergyLev;

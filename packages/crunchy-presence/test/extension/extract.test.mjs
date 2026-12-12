@@ -9,7 +9,6 @@ import { makeDocument, node } from "./helpers/fake-dom.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "..", "..", "extract.js"), "utf8");
 
-/** extract.js is a classic content script; evaluate it and grab its exports. */
 function loadExtractor() {
   const context = createContext({});
   runInContext(source, context, { filename: "extract.js" });
@@ -20,11 +19,6 @@ const api = loadExtractor();
 const extract = api.extract;
 const RULES = api.RULES;
 
-/**
- * The extractor runs inside a vm realm, so its arrays carry that realm's
- * prototypes. Round-trip through JSON: this also proves the payload the content
- * script sends is wire-serializable.
- */
 function state(doc, navigator) {
   return JSON.parse(JSON.stringify(extract(doc, navigator)));
 }

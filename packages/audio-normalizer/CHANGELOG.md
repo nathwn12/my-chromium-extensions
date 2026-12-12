@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.11.1] - 2026-12-12
+
+- Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
+
+
 ## [5.11.0] - 2026-12-12
 
 - Add: per-site loudness target slider (-23 to -11 LUFS) and per-site limiter ceiling slider (-6 to -0.5 dB) in the popup, persisted per site and applied live. The ceiling is a sample-peak limiter ceiling, not a true-peak guarantee: measured intersample peaks can exceed it on high-frequency material.

@@ -1,10 +1,3 @@
-/**
- * Tiny fake DOM — just enough surface for `extract.js`.
- * No jsdom, no dependencies.
- *
- * Selector grammar supported: descendant (`a b`), child (`a > b`), tag,
- * `#id`, `.class`, `[attr]`, `[attr="value"]`, and comma lists.
- */
 
 function parseCompound(token) {
   const compound = { tag: "", id: null, classes: [], attrs: [] };
@@ -31,7 +24,6 @@ function parseCompound(token) {
   return compound;
 }
 
-/** Split on whitespace and `>`, but never inside an attribute selector. */
 function tokenizeChain(text) {
   const tokens = [];
   let current = "";

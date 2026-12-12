@@ -1,10 +1,3 @@
-// Three recovery windows the navigation dedupe must not widen:
-//  1. a read that names the new URL's video while the player bar still names
-//     the old song must never become the cached snapshot the poll re-uses;
-//  2. a page-data event that only fills metadata (artist, album, art) is a
-//     change and must publish once;
-//  3. a paused scrub whose seeked event was swallowed must reach the card
-//     from the poll, without a full read per tick.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -128,19 +121,16 @@ test("a stale bar read never becomes the snapshot the poll re-uses", () => {
   const h = harness(A);
   assert.equal(h.states().length, 1, "boot publishes Alpha");
 
-  // The URL moves to Beta while the player bar still names Alpha.
   h.setHref(B.pageUrl);
   h.setState({ ...A, mediaId: "bbbbbbbbbbb", duration: null, position: null });
   h.fire("yt-navigate-finish", { type: "yt-navigate-finish" });
   h.clock.advance(250);
 
-  // The bar catches up: the play event publishes the real Beta sample.
   h.setState(B);
   h.fire("play", { type: "play", target: h.video });
   const afterPlay = h.states().length;
   assert.equal(h.states().at(-1).state.title, "Beta");
 
-  // The next poll must not walk the cache back to the stale title.
   h.clock.advance(1000);
   assert.equal(h.states().length, afterPlay, "the poll adds nothing after the real sample");
   assert.equal(h.states().at(-1).state.title, "Beta", "the card never returns to the stale title");
@@ -175,13 +165,11 @@ test("a paused scrub with no seeked event still reaches the card", () => {
   const afterPause = h.states().length;
   assert.equal(h.states().at(-1).state.position, 10, "the pause keeps the sampled playhead");
 
-  // The user scrubs while paused and the seeked event never arrives.
   h.setState({ ...A, paused: true, position: 120 });
   h.clock.advance(1000);
   assert.equal(h.states().length, afterPause + 1, "the poll publishes the new playhead");
   assert.equal(h.states().at(-1).state.position, 120);
 
-  // The same scrub signalled only by a page-data event must publish too.
   const afterPoll = h.states().length;
   h.setState({ ...A, paused: true, position: 30 });
   h.fire("yt-page-data-updated", { type: "yt-page-data-updated" });

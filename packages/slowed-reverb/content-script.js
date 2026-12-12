@@ -631,12 +631,6 @@
     restoreStoredVolume();
   }
 
-  /**
-   * The wheel volume is remembered in this site's settings. Applying it is the
-   * controller's job (it waits for the first playback start); here we only hand
-   * it the stored number, once per document, and only when a controller exists
-   * to take it - a number dropped before that is a number lost.
-   */
   function restoreStoredVolume() {
     if (volumeRestoreSeeded) return;
     const stored = state.settings ? state.settings.volume : null;
@@ -1029,11 +1023,6 @@
     });
   }
 
-  /**
-   * Persists the wheel volume. The patch carries only `volume`, so the worker
-   * must merge it over the stored object; a wheel scroll never rewrites slow or
-   * reverb. The shared normalizer clamps it, and the local cache follows.
-   */
   function savePlayerVolume(percent) {
     const value = Number(percent);
     if (!Number.isFinite(value)) return Promise.resolve({ ok: false, error: 'invalid_volume' });
@@ -1057,10 +1046,6 @@
     }
   }
 
-  /**
-   * Persists the lock-pitch flag on the same SET_SITE_SETTINGS patch path as
-   * the wheel volume, and re-applies rate and pitch before the worker replies.
-   */
   function saveLockPitch(enabled) {
     const value = Boolean(enabled);
     state.settings = normalizeSettings({ ...state.settings, lockPitch: value });
@@ -2100,10 +2085,6 @@
     if (i <= 0) {
       return { wetGain: 0, decay: 0, damping: 1, preDelay: 0 };
     }
-    // Scale the wet send instead of clipping it: a clipped curve went flat
-    // above ~50% and left half the slider dead. Scaling reaches the same
-    // bounded 0.6 maximum with a distinct value at every step, and the
-    // equal-power dry complement stays strong.
     const wetCap = 0.6;
     return {
       preDelay: 0.44 + i * 0.1,

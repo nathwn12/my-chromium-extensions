@@ -24,7 +24,6 @@ async function waitFor(predicate, label) {
   assert.ok(predicate(), label);
 }
 
-/** Session storage whose reads snapshot at call time, then hold behind a one-shot gate. */
 function makeSessionStore(sessionData) {
   let gate = null;
   let getCalls = 0;

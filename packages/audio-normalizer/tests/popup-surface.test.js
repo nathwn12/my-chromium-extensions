@@ -3,8 +3,6 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
-// This package is "type": "commonjs", so import.meta.url is a syntax error here;
-// pathToFileURL(__filename) is the equivalent URL base for the relative read.
 const html = readFileSync(new URL('../popup.html', pathToFileURL(__filename)), 'utf8');
 
 const PRESERVED_IDS = [

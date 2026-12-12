@@ -1,11 +1,3 @@
-/**
- * Presence Suite popup controller.
- *
- * Plain ES module, no build. Shares config.js and bridge-status.js with the
- * worker so the vocabulary cannot drift. Each source row has its own switch;
- * status.detail (a raw native diagnostic) is never rendered, only the
- * friendly reason from presentStatus().
- */
 
 import {
   ENABLED_KEY,
@@ -37,7 +29,6 @@ for (const source of SOURCES) {
   artEls.set(source, art);
 }
 
-/** One title/detail pair for a source's activity, or the empty state. */
 function describeActivity(activity) {
   if (!activity || typeof activity !== "object") return { title: "Nothing playing", detail: "" };
   const title = typeof activity.details === "string" && activity.details ? activity.details : "Playing";
@@ -59,14 +50,12 @@ function ask(message) {
   });
 }
 
-/** The worker's live view, or the status already read during this paint. */
 async function readStatus(fallback = {}) {
   const live = await ask({ t: "presence-get-status" });
   if (live) return live;
   return fallback || {};
 }
 
-/** One status contract: state, tone, label and reason. */
 function statusView(status, enabled) {
   const raw = presentStatus(status);
   const anyOn = SOURCES.some((source) => enabled[source] !== false);

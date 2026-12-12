@@ -1,11 +1,3 @@
-// Two fail-safe gaps the orphan probe exposed:
-//  1. a send that throws is swallowed, yet report() had already marked the
-//     sample published, so the poll never retries; a second send that could
-//     have delivered never happens.
-//  2. a worker keeps a timed card whose end is long past while the content
-//     script is silent, so a host reconnect refuses the expired pair and the
-//     last frame freezes on Discord.
-// Neither fix may touch a paused, minimal-clock or live-and-recovered card.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

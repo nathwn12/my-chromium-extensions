@@ -1,8 +1,4 @@
 'use strict';
-// Static, silent regressions for site coverage: R1 (all-frame MAIN arming on
-// enable/startup/pending) and R2 (a second MAIN document_start descriptor).
-// No browser, no audio device, no playback. The worker is evaluated in a VM
-// with a fake chrome API; assertions read the calls the worker actually made.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -212,7 +208,7 @@ test('R1: startup re-injection arms all eligible frames of an enabled site tab',
 
 test('R1: a disappearing frame is retried frame-by-frame and never aborts the arm', async () => {
   const frames = baseFrames();
-  frames[1].gone = true; // frame 3 vanishes between the gate and the batch injection
+  frames[1].gone = true;
   const bg = loadBackground({
     records: { 'site:top.test': { enabled: false, gainDb: 0, seq: 1, mirror: false } },
     frames,
@@ -360,8 +356,6 @@ function seedDescriptors(bg, { isolated = {}, main = {} } = {}) {
 
 test('R2: a stale world alone forces a rewrite, even with persistence correct', async () => {
   const bg = loadBackground({ records: { 'site:top.test': enabledRecord } });
-  // Chrome omits the default world; for the MAIN descriptor that is a real
-  // mismatch, not equality. Persistence is already correct in both.
   seedDescriptors(bg, { main: { world: undefined } });
   await bg.runInstalled();
   await settle();
@@ -399,8 +393,6 @@ test('R2: omitted Chrome defaults are accepted without a redundant rewrite', asy
 
 test('R2: an omitted matchOriginAsFallback normalizes to the Chrome false default', async () => {
   const bg = loadBackground({ records: { 'site:top.test': enabledRecord } });
-  // Chrome omits the false default in getRegisteredContentScripts. An omitted
-  // value must not be mistaken for the wanted true value.
   seedDescriptors(bg, {
     isolated: { matchOriginAsFallback: undefined },
     main: { matchOriginAsFallback: undefined },
@@ -420,8 +412,6 @@ test('R2: an omitted matchOriginAsFallback normalizes to the Chrome false defaul
   );
   assert.equal(bg.regCalls.filter((c) => c.kind === 'register').length, 0, 'no re-registration needed');
 
-  // The same normalization on the wanted side must not churn when both sides
-  // agree on the default: omission compares equal to an explicit false.
   const base = {
     js: [], matches: [], excludeMatches: [], runAt: 'document_start',
     allFrames: true, world: 'ISOLATED', persistAcrossSessions: true,

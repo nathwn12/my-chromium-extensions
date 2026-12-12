@@ -1,27 +1,9 @@
-/**
- * Crunchyroll activity builder adapter for presence-suite.
- *
- * Pure: buildActivity(state, now, options) turns one merged tab state
- * into a WATCHING (type 3) SET_ACTIVITY payload, or null when the page gave us
- * nothing showable. The optional third argument carries Crunchyroll-only
- * display options ({ watchButton, seriesButton, timestamps }); omitted or
- * true keeps the full card. YouTube Music keys are ignored here.
- *
- * Every visible value comes from the extractor: the series name in details,
- * the season/episode badge and episode title in state, the JSON-LD artwork as
- * the cover, and the episode/series URLs as buttons. Missing values are
- * omitted, never filled with a placeholder. Timestamps are integer Unix
- * seconds on the wire, like YouTube Music's builder, and go out only when a
- * finite position and duration exist and the length is not ad-unresolved;
- * no progress clock is duplicated into the text lines.
- */
 
 import { SOURCE_CRUNCHY, SOURCE_META } from "../../config.js";
 
 const MAX_TEXT = 128;
 const MAX_URL = 512;
 
-/** Collapse whitespace, drop empties and single chars, hard-cap at 128 characters. */
 export function clampText(value, max = MAX_TEXT) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
@@ -29,7 +11,6 @@ export function clampText(value, max = MAX_TEXT) {
   return text.length > max ? text.slice(0, max) : text;
 }
 
-/** Discord accepts an https image URL; unlike a button it is not host-pinned. */
 function imageUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -42,7 +23,6 @@ function imageUrl(raw) {
   }
 }
 
-/** Only an https Crunchyroll watch/series page may become a Discord button. */
 export function pickButtonUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -56,7 +36,6 @@ export function pickButtonUrl(raw) {
   }
 }
 
-/** Whole-number season/episode from the extractor; null fields stay absent. */
 function episodeBadge(state) {
   const season = state.seasonNumber !== null && state.seasonNumber !== undefined &&
     Number.isFinite(Number(state.seasonNumber))
@@ -72,7 +51,6 @@ function episodeBadge(state) {
   return { label: null, season };
 }
 
-/** SET_ACTIVITY payload for one merged tab state, or null when unshowable. */
 export function buildActivity(state, now, options) {
   const opts = options && typeof options === "object" ? options : {};
   if (!state || typeof state !== "object") return null;
@@ -93,9 +71,6 @@ export function buildActivity(state, now, options) {
   const activity = { type: meta.type, details };
   if (stateLine) activity.state = stateLine;
 
-  // No small_image: the app has no uploaded Discord asset key for a
-  // Crunchyroll mark, the extractor provides no second image, and a local icon
-  // file is not an RPC asset key. The YouTube Music card uses only large_image.
   const artwork = imageUrl(state.artworkUrl);
   if (artwork) {
     activity.assets = { large_image: artwork };

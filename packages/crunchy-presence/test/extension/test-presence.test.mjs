@@ -1,11 +1,3 @@
-/**
- * The options page "Test presence" button, driven through the real worker.
- *
- * The test card must obey the same options as ordinary presence (the synopsis
- * is opt-in) and it must not record an undelivered payload as sent: a deferred
- * limiter push has not reached Discord, so the next identical recompute still
- * has to send.
- */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -98,7 +90,6 @@ function makeChrome(stored = {}) {
     }
   };
 
-  /** One content-script report; the caller decides pause state and tab id. */
   const report = (fields, tabId = 1) => {
     onMessage(
       {
@@ -134,7 +125,6 @@ function makeChrome(stored = {}) {
     get port() {
       return port;
     },
-    /** Only the payloads the host would receive. */
     activityPosts() {
       return posts.filter((message) => message.t === "activity");
     }
@@ -143,7 +133,6 @@ function makeChrome(stored = {}) {
 
 let booted = 0;
 
-/** Import a fresh worker instance over a fresh chrome stub, connected. */
 async function boot(stored = {}) {
   const harness = makeChrome(stored);
   globalThis.chrome = harness.chrome;
@@ -249,8 +238,6 @@ test("pause clears presence and resume republishes the live card", async () => {
 });
 
 test("a deferred playing payload never flushes after a pause clear", async () => {
-  // Date is mocked as well as the timer so the rolling window ages out when
-  // the clock steps; otherwise the deferred payload would just reschedule.
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
   try {
     const harness = await boot();

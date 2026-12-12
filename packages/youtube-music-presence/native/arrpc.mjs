@@ -1,11 +1,3 @@
-/**
- * One arRPC WebSocket connection for one source.
- *
- * arRPC listens on 127.0.0.1:6463-6472 and answers an un-originated WebSocket
- * with a READY dispatch. The client probes ports in order, accepts only the
- * arRPC mock user, sends SET_ACTIVITY, and matches the reply by nonce. Every
- * failure is returned, never thrown: the host must keep the native loop alive.
- */
 
 export const ARRPC_PORTS = Object.freeze(
   Array.from({ length: 10 }, (_, index) => 6463 + index),
@@ -19,7 +11,6 @@ export const DEFAULT_REPLY_TIMEOUT_MS = 5000;
 
 const NO_SERVER = "arrpc-unavailable";
 
-/** Text from a WebSocket message event, or null when the payload is not text. */
 function textOf(event) {
   const data = event?.data;
   if (typeof data === "string") return data;
@@ -63,7 +54,6 @@ export class ArRpcClient {
   #port = null;
   #user = null;
   #nonce = 0;
-  /** nonce -> { resolve, timer } */
   #pending = new Map();
   #closedExplicitly = false;
 
@@ -105,11 +95,6 @@ export class ArRpcClient {
     return this.#port;
   }
 
-  /**
-   * Probe each port until an arRPC READY arrives.
-   * @returns {Promise<{ok: true, port: number, user: object}
-   *   | {ok: false, reason: string, detail: string}>}
-   */
   async connect() {
     if (this.#ready) {
       return { ok: true, port: this.#port, user: this.#user };
@@ -138,11 +123,6 @@ export class ArRpcClient {
     };
   }
 
-  /**
-   * Send one SET_ACTIVITY and wait for the reply with the same nonce.
-   * @param {object|null} activity
-   * @returns {Promise<{ok: true} | {ok: false, error: string}>}
-   */
   async setActivity(activity) {
     if (activity !== null && (typeof activity !== "object" || Array.isArray(activity))) {
       return { ok: false, error: "invalid-activity" };
@@ -181,7 +161,6 @@ export class ArRpcClient {
     return reply;
   }
 
-  /** Close the socket without reporting it as an unexpected disconnect. */
   close() {
     this.#closedExplicitly = true;
     this.#ready = false;

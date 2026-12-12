@@ -4,6 +4,11 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.18] - 2026-12-12
+
+- Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
+
+
 ## [1.4.17] - 2026-12-12
 
 - Fix: a browse page whose only title is the site label (Home, Search) no longer reads as a track, so it cannot become a listening card while the user only browses.

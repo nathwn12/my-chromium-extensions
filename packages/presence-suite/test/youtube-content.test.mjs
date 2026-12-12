@@ -1,6 +1,3 @@
-// Proves the timeupdate gate added to content.js: a steady playhead costs no
-// extractor read, a backward jump still reads and reports, and a non-media
-// target is ignored. Revert the gate in content.js and test 1 goes red.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -100,7 +97,6 @@ test("P1-2 YouTube Music stays silent while the enabled read is unresolved", () 
   const h = harness({ deferred: true });
   assert.equal(h.sent.length, 0, "nothing reports before the storage read resolves");
   h.resolveEnabled();
-  // The boot report goes out once the read resolves on, exactly once.
   assert.equal(h.sent.filter((message) => message.t === "presence-state").length, 1);
 });
 
@@ -132,10 +128,6 @@ test("a non-media target is ignored", () => {
 });
 import { buildActivity } from "../activity.js";
 
-/**
- * A second harness with a fake wall clock: the predicted playhead is exact,
- * not racy, and every read is an explicit state the test supplies.
- */
 function timingHarness(initial) {
   const listeners = Object.create(null);
   const windowListeners = Object.create(null);

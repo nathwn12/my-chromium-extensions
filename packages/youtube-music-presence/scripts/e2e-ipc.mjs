@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * End-to-end proof of the Discord desktop IPC path.
- *
- * A real Windows named pipe (`\\.\pipe\ytmp-e2e-*`, never a `discord-ipc-*`
- * name) plays Discord. The real native host is spawned with
- * `YTMP_DISCORD_PIPES` pointed at that pipe, receives one hello plus one
- * Music activity, and must answer its ack over one connection and handshake.
- * The captured SET_ACTIVITY verifies artist display and timestamps at IPC.
- *
- *   node scripts/e2e-ipc.mjs
- */
 
 import net from "node:net";
 import path from "node:path";

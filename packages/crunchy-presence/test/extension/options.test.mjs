@@ -1,12 +1,3 @@
-/**
- * options.js against a minimal DOM.
- *
- * The Application ID field shows the stored override, never the effective
- * identity: on a fresh install the field is empty and the diagnostics report
- * `missing`, because presence already works with the built-in application and
- * the label says so. Filling the field with the built-in id would present a
- * setting the user never saved.
- */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
@@ -38,7 +29,6 @@ const ELEMENT_IDS = [
   "copy-result"
 ];
 
-/** Yield to the event loop so a chained `await` in options.js can finish. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function makeElement(id) {
@@ -55,7 +45,6 @@ function makeElement(id) {
     addEventListener(type, fn) {
       listeners.set(type, fn);
     },
-    /** Fire a listener and hand back its return value (async handlers return a promise). */
     emit(type, event = {}) {
       const fn = listeners.get(type);
       if (!fn) throw new Error(`no ${type} listener on #${id}`);
@@ -72,7 +61,6 @@ function makeElement(id) {
   };
 }
 
-/** Chrome storage with real promise answers and change events. */
 function makeChrome(initial = {}) {
   const local = { ...initial };
   const session = {};
@@ -135,7 +123,6 @@ function makeChrome(initial = {}) {
 
 let opened = 0;
 
-/** Boot options.js in a fresh module instance over a fresh fake page. */
 async function openOptions(initial = {}) {
   const chrome = makeChrome(initial);
   const elements = new Map(ELEMENT_IDS.map((id) => [id, makeElement(id)]));
@@ -159,7 +146,6 @@ async function openOptions(initial = {}) {
     diagnostics() {
       return JSON.parse(elements.get("diagnostics").value);
     },
-    /** What the diagnostics block reports for the stored override. */
     reportedClientId() {
       return this.diagnostics().status.clientId;
     },

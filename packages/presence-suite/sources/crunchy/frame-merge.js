@@ -1,26 +1,8 @@
-/**
- * Crunchyroll frame-merge adapter for presence-suite.
- * Ported from crunchy-presence/background.js: Crunchyroll plays inside an
- * iframe, so state is merged per TAB from top-frame metadata and
- * player-frame video truth. Pure helpers only; the worker owns the port.
- */
-/**
- * Crunchy Presence — MV3 service worker (module).
- *
- * The pure helpers at the top are exported so the test suite can import this
- * file without a `chrome` global; everything that touches the extension APIs
- * sits behind `hasChrome`. Identity comes from config.js, the single copy of
- * the built-in application ID.
- *
- * Crunchyroll plays inside an iframe on static.crunchyroll.com: the top frame
- * carries the series/episode metadata and the watch URL, the player iframe
- * carries the <video>. State is therefore merged per TAB, never per frame.
- */
 
 import { HOST_NAME, resolveClientId } from "../../config.js";
 
 const ALARM_NAME = "presence-watchdog";
-const ALARM_PERIOD_MINUTES = 0.5; // 30s watchdog
+const ALARM_PERIOD_MINUTES = 0.5;
 const MAX_TEXT = 128;
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 8000;
@@ -44,7 +26,6 @@ export const hasChrome = Boolean(
 );
 
 
-/** A video length that disagrees with the known episode by more than 2x. */
 export function durationDisagrees(video, knownDuration) {
   if (!video) return false;
   const duration = Number(video.duration);
@@ -54,21 +35,16 @@ export function durationDisagrees(video, knownDuration) {
   return duration * 2 < known || duration > known * 2;
 }
 
-/** An ad is a disagreement with no identity to explain it. */
 export function isAdBreak(video, knownDuration, hasIdentity = false) {
   if (!video || video.paused !== false) return false;
   return durationDisagrees(video, knownDuration) && !hasIdentity;
 }
 
-/** A tab counts only while it has a video and is either playing or on screen. */
 export function isEligible(tab) {
   if (!tab || tab.hasVideo === false) return false;
   return tab.paused === false || tab.visible !== false;
 }
 
-/** Playing beats paused; ties break on the last real playback event.
- * A 30 s keepalive refreshes liveness (receivedAt/updatedAt) but never
- * re-ranks: only a non-keepalive report advances `rankAt`. */
 export function pickBestTab(tabs) {
   const list = Object.values(tabs || {}).filter(isEligible);
   if (!list.length) return null;
@@ -82,7 +58,6 @@ export function pickBestTab(tabs) {
   return list[0] || null;
 }
 
-/** Drop frames that stopped reporting more than 120s ago. */
 export function pruneFrames(entry, now = Date.now()) {
   if (!entry) return entry;
   if (entry.restored === true) return entry;
@@ -99,7 +74,6 @@ const IDENTITY_FIELDS = [
   "artworkUrl", "seriesUrl", "episodeUrl"
 ];
 
-/** Identity a frame actually reports. No shared ID is invented for the player. */
 function identityKey(frame) {
   return JSON.stringify(IDENTITY_FIELDS.map((field) => frame[field]));
 }
@@ -108,18 +82,10 @@ function hasIdentity(frame) {
   return IDENTITY_FIELDS.some((field) => frame[field] !== null && frame[field] !== undefined);
 }
 
-/**
- * A same-episode read under half the known length is a different video (the
- * ad/clip ratio `isAdBreak` already uses), not a new length for this episode.
- * Keeping the known length is what stops a collapsed read from rewriting the
- * card's total. A real correction stays near the total, and a new episode
- * resets the latch through its changed identity.
- */
 function collapsedDuration(duration, known) {
   return Number.isFinite(known) && known > 0 && duration > 0 && duration * 2 < known;
 }
 
-/** Store one frame report on its tab entry (frameId 0 = top frame). */
 export function mergeFrame(entry, frame, now = Date.now()) {
   if (!entry) return entry;
   if (!entry.frames) entry.frames = {};
@@ -143,8 +109,6 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     signals: Array.isArray(frame.signals) ? frame.signals : [],
     receivedAt: Number.isFinite(frame.receivedAt) ? frame.receivedAt : now
   };
-  // A hold releases only on changed evidence from the other source. A
-  // duplicate or keepalive from the old episode confirms nothing.
   if (stored.frameId === 0) {
     const key = identityKey(stored);
     const changed = entry.lastTopIdentity !== undefined && entry.lastTopIdentity !== key;
@@ -154,24 +118,18 @@ export function mergeFrame(entry, frame, now = Date.now()) {
         entry.knownDuration = reportedDuration;
         entry.knownDurationIdentity = key;
       } else {
-        // Same episode, a much shorter read: keep the known total on the frame
-        // too, so a top frame that owns the video cannot collapse the card.
         stored.duration = entry.knownDuration;
       }
     } else if (changed) {
-      // The top moved on without a length; the known length belongs to the
-      // episode just left, so a confirming frame may set the new total.
       entry.knownDurationIdentity = undefined;
     } else if (entry.knownDurationIdentity === undefined &&
         Number.isFinite(entry.knownDuration)) {
-      // First identity to name a length learned from an identity-less frame.
       entry.knownDurationIdentity = key;
     }
     entry.top = stored;
     entry.lastTopIdentity = key;
     if (changed) {
       if (entry.awaitingTop) entry.awaitingTop = false;
-      // A frame carrying its own video is already self-confirmed.
       else if (!stored.hasVideo) entry.awaitingVideo = true;
     }
   } else {
@@ -184,11 +142,8 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     const frameIdentity = hasIdentity(stored) ? identityKey(stored) : null;
     const identityMatch = frameIdentity !== null && topHasIdentity &&
       frameIdentity === entry.lastTopIdentity;
-    // The pinned player naming a different episode than the top is conflict.
-    // It opens or maintains a hold; it is never release evidence.
     const identityConflict = frameIdentity !== null && topHasIdentity &&
       frameIdentity !== entry.lastTopIdentity && stored.frameId === entry.videoFrameId;
-    // A short clip carrying the top's identity is a short episode, not an ad.
     const adLike = !identityMatch && (isAdBreak(stored, knownBefore) ||
       (Number.isFinite(duration) && duration > 0 && duration < 60 &&
         Number.isFinite(knownBefore) && knownBefore > duration));
@@ -199,24 +154,14 @@ export function mergeFrame(entry, frame, now = Date.now()) {
     );
     const durationSignal = !adLike && Number.isFinite(knownBefore) &&
       Number.isFinite(duration) && duration > 0 && duration !== knownBefore;
-    // Conflict opens the hold. A new frame with no prior report and no
-    // identity cannot open one: that is a late duplicate or an unrelated frame.
     const opensHold = !holdActive && (identityConflict || (!frameIdentity && prevChanged));
-    // Only a top change pending for video can be released by video evidence.
     const releasesHold = entry.awaitingVideo &&
       (identityMatch || (!frameIdentity && (prevChanged || durationSignal)));
-    // A genuine same-episode replacement advances the pinned timing even
-    // when the old frame lingers and receivedAt ties.
     const sameEpisodeAdvance = !holdActive && !prev && stored.hasVideo && pinned &&
       pinned.hasVideo && pinned.frameId !== stored.frameId && !adLike && !frameIdentity &&
       Number.isFinite(knownBefore) && duration === knownBefore &&
       Number.isFinite(stored.position) && Number.isFinite(pinned.position) &&
       stored.position > pinned.position;
-    // A collapsed read is a new length only with evidence the episode moved:
-    // video confirming a top-first change, or a trusted frame naming the
-    // current top under an identity that has not set the length yet. A
-    // player-first change stays ambiguous and keeps the known length until the
-    // top confirms; that is what the hold is for.
     const collapsed = collapsedDuration(duration, knownBefore);
     const newEpisodeLength = releasesHold ||
       (identityMatch && entry.knownDurationIdentity !== entry.lastTopIdentity);
@@ -227,8 +172,6 @@ export function mergeFrame(entry, frame, now = Date.now()) {
       entry.knownDuration = duration;
       if (identityMatch) entry.knownDurationIdentity = entry.lastTopIdentity;
     } else if (collapsed && identityMatch && duration >= 60) {
-      // Same episode, a much shorter read: keep the known total on the frame
-      // so the card cannot collapse to it.
       stored.duration = knownBefore;
     }
     if (opensHold) {
@@ -251,16 +194,9 @@ export function mergeFrame(entry, frame, now = Date.now()) {
   return entry;
 }
 
-/**
- * Merge a tab's frames into one state.
- * Video truth comes from the newest frame that has a video; every metadata
- * field prefers the top frame, then any frame that actually carries it.
- */
 export function resolveTab(entry, now = Date.now()) {
   if (!entry) return null;
   pruneFrames(entry, now);
-  // One source changed episode and the other has not confirmed it. Publishing
-  // now would join one episode's identity to another episode's timing.
   if (entry.awaitingTop || entry.awaitingVideo) return null;
 
   const frames = [];
@@ -302,7 +238,6 @@ export function resolveTab(entry, now = Date.now()) {
   return resolved;
 }
 
-/** True while the URL is an https Crunchyroll page; used to drop tab state on navigate-away. */
 export function isCrunchyrollPageUrl(raw) {
   if (typeof raw !== "string" || !raw) return false;
   try {
@@ -314,11 +249,6 @@ export function isCrunchyrollPageUrl(raw) {
   }
 }
 
-/**
- * True while a non-top frame URL may contribute state: an https Crunchyroll
- * watch page on the same origin as the tab. Any other subdomain frame is
- * untrusted for card metadata (video truth still merges, metadata does not).
- */
 export function isTrustedFrameUrl(frameUrl, tabUrl) {
   try {
     if (typeof frameUrl !== "string" || typeof tabUrl !== "string") return false;
@@ -333,13 +263,6 @@ export function isTrustedFrameUrl(frameUrl, tabUrl) {
   }
 }
 
-/**
- * Apply a presence-gone report to one tab entry. A tab-scoped gone (pagehide)
- * deletes the whole tab; a frame-scoped gone (SPA URL change, quiet iframe)
- * drops just that frame so a still-playing iframe survives a top-frame URL
- * change. Never bumps updatedAt for a gone frame. Returns "delete" when the
- * caller should drop the tab entry, otherwise the mutated entry.
- */
 export function applyGoneToEntry(entry, frameId, scope = "frame", now = Date.now()) {
   if (!entry) return "delete";
   if (scope === "tab") return "delete";
@@ -353,32 +276,18 @@ export function applyGoneToEntry(entry, frameId, scope = "frame", now = Date.now
   return entry;
 }
 
-/** Null publishes are suppressed this long after boot until state arrives. */
 export const BOOT_SUPPRESS_MS = 60000;
 
-/** A ping with no pong inside this window marks the bridge disconnected. */
 export const PONG_TIMEOUT_MS = 10000;
 
-/**
- * True when a ping is still awaiting its pong past the bounded window: the
- * host is hung and the bridge must be marked disconnected so the normal
- * reconnect path runs. Pure so tests can prove the timeout without timers.
- */
 export function isPongOverdue(lastPingAt, lastPongAt, now = Date.now(), timeoutMs = PONG_TIMEOUT_MS) {
   if (!Number.isFinite(lastPingAt) || lastPingAt <= 0) return false;
   if (Number.isFinite(lastPongAt) && lastPongAt >= lastPingAt) return false;
   return now - lastPingAt >= timeoutMs;
 }
 
-/** Delayed clear for a tab navigation the worker cannot see a URL for. */
 export const NO_URL_CLEAR_DELAY_MS = 1500;
 
-/**
- * True while a tabs.onUpdated signal carries no usable URL but looks like a
- * navigation (loading status or discarded tab). The worker cannot read the
- * URL — it is gated without the tabs permission — so the caller schedules a
- * delayed clear that any arriving presence-state cancels.
- */
 export function isBlindReloadSignal(changeInfo) {
   if (!changeInfo || typeof changeInfo !== "object") return false;
   return changeInfo.status === "loading" || changeInfo.discarded === true;

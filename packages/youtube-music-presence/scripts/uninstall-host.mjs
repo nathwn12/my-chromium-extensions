@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: remove the native messaging host installed by install-host.mjs.
- *
- *   node scripts/uninstall-host.mjs [--check] [--json]
- *
- * --check reports presence without removing anything: exit 0 when the host is
- * already gone, exit 1 when any trace is still present.
- */
 
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';

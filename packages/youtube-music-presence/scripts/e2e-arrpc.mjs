@@ -1,18 +1,4 @@
 #!/usr/bin/env node
-/**
- * End-to-end proof of the arRPC WebSocket path — the web fallback.
- *
- * A real RFC 6455 WebSocket server on 127.0.0.1:6471 plays arRPC. The real
- * native host is spawned with `YTMP_ARRPC_PORTS=6471` and `YTMP_DISCORD_PIPES`
- * pointed at an absent pipe, so the `auto` probe falls back to arRPC without
- * ever touching a Discord desktop that may be running on the machine. The
- * driver sends one hello plus one activity per source and then a clear, and
- * the host opens one WebSocket connection for a Music activity and its clear.
- * This tests the native host internally; the extension itself selects desktop
- * IPC and has no user-facing transport setting.
- *
- *   node scripts/e2e-arrpc.mjs
- */
 
 import { createHash } from "node:crypto";
 import net from "node:net";
@@ -56,7 +42,6 @@ function acceptKey(key) {
   return createHash("sha1").update(key + WS_GUID).digest("base64");
 }
 
-/** One unmasked server frame: FIN set, text or pong. */
 function encodeServerFrame(opcode, payload) {
   const body = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
   const length = body.length;
@@ -77,17 +62,9 @@ function encodeServerFrame(opcode, payload) {
   return Buffer.concat([header, body]);
 }
 
-/**
- * Decoder for masked client frames.
- *
- * shortcut: continuation frames are not reassembled — the client under test
- * sends one text frame per SET_ACTIVITY. Upgrade when a driver sends a
- * payload large enough for the client to fragment.
- */
 class ClientFrameReader {
   #buffer = Buffer.alloc(0);
 
-  /** @param {Buffer} chunk @returns {{opcode: number, text: string|null, payload: Buffer}[]} */
   push(chunk) {
     this.#buffer = Buffer.concat([this.#buffer, chunk]);
     const frames = [];
@@ -137,10 +114,6 @@ function readyFrame() {
   };
 }
 
-/**
- * Accept a real WebSocket upgrade, answer with an arRPC READY, and record every
- * SET_ACTIVITY the host sends together with the connection it arrived on.
- */
 async function startArRpcServer(port, state) {
   const server = net.createServer((socket) => {
     const index = state.connections += 1;

@@ -392,7 +392,7 @@ async function main() {
   );
 
   media.paused = false;
-  media.playbackRate = 1; // the page's own rate for the new source, event not delivered yet
+  media.playbackRate = 1;
   const playFrom = env.stats.ops.length;
   env.fireDoc('play', media);
   await env.settle(3);

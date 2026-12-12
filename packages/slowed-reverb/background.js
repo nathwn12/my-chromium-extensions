@@ -30,11 +30,6 @@ const tabSessionById = new Map();
 const tabSessionDeletedIds = new Set();
 const TAB_SESSION_DELETED_CAP = 100;
 
-/**
- * One ordered queue per tab. Every read and write of a tab's state runs here,
- * one operation at a time and in submission order, so a read that resumes late
- * can never land after a newer write. Shared containers keep their own chain.
- */
 const tabOpQueues = new Map();
 
 function tabQueueKey(tabId) {
@@ -53,7 +48,6 @@ function runTabOp(tabId, task) {
   return run;
 }
 
-/** The tab state version: bumped by every mutation that runs inside the queue. */
 const tabStateVersionById = new Map();
 
 function getTabStateVersion(tabId) {
@@ -135,7 +129,6 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** The stored schema, minus a forget: both bounds null is a live save action. */
 function isValidSectionEntry(entry) {
   if (!isPlainObject(entry)) return false;
   if (typeof entry.videoId !== 'string' || entry.videoId === '') return false;
@@ -159,12 +152,6 @@ function validateSectionImport(entries) {
   return { batch };
 }
 
-/**
- * The destination is merged into and written back, so it has to be clean
- * already: a malformed or duplicated stored entry is refused instead of being
- * sanitized out of the saved list. The list comes back as stored, so fields
- * this path does not know about survive the round trip.
- */
 function readStoredSections(raw) {
   if (raw !== undefined && raw !== null && !isPlainObject(raw)) {
     return { error: 'invalid_destination' };
@@ -182,17 +169,6 @@ function readStoredSections(raw) {
   return { list: sections };
 }
 
-/**
- * Merges saved sections from one local array. All-or-nothing: a single invalid
- * entry, a duplicate id, a malformed saved list, or a merge past the shared
- * SAVED_LIMIT returns an error and leaves storage untouched. A
- * videoId already saved keeps its destination entry and counts as skipped, new
- * ids append in source order, and the write carries every other playerActions
- * field through unchanged.
- *
- * The work rides the same `playerSectionSaveChain` as SAVE_PLAYER_SECTION, so an
- * import and a tab's save can never read-modify-write over each other.
- */
 async function importPlayerSections(entries) {
   const validated = validateSectionImport(entries);
   if (validated.error) {
@@ -241,7 +217,6 @@ async function sha256Hex(text) {
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** A digest of the saved bounds only: the summary never carries song ids. */
 async function canonicalSectionsDigest(sections) {
   const canonical = sections
     .map((entry) => [entry.videoId, entry.startSeconds, entry.endSeconds])
@@ -260,12 +235,6 @@ async function readDevImportText() {
   }
 }
 
-/**
- * Records the outcome where the lead can read it without extension devtools:
- * a hidden attribute on an open YouTube Music document, and the same object in
- * storage for a run that had no eligible tab. Both carry counts and a digest,
- * never ids.
- */
 async function reportDevImport(summary) {
   try {
     await chrome.storage.local.set({ [DEV_IMPORT_SUMMARY_KEY]: summary });
@@ -366,7 +335,6 @@ async function executeDevImport() {
 
 let devImportRun = null;
 
-/** One run per service-worker lifetime; repeated startup events share it. */
 function runDevSectionImport() {
   if (devImportRun === null) devImportRun = executeDevImport().catch(() => null);
   return devImportRun;
@@ -451,19 +419,12 @@ async function getStoredSiteSettings() {
   }
 }
 
-/**
- * One queue for the persistent settings containers. Each task reads the
- * freshest container, so a delayed read cannot overwrite a later accepted
- * write or drop another host's key. A failed write settles the queue without
- * rejecting the next one.
- */
 function serializeSettingsWrite(task) {
   const result = settingsWriteChain.then(task);
   settingsWriteChain = result.catch(() => {});
   return result;
 }
 
-/** Refuse a corrupt container instead of silently losing the write. */
 async function readWritableContainer(key) {
   const stored = await chrome.storage.local.get({ [key]: {} });
   const raw = stored ? stored[key] : undefined;
@@ -618,13 +579,6 @@ const TAB_PUSH_BUILD_ATTEMPTS = 3;
 const pendingTabPushByKey = new Map();
 const correctionEntryByKey = new Map();
 
-/**
- * Reads one consistent tab payload inside the tab queue. Each attempt stamps
- * the tab version and the one site version, reads, then re-validates the
- * stamp and the current site at emit time. A mismatch discards the payload:
- * the bounded loop rebuilds, and an exhausted call returns matched:false so
- * the caller queues exactly one follow-up instead of sending stale.
- */
 async function buildTabStateInQueue(tabId, maxAttempts = TAB_PUSH_BUILD_ATTEMPTS) {
   let lastPayload = null;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -656,12 +610,6 @@ async function buildTabStateInQueue(tabId, maxAttempts = TAB_PUSH_BUILD_ATTEMPTS
   return { payload: lastPayload, matched: false };
 }
 
-/**
- * The single follow-up path. A stale build asks for one correction; while a
- * correction runs, further requests only mark it to run once more. Every
- * waiter resolves with the last result, so stale is never terminal and no
- * awaiter hangs.
- */
 function schedulePushCorrection(tabId) {
   const key = tabQueueKey(tabId);
   const existing = correctionEntryByKey.get(key);
@@ -693,7 +641,6 @@ function schedulePushCorrection(tabId) {
   return promise;
 }
 
-/** Coalesce event-driven pushes that are still waiting in the queue. */
 function requestTabPush(tabId) {
   const key = tabQueueKey(tabId);
   const existing = pendingTabPushByKey.get(key);

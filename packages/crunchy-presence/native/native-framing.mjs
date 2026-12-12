@@ -1,11 +1,3 @@
-/**
- * Chrome native-messaging framing: `uint32LE length | UTF-8 JSON`.
- *
- * Chrome writes whole frames but a pipe read can split one anywhere; the
- * decoder therefore buffers until a complete frame is present. A frame larger
- * than 1 MiB is refused rather than allocated — Chrome disconnects a host that
- * sends more than that, and a corrupt length must not become a memory bug.
- */
 
 export const MAX_FRAME_BYTES = 1024 * 1024;
 
@@ -19,7 +11,6 @@ export class FramingError extends Error {
   }
 }
 
-/** Encode one message as a length-prefixed frame. */
 export function encodeMessage(message) {
   let json;
   try {
@@ -43,7 +34,6 @@ export function encodeMessage(message) {
   return frame;
 }
 
-/** A stateful decoder: push any chunk shape, get every message it completed. */
 export function createDecoder({ maxBytes = MAX_FRAME_BYTES } = {}) {
   if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
     throw new TypeError("maxBytes must be a positive integer");
@@ -52,7 +42,6 @@ export function createDecoder({ maxBytes = MAX_FRAME_BYTES } = {}) {
   let pending = Buffer.alloc(0);
 
   return {
-    /** @param {Uint8Array} chunk @returns {unknown[]} complete messages */
     push(chunk) {
       if (!(chunk instanceof Uint8Array)) {
         throw new TypeError("chunk must be a Uint8Array");
@@ -89,12 +78,10 @@ export function createDecoder({ maxBytes = MAX_FRAME_BYTES } = {}) {
       return messages;
     },
 
-    /** Bytes held for a frame that has not fully arrived. */
     get pendingBytes() {
       return pending.length;
     },
 
-    /** Drop buffered bytes, e.g. after a framing error ends the session. */
     reset() {
       pending = Buffer.alloc(0);
     },

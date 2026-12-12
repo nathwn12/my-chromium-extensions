@@ -1,5 +1,3 @@
-/* YouTube Music Presence options: package identity + the status/code layout
-   the kit has no primitive for. Everything else comes from ui-kit. */
 :root {
   --accent: light-dark(#a03a4a, #e08c9c);
 }

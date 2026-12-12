@@ -30,7 +30,6 @@ function musicState(overrides = {}) {
   };
 }
 
-/** Every key in the payload, nested objects and arrays included. */
 function allKeys(value, out = []) {
   if (Array.isArray(value)) {
     for (const item of value) allKeys(item, out);
@@ -47,7 +46,6 @@ function allKeys(value, out = []) {
 
 const linkKeys = (activity) => allKeys(activity).filter((key) => key.endsWith("_url"));
 
-/** The complete activity key set; anything else on the payload is a defect. */
 const ACTIVITY_KEYS = [
   "assets",
   "buttons",
@@ -659,7 +657,6 @@ test("timestamps clamp the position into the duration", () => {
   assert.equal(inside.timestamps.start, NOW_SECONDS - 150);
   assert.equal(inside.timestamps.end, NOW_SECONDS - 150 + 200);
 
-  /** A position past the end is the repeat boundary, never an expired pair. */
   const past = buildActivity("youtube-music", musicState({ position: 700 }), NOW);
   assert.equal(past.timestamps.start, NOW_SECONDS);
   assert.equal(past.timestamps.end, NOW_SECONDS + 200);
@@ -742,7 +739,7 @@ test("a future stamp is not a different payload from no stamp at all", () => {
 
 test("the span covers the wall time left at 0.70x, 1x and 1.30x", () => {
   for (const [rate, bias, span] of [[0.7, 375, 292], [1, 0, 207], [1.3, -375, 162]]) {
-    const anchor = SAMPLE_AT + 123 + bias; // the worker's biased sample instant
+    const anchor = SAMPLE_AT + 123 + bias;
     const state = musicState({ position: 10, duration: 207, playbackRate: rate, at: anchor });
     const activity = buildActivity(state, anchor);
     assert.equal(
@@ -758,7 +755,6 @@ test("the elapsed reference follows the media position at every rate", () => {
     const anchor = SAMPLE_AT + 123 + bias;
     const state = musicState({ position: 10, duration: 207, playbackRate: rate, at: anchor });
     const activity = buildActivity(state, anchor);
-    /** The worker's rate bias is not a player event; measure from the sample. */
     const elapsed = Math.floor((anchor - bias) / 1000) - activity.timestamps.start;
     assert.equal(elapsed, 10, `elapsed tracks the sampled position at ${rate}x, not wall time`);
   }
@@ -808,7 +804,7 @@ test("clampText collapses whitespace, rejects short text and caps length", () =>
 
 test("a slowed track re-anchors elapsed on the player event, not the biased wall estimate", () => {
   const eventAt = SAMPLE_AT + 800;
-  const bias = 375; // half the worker's 2500 ms rate interval at 0.70x
+  const bias = 375;
   const state = musicState({
     position: 10,
     duration: 207,

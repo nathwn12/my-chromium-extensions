@@ -1,6 +1,3 @@
-/**
- * Popup controller. Reads status from the worker, toggles `enabled`.
- */
 
 import { DEFAULT_CLIENT_ID, resolveClientId } from "./config.js";
 import { presentStatus } from "./bridge-status.js";

@@ -1,9 +1,4 @@
 'use strict';
-// DELAYED STALE RECEIPT — production request path.
-// Drives the real content-script.js: real sync -> real scheduleActivationRetry
-// -> real postToPage -> real sendHookControl -> real applyHookStatus. Only the
-// worker transport (chrome.runtime.sendMessage) is stubbed so replies can be
-// resolved out of order, which is what a delayed worker/scripting reply does.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -57,8 +52,6 @@ async function loadEnabledContent() {
               deferred.push({ action: msg.action, msg: clone(msg), resolve });
             });
           }
-          // No MAIN-world injection here: keeps the load-time control sequence
-          // to the activation retry's START then SET_GAIN only.
           if (msg && msg.type === 'INJECT_PAGE_HOOK') {
             return { ok: false, error: 'test: injection suppressed' };
           }
@@ -107,11 +100,8 @@ test('production path: delayed stale START reply cannot reassert over newer SET_
     'activation retry issued real START then SET_GAIN control requests',
   );
 
-  // Newer request (setGain) confirms the current target has no attached source.
   h.deferred[1].resolve(clone(noSource));
   await sleep(20);
-  // Older START reply arrives late, carrying a processing receipt from the
-  // previous target/session.
   h.deferred[0].resolve(clone(oldProcessing));
   await sleep(20);
 
@@ -127,10 +117,8 @@ test('normal ordering keeps the latest receipt and preserves a valid current one
   const h = await loadEnabledContent();
   assert.deepEqual(h.deferred.map((d) => d.action), ['start', 'setGain']);
 
-  // Older START reply arrives first with a real processing receipt.
   h.deferred[0].resolve(clone(oldProcessing));
   await sleep(20);
-  // Newer SET_GAIN reply confirms no attached source.
   h.deferred[1].resolve(clone(noSource));
   await sleep(20);
 
@@ -144,12 +132,10 @@ test('stale not-alive reply cannot drop a newer valid receipt or trigger resync'
   const h = await loadEnabledContent();
   assert.deepEqual(h.deferred.map((d) => d.action), ['start', 'setGain']);
 
-  // Newer SET_GAIN reply confirms the hook is alive on the current target.
   h.deferred[1].resolve(clone(noSource));
   await sleep(20);
   const before = h.deferred.length;
 
-  // Older START reply arrives late claiming the hook is not alive.
   h.deferred[0].resolve({ ok: false, alive: false, active: false, error: 'gone' });
   await sleep(20);
 
@@ -190,7 +176,6 @@ test('late success before a restarted session receipt cannot restore processing'
   await sleep(60);
   assert.ok(h.deferred.length > beforeRestart, 'restart issued fresh control requests');
 
-  // The previous session's delayed START reply lands before any new receipt.
   h.deferred[0].resolve(clone(oldProcessing));
   await sleep(20);
 
@@ -201,7 +186,6 @@ test('late success before a restarted session receipt cannot restore processing'
 
 test('late failure after restart cannot drive a spurious retry', async () => {
   const h = await loadEnabledContent();
-  // A current receipt makes the old failure's "was alive" path reachable.
   h.deferred[1].resolve(clone(noSource));
   await sleep(20);
   await h.sendMessage({ type: 'TOGGLE_CHANGED', siteKey: 'example.com', excluded: true });
@@ -248,8 +232,6 @@ test('boundary: teardown STOP reply cannot restore processing on excluded frame'
     'STOP is the newest request at the teardown boundary',
   );
 
-  // STOP's seq equals appliedStatusSeq at teardown. Its reply must still be
-  // invalidated, or it repaints an excluded frame as alive and processing.
   h.deferred[2].resolve(clone(oldProcessing));
   await sleep(20);
 
@@ -266,7 +248,6 @@ test('boundary: newest pre-reinject reply cannot restore processing on new sessi
   await sleep(60);
   assert.ok(h.deferred.length > oldCount, 'new session issued its own requests');
 
-  // The last request of the old session has the seq sealed at reinject.
   h.deferred[oldCount - 1].resolve(clone(oldProcessing));
   await sleep(20);
 

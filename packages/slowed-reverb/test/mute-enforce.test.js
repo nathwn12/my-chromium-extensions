@@ -688,7 +688,7 @@ async function main() {
 
   const rateCorrectionsAtStart = rateCorrections;
   const DRIVE_MS = 20;
-  const DRIVE_STEPS = 300; // 300 x 20 ms = 6 s simulated
+  const DRIVE_STEPS = 300;
   for (let i = 0; i < DRIVE_STEPS; i++) {
     env.advance(DRIVE_MS);
     rateMedia.muted = false;

@@ -1,9 +1,4 @@
 'use strict';
-// Item-boundary detection on a scroll feed: TikTok reuses one <video> and never
-// changes its MediaSource blob URL, so the only available signals are a rewind
-// to ~0 s after progress, an emptied element, and a src attribute change. Each
-// must mint exactly one reset-program for the new item.
-// Silent: page-hook.js runs in a VM, no browser, no audio device, no playback.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
