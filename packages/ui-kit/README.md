@@ -59,7 +59,10 @@ the popup or the main UI.
 
 ## Add a new extension
 
-1. Create `packages/<name>/ui-kit/` and link both sheets as above.
+1. Run `bun scripts/new-extension.mjs <kebab-name> --title "<Title>"` to scaffold the
+   package: manifest, popup, options, background, content script, vendored kit
+   CSS, placeholder icons, and a manifest test. Or create `packages/<name>/ui-kit/`
+   by hand and link both sheets as above.
 2. Set your `--accent` from the map in `signature.md`.
 3. Run `node scripts/ui-kit-sync.mjs` and `node scripts/ui-kit-check.mjs`.
 4. Run `node --test packages/ui-kit/settings-cog.test.mjs`.
