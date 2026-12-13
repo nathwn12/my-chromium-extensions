@@ -259,7 +259,10 @@ const predicates = {
     if (typeof ci !== "string" || !ci.includes(`${WDR}:`)) return false;
     const job = ci.slice(ci.indexOf(`${WDR}:`));
     return (
-      /run:\s*(npm|bun run) test/.test(job) &&
+      (/run:\s*(npm|bun run) test/.test(job) ||
+        // Parallel root-gate: the same five suites via bun run --filter.
+        /bun run --filter\s+\S+\s+test/.test(job) ||
+        /bun run --parallel/.test(job)) &&
       !/continue-on-error:\s*true/.test(job) &&
       !/if:\s*false/.test(job)
     );
