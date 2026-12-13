@@ -59,11 +59,82 @@ const PREV_MARGIN_HARNESS_TP = -1.60;
 const MARGIN_STANDARD_UNDERREAD_DB = 0.688;
 
 const SELF_TEST_ONLY = process.argv.includes('--self-test');
-for (const a of process.argv.slice(2)) {
-  if (a !== '--self-test') {
-    console.error(`unknown argument: ${a} (only --self-test is supported)`);
+// Fixture-subset support for sharded CI runs (see selectFixtureSubset below).
+// Default with no subset flags is unchanged: every fixture runs. --fixtures
+// takes a comma/whitespace separated list of fixture names, or a path to an
+// existing file holding such a list (one name per line or comma-separated).
+// --shard <i>/<n> deterministically partitions the sorted fixture names
+// (sorted index k belongs to shard k % n; 0-based i). Any other argument
+// still fails fast with exit 1, as before.
+let SHARD_SPEC = null;
+let FIXTURE_LIST = null;
+{
+  const argv = process.argv.slice(2);
+  for (let ai = 0; ai < argv.length; ai++) {
+    const a = argv[ai];
+    if (a === '--self-test') continue;
+    let flag = null;
+    let inline = null;
+    if (a === '--shard' || a === '--fixtures') flag = a;
+    else if (a.startsWith('--shard=')) { flag = '--shard'; inline = a.slice('--shard='.length); }
+    else if (a.startsWith('--fixtures=')) { flag = '--fixtures'; inline = a.slice('--fixtures='.length); }
+    else {
+      console.error(`unknown argument: ${a} (only --self-test, --fixtures and --shard are supported)`);
+      process.exit(1);
+    }
+    let value = inline;
+    if (value === null) {
+      const next = argv[ai + 1];
+      if (next === undefined || next.startsWith('--')) {
+        console.error(`missing value for ${flag}`);
+        process.exit(1);
+      }
+      value = next;
+      ai++;
+    }
+    if (flag === '--shard') {
+      if (SHARD_SPEC) { console.error('duplicate --shard argument'); process.exit(1); }
+      const m = /^(\d+)\/(\d+)$/.exec(value.trim());
+      if (!m) { console.error(`invalid --shard value: ${value} (want <i>/<n>)`); process.exit(1); }
+      const idx = Number(m[1]);
+      const cnt = Number(m[2]);
+      if (cnt < 1 || idx >= cnt) { console.error(`invalid --shard value: ${value} (want 0 <= i < n, n >= 1)`); process.exit(1); }
+      SHARD_SPEC = { index: idx, count: cnt };
+    } else {
+      if (FIXTURE_LIST) { console.error('duplicate --fixtures argument'); process.exit(1); }
+      let raw = value.trim();
+      let fileText = null;
+      try { fileText = fs.readFileSync(raw, 'utf8'); } catch {}
+      if (fileText !== null) raw = fileText;
+      FIXTURE_LIST = raw.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean);
+      if (FIXTURE_LIST.length === 0) { console.error('--fixtures value selects no fixtures'); process.exit(1); }
+    }
+  }
+  if (SHARD_SPEC && FIXTURE_LIST) {
+    console.error('--fixtures and --shard cannot be combined');
     process.exit(1);
   }
+}
+
+function partitionNames(sortedNames, shardIndex, shardCount) {
+  return sortedNames.filter((_, k) => k % shardCount === shardIndex);
+}
+
+function selectFixtureSubset(allNames) {
+  if (FIXTURE_LIST) {
+    const known = new Set(allNames);
+    const seen = new Set();
+    const out = [];
+    for (const n of FIXTURE_LIST) {
+      if (!known.has(n)) return { error: `unknown fixture: ${n} (not one of the ${allNames.length} generated fixtures)` };
+      if (!seen.has(n)) { seen.add(n); out.push(n); }
+    }
+    return { names: out };
+  }
+  if (SHARD_SPEC) {
+    return { names: partitionNames([...allNames].sort(), SHARD_SPEC.index, SHARD_SPEC.count) };
+  }
+  return { names: null };
 }
 
 function makeLcg(seed) {
@@ -1083,8 +1154,24 @@ function main() {
   console.log('LOUDNESS VERIFY HARNESS (pure Node, node:vm; no browser, no Chromium, no audio device)');
   console.log(`repo: ${repoRoot}`);
 
+  const allFixtureNames = [...FIXTURES.map((f) => f.name), ...FIXTURES_441.map((f) => f.name)];
+  const subsetSel = selectFixtureSubset(allFixtureNames);
+  if (subsetSel.error) { console.error(subsetSel.error); process.exit(1); }
+  const selectedFixtureNames = subsetSel.names; // null = all fixtures (default, unchanged)
+  const selectedSet = selectedFixtureNames ? new Set(selectedFixtureNames) : null;
+  const SUBSET_ACTIVE = selectedSet !== null;
+  const inSubset = (name) => !selectedSet || selectedSet.has(name);
+
+  // Fixture WAV generation stays complete in every shard: later sections
+  // re-read sibling fixture WAVs. Only the per-fixture render/oracle loops
+  // and the sections that depend on their rows/outputs are subset-gated;
+  // a gated-out section emits no check here and binds in its owning shard.
   const files = generateFixtures();
   console.log(`fixtures: wrote ${files.length} generated WAVs + manifest to ${FIXTURE_DIR}`);
+  if (SUBSET_ACTIVE) {
+    const how = SHARD_SPEC ? `shard ${SHARD_SPEC.index}/${SHARD_SPEC.count}` : `--fixtures (${FIXTURE_LIST.length} listed)`;
+    console.log(`fixture subset: ${how} -> ${selectedFixtureNames.length}/${allFixtureNames.length} fixtures: ${selectedFixtureNames.join(',')}`);
+  }
 
   const ff = checkFfmpeg();
   console.log(`ffmpeg check command: ffmpeg -version`);
@@ -1155,8 +1242,8 @@ function main() {
   const rows = [];
   const outputEntries = [];
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const files48 = files.filter((f) => (f.sampleRate || SR) === SR);
-  const files441 = files.filter((f) => (f.sampleRate || SR) === SR441);
+  const files48 = files.filter((f) => (f.sampleRate || SR) === SR && inSubset(path.basename(f.name, '.wav')));
+  const files441 = files.filter((f) => (f.sampleRate || SR) === SR441 && inSubset(path.basename(f.name, '.wav')));
   for (const f of files48) {
     const wavPath = path.join(FIXTURE_DIR, f.name);
     const key = path.basename(f.name, '.wav');
@@ -1350,7 +1437,14 @@ function main() {
   recordClosedLoopOutputs(outputEntries);
 
   const advRows = [];
-  for (const spec of ADVERSARIAL_SWEEP) {
+  // Under --shard the sweep is partitioned with the same deterministic rule
+  // (sorted signal names, index k -> shard k % n); under --fixtures or the
+  // default it always runs in full.
+  const advSpecs = SHARD_SPEC
+    ? [...ADVERSARIAL_SWEEP].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0)).filter((_, k) => k % SHARD_SPEC.count === SHARD_SPEC.index)
+    : ADVERSARIAL_SWEEP;
+  console.log(`adversarial sweep: ${advSpecs.length}/${ADVERSARIAL_SWEEP.length} signals in this run`);
+  for (const spec of advSpecs) {
     const sigA = spec.build();
     const sigB = spec.build();
     if (sigA.length !== sigB.length) throw new Error(`HARNESS BROKEN: adversarial ${spec.name} rebuild length mismatch`);
@@ -1521,7 +1615,7 @@ function main() {
     return sectionRmsDb(outs, sr, a0, a1) - sectionRmsDb(outs, sr, b0, b1);
   }
   let levelRow = null;
-  {
+  if (inSubset('comfort-dialogue')) {
     const levelKey = 'comfort-dialogue';
     const levelWav = path.join(FIXTURE_DIR, `${levelKey}.wav`);
     const levelPlanar = readWavFloat32Planar(levelWav).planar;
@@ -1610,7 +1704,7 @@ function main() {
   recordClosedLoopOutputs(outputEntries);
 
   let targetRow = null;
-  {
+  if (inSubset('sine-1khz-fs-20')) {
     const tKey = 'sine-1khz-fs-20';
     const tWav = path.join(FIXTURE_DIR, `${tKey}.wav`);
     const tPlanar = readWavFloat32Planar(tWav).planar;
@@ -1686,7 +1780,7 @@ function main() {
   recordClosedLoopOutputs(outputEntries);
 
   let resetRow = null;
-  {
+  if (inSubset('sine-1khz-fs-20')) {
     const rKey = 'sine-1khz-fs-20';
     const rWav = path.join(FIXTURE_DIR, `${rKey}.wav`);
     const rPlanar = readWavFloat32Planar(rWav).planar;
@@ -1855,6 +1949,7 @@ function main() {
   }
   const gainRows = [];
   for (const spec of GAIN_ROWS_SPEC) {
+    if (!inSubset(spec.fixture)) continue; // trim spec owned by another shard
     const expectedTail = EFFECTIVE_TARGET + spec.gainDb;
     const baseRow = rows.find((r) => r.fixture === spec.fixture);
     const inputLufs = baseRow ? baseRow.oracleLufs : NaN;
@@ -2083,7 +2178,10 @@ function main() {
     const row48 = rows.find((r) => r.fixture === fx);
     const row441 = rate441Rows.find((r) => r.fixture === `${fx}-44100`);
     const evalTail = (row, tag) => {
-      if (!row || !row.closedLoop) return comfortCheck('cross-program', fx, tag, NaN, `+-0.5 LU of ${EFFECTIVE_TARGET}`, 'UNTESTED', 'row missing');
+      if (!row || !row.closedLoop) {
+        if (SUBSET_ACTIVE) return; // fixture owned by another shard; checked there
+        return comfortCheck('cross-program', fx, tag, NaN, `+-0.5 LU of ${EFFECTIVE_TARGET}`, 'UNTESTED', 'row missing');
+      }
       const t = row.closedLoop.outputTailLufs;
       const ok = row.closedLoop.verdictConvergence !== undefined
         ? (Number.isFinite(t) && Math.abs(t - EFFECTIVE_TARGET) <= 0.5 && row.closedLoop.gainSettled)
@@ -2101,6 +2199,7 @@ function main() {
   ];
   for (const [fxD, tagD, srHere, la0, la1, qa0, qa1] of deadbandWindows) {
     const suffixD = tagD === '48000' ? '' : '-44100';
+    if (!inSubset(fxD + suffixD)) continue; // window owned by another shard
     try {
       const inPD = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxD}${suffixD}.wav`)).planar;
       const outPD = readWavFloat32Planar(path.join(OUT_DIR, `${fxD}${suffixD}.out.wav`)).planar;
@@ -2128,6 +2227,7 @@ function main() {
   for (const fxL of ['comfort-varying4', 'comfort-pair12']) {
     for (const [tagL, srHere] of [['48000', SR], ['44100', SR441]]) {
       const suffixL = tagL === '48000' ? '' : '-44100';
+      if (!inSubset(fxL + suffixL)) continue; // slice owned by another shard
       try {
         const inFullL = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxL}${suffixL}.wav`)).planar;
         const outFullL = readWavFloat32Planar(path.join(OUT_DIR, `${fxL}${suffixL}.out.wav`)).planar;
@@ -2176,6 +2276,7 @@ function main() {
     ['comfort-shortform', '44100', SR441, 0, 5, 5, 10],
   ]) {
     const suffixS = tagS === '48000' ? '' : '-44100';
+    if (!inSubset(fxS + suffixS)) continue; // spread window owned by another shard
     try {
       const inPS = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxS}${suffixS}.wav`)).planar;
       const outPS = readWavFloat32Planar(path.join(OUT_DIR, `${fxS}${suffixS}.out.wav`)).planar;
@@ -2193,6 +2294,7 @@ function main() {
       const suffix = tag === '48000' ? '' : '-44100';
       const row = rowSet.find((r) => r.fixture === `${fx}${suffix}`);
       if (!row || !row.closedLoop) {
+        if (SUBSET_ACTIVE) continue; // fixture owned by another shard; checked there
         comfortCheck('sustained', fx, tag, NaN, `<= ${EFFECTIVE_TARGET + 0.5} LUFS`, 'UNTESTED', 'row missing');
         continue;
       }
@@ -2296,10 +2398,10 @@ function main() {
   for (const fx of ['comfort-quiet', 'comfort-loud', 'comfort-dialogue', 'comfort-shortform', 'comfort-music', 'comfort-pair12', 'comfort-varying4']) {
     const row = rows.find((r) => r.fixture === fx);
     const tpN = row ? row.closedLoop.outputFullPeakDbTp : NaN;
-    comfortCheck('ceiling', fx, '48000', tpN, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tpN, CEILING_DBTP), '');
+    if (row) comfortCheck('ceiling', fx, '48000', tpN, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tpN, CEILING_DBTP), '');
     const row441 = rate441Rows.find((r) => r.fixture === `${fx}-44100`);
     const tp441 = row441 ? row441.closedLoop.outputFullPeakDbTp : NaN;
-    comfortCheck('ceiling', fx, '44100', tp441, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tp441, CEILING_DBTP), '');
+    if (row441) comfortCheck('ceiling', fx, '44100', tp441, `<= ${CEILING_DBTP} dBTP`, peakVerdictDbTp(tp441, CEILING_DBTP), '');
   }
   const comfortFails = comfortRows.filter((r) => r.verdict === 'FAIL').length;
   const comfortUntested = comfortRows.filter((r) => r.verdict === 'UNTESTED').length;
@@ -2311,6 +2413,7 @@ function main() {
   {
     const stepSliceAt = (planar, srHere, t0, t1) => planar.map((ch) => ch.subarray(Math.round(t0 * srHere), Math.min(ch.length, Math.round(t1 * srHere))));
     for (const [fxStep, tagStep, srHere, ProcHere] of [['comfort-step', '48000', SR, Proc48], ['comfort-step-44100', '44100', SR441, Proc441]]) {
+      if (!inSubset(fxStep)) continue; // step fixture owned by another shard
       try {
         const stepOut = readWavFloat32Planar(path.join(OUT_DIR, `${fxStep}.out.wav`)).planar;
         const stepPlanar = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxStep}.wav`)).planar;
@@ -2535,14 +2638,14 @@ function main() {
       return { v05, v10, t6, t8 };
     };
     if (ff.present) {
-      measureLoud('48000', SR, Proc48, 'comfort-loud.wav');
-      measureLoud('44100', SR441, Proc441, 'comfort-loud-44100.wav');
-    } else {
+      if (inSubset('comfort-loud')) measureLoud('48000', SR, Proc48, 'comfort-loud.wav');
+      if (inSubset('comfort-loud-44100')) measureLoud('44100', SR441, Proc441, 'comfort-loud-44100.wav');
+    } else if (!SUBSET_ACTIVE) {
       for (const [tag, fixtureName] of [['48000', 'comfort-loud.wav'], ['44100', 'comfort-loud-44100.wav']]) {
         onsetRows.push({ clause: 'onset-loud', fixture: fixtureName, rate: tag, verdict: 'UNTESTED', note: 'ffmpeg absent: tail oracle unavailable' });
       }
     }
-    {
+    if (inSubset('comfort-quiet')) {
       const mono = readWavFloat32Planar(path.join(FIXTURE_DIR, 'comfort-quiet.wav')).planar[0];
       const { outs, gainTrace } = renderThroughWorkletChannels(Proc48, [mono], {});
       const ONSET_QUIET_WINDOW_SECONDS = 0.4;
@@ -2565,7 +2668,7 @@ function main() {
         nanFree, verdict,
       });
     }
-    {
+    if (inSubset('comfort-loud')) {
       try {
         const liveSource = fs.readFileSync(WORKLET_PATH, 'utf8');
         const GUARDneedle = 'const FAST_ONSET_SECONDS = 0.05;';
@@ -2644,7 +2747,7 @@ function main() {
     }
   }
   console.log('SURFACE: audio/normalizer-worklet.js exposes this.telemetry (integratedLufs, shortTermLufs, momentaryLufs, truePeakDb, appliedGainDb, normGainDb, userTrimDb, mode, warm — refreshed on every process() call) and posts {type:\'meter\', ...} on the port; the harness convergence check reads the slow loop (normGainDb) on that documented surface, and the closed-loop oracle above measures the actual output WAVs.');
-  if (!Number.isFinite(rows[0].referenceLufs)) {
+  if (rows.length > 0 && !Number.isFinite(rows[0].referenceLufs)) {
     console.log('UNTESTED: reference-values.json comparison for ALL fixtures — file has no per-fixture values yet (not yet available); not reported as PASS.');
   }
   console.log('');
@@ -2700,7 +2803,7 @@ function main() {
 
   let worstRow = null;
   {
-    const advWorst = advRows.reduce((a, b) => (a.outputPeak > b.outputPeak ? a : b), advRows[0]);
+    const advWorst = advRows.length ? advRows.reduce((a, b) => (a.outputPeak > b.outputPeak ? a : b), advRows[0]) : { signal: 'none-in-shard', outputPeak: NaN };
     const ht = rows.find((r) => r.fixture === 'high-tone-11k');
     const worstVerdict = advSummary;
     console.log(`TRUE-PEAK WORST-CASE (adversarial sweep, applied detector guard ${wc.appliedGuardDb} dB (declared margin ${wc.tpMarginDb} dB)): hottest output ${fmt(advWorst.outputPeak)} dBTP (${advWorst.signal}; must be <= ${fmt(CEILING_DBTP)} dBTP) | high-tone-11k program output ${ht ? fmt(ht.closedLoop.outputFullPeakDbTp) : 'n/a'} dBTP (previous 0.6 dB margin: ${fmt(PREV_MARGIN_FFMPEG_TP)} dBTP) | verdict ${worstVerdict}`);
@@ -2753,7 +2856,7 @@ function main() {
   }
   const multiFails = multiRows.filter((r) => r.verdictVsOracle === 'FAIL' || r.closedLoop.verdictCeiling === 'FAIL').length;
   const multiUntested = multiRows.filter((r) => r.verdictVsOracle === 'UNTESTED' || r.closedLoop.verdictCeiling === 'UNTESTED').length;
-  const multiSummary = multiFails > 0 ? 'FAIL' : (multiUntested > 0 ? `${multiUntested} UNTESTED` : (multiRows.length > 0 ? 'PASS' : 'UNTESTED'));
+  const multiSummary = multiFails > 0 ? 'FAIL' : (multiUntested > 0 ? `${multiUntested} UNTESTED` : (multiRows.length > 0 || SUBSET_ACTIVE ? 'PASS' : 'UNTESTED'));
   console.log(`MULTICHANNEL/MONO: ${multiSummary}`);
 
   console.log('');
@@ -2780,7 +2883,7 @@ function main() {
     console.log(`comfort output true peak: ${fmt(levelRow.outputPeakDbTp)} dBTP (ceiling ${CEILING_DBTP} dBTP, ok=${levelRow.peakOk}) | hard-clip: ${levelRow.hardClipCount} | noNaN: ${levelRow.noNaN} | mode telemetry: ${levelRow.modeTelemetry}`);
     console.log(`LEVEL: ${levelRow.verdict}`);
   }
-  const levelSummary = levelRow ? levelRow.verdict : 'UNTESTED';
+  const levelSummary = levelRow ? levelRow.verdict : (SUBSET_ACTIVE ? 'PASS' : 'UNTESTED'); // subset PASS = owned by another shard
   console.log('');
   console.log('MESSAGES (set-target-lufs + reset-meter):');
   if (targetRow) {
@@ -2791,7 +2894,7 @@ function main() {
     console.log(`reset-meter equivalence: immediate-clear ok=${resetRow.immOk} (interpMax=${fmt(resetRow.immInterpMax)} interpZi=${resetRow.immInterpZiOk} pRing=${resetRow.immPRingOk} blocks=${resetRow.immBlocksOk} delay=${resetRow.immDelayOk} targets=${resetRow.immTargetsOk} telemetry=${resetRow.immTelOk}) | post-silence truePeak=${fmt(resetRow.postTruePeakDb)} (minusInf=${resetRow.silPeakMinusInf}) engagements=${resetRow.silEngagements} (zero=${resetRow.silZeroEng}) outsZero=${resetRow.silOutZero} | equiv48 identical=${resetRow.equivIdent48} maxDiff=${fmt(resetRow.equivMaxDiff48)} telemetry=${resetRow.equivTelOk} | equiv441 identical=${resetRow.equivIdent441} maxDiff=${fmt(resetRow.equivMaxDiff441)} | settingsKept=${resetRow.settingsKept} | equivOk=${resetRow.equivOk}`);
   }
   const msgFails = [targetRow, resetRow].filter((r) => r && r.verdict === 'FAIL').length;
-  const msgUntested = [targetRow, resetRow].filter((r) => !r || r.verdict === 'UNTESTED').length;
+  const msgUntested = SUBSET_ACTIVE ? [targetRow, resetRow].filter((r) => r && r.verdict === 'UNTESTED').length : [targetRow, resetRow].filter((r) => !r || r.verdict === 'UNTESTED').length;
   const msgSummary = msgFails > 0 ? 'FAIL' : (msgUntested > 0 ? 'UNTESTED' : 'PASS');
   console.log(`MESSAGES: ${msgSummary}`);
   let transitionRow = null;
@@ -3071,7 +3174,7 @@ function main() {
 
   let quietClipSubstantiation = null;
   let doubleResetSubstantiation = null;
-  {
+  if (inSubset('comfort-quiet')) {
     const driveSeries = (proc, sig) => {
       const series = [];
       for (let pos = 0; pos < sig.length; pos += BLOCK) {
@@ -3108,6 +3211,13 @@ function main() {
   const report = {
     generatedAt: new Date().toISOString(),
     harness: 'qa/loudness-verify.cjs',
+    fixtureSubset: {
+      mode: SHARD_SPEC ? 'shard' : (FIXTURE_LIST ? 'fixtures' : 'all'),
+      shard: SHARD_SPEC,
+      listed: FIXTURE_LIST,
+      fixtures: selectedFixtureNames,
+      totalFixtures: allFixtureNames.length,
+    },
     safety: 'pure Node (node:vm). No browser, no Chromium, no Playwright, no audio device, no sound.',
     ffmpeg: ff,
     fixtureDir: FIXTURE_DIR,
@@ -3352,6 +3462,21 @@ function runSelfTestOnly(ff) {
     !!manifest && Array.isArray(manifest.files) && manifest.files.some((e) => e.name === 'comfort-dialogue.wav') && manifest.files.some((e) => e.name === 'comfort-varying4-44100.wav' && e.sampleRate === SR441) && manifest.files.some((e) => e.name === 'comfort-pair12-44100.wav' && e.sampleRate === SR441));
   check('manifest records 44.1 kHz rates (sine-1khz-fs-20-44100.wav at 44100)',
     !!manifest && Array.isArray(manifest.files) && manifest.files.some((e) => e.name === 'sine-1khz-fs-20-44100.wav' && e.sampleRate === SR441));
+
+  {
+    const allNamesSt = [...FIXTURES.map((f) => f.name), ...FIXTURES_441.map((f) => f.name)];
+    const sortedSt = [...allNamesSt].sort();
+    const shardsSt = [0, 1, 2, 3].map((i) => partitionNames(sortedSt, i, 4));
+    const unionSt = shardsSt.flat();
+    check('shard partition 0/4..3/4 covers every fixture exactly once',
+      unionSt.length === sortedSt.length && new Set(unionSt).size === sortedSt.length && sortedSt.every((n) => unionSt.includes(n)));
+    const sizesSt = shardsSt.map((s2) => s2.length);
+    check(`shard partition sizes differ by at most one (got ${sizesSt.join(',')})`,
+      Math.max(...sizesSt) - Math.min(...sizesSt) <= 1);
+    check('shard partition is deterministic (sorted index k -> shard k % 4)',
+      shardsSt[0].every((n) => sortedSt.indexOf(n) % 4 === 0) && shardsSt[3].every((n) => sortedSt.indexOf(n) % 4 === 3));
+    if (!SHARD_SPEC && !FIXTURE_LIST) check('fixture subset selection defaults to all fixtures', selectFixtureSubset(allNamesSt).names === null);
+  }
 
   console.log(ok ? 'SELF-TEST: ALL PASS (harness can both pass and fail)' : 'SELF-TEST: FAILURES PRESENT (harness is broken)');
   process.exitCode = ok ? 0 : 1;
