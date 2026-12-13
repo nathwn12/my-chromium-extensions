@@ -12,9 +12,10 @@
 # driven, so renaming nothing here cannot break a release.
 # Speed pass (measured 2026-12-12): scope runs on ubuntu (it only needs stdlib
 # node + git, and windows provisioning dominated its ~25s). Feed/boundary QA
-# lives in its own `audio-qa` job so the ~478s loudness harness is the only
-# work ahead of it in `audio-normalizer`; the qa scripts import node:* only,
-# so neither audio job needs a bun install.
+# lives in its own `audio-qa` job so it no longer queues behind the loudness
+# harness; the harness itself is sharded over four `audio-normalizer-loudness`
+# legs behind the unchanged `audio-normalizer` aggregate job (needs the legs).
+# The qa scripts import node:* only, so no audio job needs a bun install.
 # A docs-only change keeps the required check green; scope comes from scripts/affected.mjs.
 # The scope job slices the per-package proof jobs; `static` and `root-gate` still run their full suites on every non-docs-only change (main included).
 name: ci
@@ -331,11 +332,22 @@ jobs:
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  audio-normalizer:
+  # Loudness harness shard legs: qa/loudness-verify.cjs --shard <i>/4 partitions
+  # the 34 generated fixtures deterministically (sorted index k -> shard k % 4;
+  # sizes 9,9,8,8). Each leg runs its subset plus the synthetic sections in
+  # parallel, replacing the single ~478 s loudness pole. fail-fast: false keeps
+  # every leg's evidence visible. The `audio-normalizer` job below keeps its
+  # name and needs these legs, so any shard failure fails the aggregate job
+  # exactly as a failure in the old single run did.
+  audio-normalizer-loudness:
     needs: scope
     if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')
     runs-on: windows-2025
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -345,7 +357,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       # No bun install in this job: the loudness harness imports node:* only
-      # (verified against its require list). Feed/boundary QA moved to audio-qa.
+      # (verified against its require list). Feed/boundary QA lives in audio-qa.
       - name: Install ffmpeg (oracle for the loudness harness)
         # ffmpeg is NOT preinstalled on windows-2025 runners (checked against the
         # runner-images Windows2025-Readme tool list), so it is installed here.
@@ -357,15 +369,47 @@ jobs:
           $ffVersion = (ffmpeg -version | Select-Object -First 1)
           Write-Host $ffVersion
           if ($ffVersion -notlike '*7.1.1*') { exit 1 }
-      - name: Loudness verify QA (worklet constant drift gate)
+      - name: Loudness verify QA shard ${{ matrix.shard }}/4 (worklet constant drift gate)
         working-directory: packages/audio-normalizer
         # The harness compares the worklet against an ffmpeg ebur128 oracle and pins
         # TARGET_LUFS_DEFAULT (-16) / CEILING_DB (-1) / MAX_BOOST_DB (30) /
         # MAX_CUT_DB (20) against documented literals. It exits 1 on a constant
-        # mismatch and 2 on any FAIL or UNTESTED,
-        # so ffmpeg must be present: an absent oracle would turn every row UNTESTED
-        # and fail the job rather than silently pass.
-        run: node qa/loudness-verify.cjs
+        # mismatch and 2 on any FAIL or UNTESTED in its subset,
+        # so ffmpeg must be present: an absent oracle would turn rows UNTESTED
+        # and fail the leg rather than silently pass.
+        run: node qa/loudness-verify.cjs --shard ${{ matrix.shard }}/4
+      - name: Scope
+        if: always()
+        run: |
+          echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
+
+  # Aggregate gate with the pre-shard job name and condition: it runs after
+  # the shard legs (always() so a failed leg still reaches this gate) and
+  # fails unless every leg succeeded. No check is renamed or deleted; the
+  # four legs above are additions mapped in the PR that introduced them.
+  audio-normalizer:
+    needs: [scope, audio-normalizer-loudness]
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Scope failed (fail the required gate)
+        if: needs.scope.result != 'success'
+        shell: bash
+        run: |
+          echo "scope job did not succeed; failing the required gate instead of skipping"
+          exit 1
+      - name: Loudness shard legs gate
+        if: needs.scope.result == 'success'
+        shell: bash
+        env:
+          LOUDNESS_RESULT: ${{ needs.audio-normalizer-loudness.result }}
+        run: |
+          echo "audio-normalizer-loudness legs: $LOUDNESS_RESULT"
+          if [ "$LOUDNESS_RESULT" != "success" ]; then
+            echo "a loudness shard leg did not succeed; failing the aggregate audio-normalizer job"
+            exit 1
+          fi
       - name: Scope
         if: always()
         run: |
