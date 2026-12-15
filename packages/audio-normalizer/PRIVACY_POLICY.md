@@ -11,8 +11,8 @@ Audio Suite processes audio locally in the browser.
 ## Permissions
 
 - `storage` is used to save per-site enable/disable state, output trim, loudness target and limiter ceiling locally.
-- `scripting` registers the extension's own content script for the hosts you switch on, and injects the extension's own page hook into those pages so their audio can be routed through the normalizer. A host you have not switched on has no script registered at all, an excluded host has none either, and nothing is injected into browser, extension or web store pages.
-- `host_permissions` are used so the extension can normalize audio on sites the user enables.
+- `scripting` registers the extension's own content script for hosts you visit or switch on, and injects the extension's own page hook into those pages so their audio can be routed through the normalizer. On a host you have not switched on, the script and hook stay idle and nothing is activated; an excluded host has none registered, and nothing is injected into browser, extension or web store pages.
+- `host_permissions` requests `http://*/*` and `https://*/*` at install time, because any site can be switched on. Chrome therefore grants host access broadly up front, wider than everyday use: the extension injects and activates its scripts only on hosts you switch on, never on excluded hosts, and refuses browser, extension and web store pages. The audio worklet is web-accessible on all URLs for the same reason; it is code only and loads only where the extension injects.
 
 ## Local per-site preferences
 

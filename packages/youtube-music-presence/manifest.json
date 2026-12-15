@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "YouTube Music Presence",
   "short_name": "YouTube Music Presence",
-  "version": "1.2.5",
-  "description": "Show what you're listening to on YouTube Music as Discord rich presence.",
+  "version": "1.2.6",
+  "description": "RETIRED: Superseded by Presence Suite. Show what you're listening to on YouTube Music as Discord rich presence.",
   "minimum_chrome_version": "120",
   "permissions": [
     "nativeMessaging",

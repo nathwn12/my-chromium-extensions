@@ -4,6 +4,10 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-15
+
+- Change: manifest description now marked RETIRED (superseded by Presence Suite). No behavior change; existing installs unaffected.
+
 ## [1.2.5] - 2026-12-12
 
 - Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.

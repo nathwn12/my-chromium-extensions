@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Crunchy Presence",
   "short_name": "Crunchy",
-  "version": "1.3.6",
-  "description": "Show what you're watching on Crunchyroll as Discord rich presence.",
+  "version": "1.3.7",
+  "description": "RETIRED: Superseded by Presence Suite. Show what you're watching on Crunchyroll as Discord rich presence.",
   "minimum_chrome_version": "120",
   "permissions": [
     "nativeMessaging",
