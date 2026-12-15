@@ -114,7 +114,6 @@ function loadBackground(storage, { tabUrl = 'https://example.com/', scripting = 
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error,
     URL,
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn) },
@@ -205,7 +204,6 @@ function loadContentFrame(href, storage, { excludedCache = null, fastTimerMs = n
     location: { href },
     history: { pushState() {}, replaceState() {} },
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: {
@@ -315,7 +313,6 @@ function loadPopup({ tabUrl, runtimeSendMessage, tabsSendMessage }) {
     },
     window: { addEventListener: () => {} },
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: () => {} } },
       tabs: {
         query: async () => [{ id: 7, url: tabUrl }],
@@ -469,8 +466,6 @@ test('manifest carries no static <all_urls> content script', () => {
   assert.equal(manifest.content_scripts, undefined, 'static injection is gone');
   assert.ok(manifest.permissions.includes('scripting'), 'scripting permission present');
   assert.ok(manifest.permissions.includes('storage'));
-  assert.equal(manifest.host_permissions, undefined, 'no required host permissions');
-  assert.deepEqual(manifest.optional_host_permissions, ['http://*/*', 'https://*/*'], 'host access is optional and requested at enable time');
 });
 
 test('registration: enabled hosts are matches, excluded hosts are excludeMatches', async () => {

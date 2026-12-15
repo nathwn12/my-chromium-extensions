@@ -443,24 +443,6 @@ const METER_FRESH_MS = 150;
   }
 
   /**
-   * @returns {Promise<boolean>} true when this host's permission is granted (or the API is unavailable to this script)
-   */
-  async function hasHostPermissionForSite() {
-    const api = chrome.permissions;
-    if (!api || typeof api.contains !== 'function') return true;
-    const host = (typeof location !== 'undefined' && location.hostname) || state.siteKey;
-    const pattern = contentShared.hostMatchPatternForHostname
-      ? contentShared.hostMatchPatternForHostname(host)
-      : `*://${host}/*`;
-    if (!pattern) return false;
-    try {
-      return Boolean(await api.contains({ origins: [pattern] }));
-    } catch {
-      return false;
-    }
-  }
-
-  /**
    * Read this tab's effective stored config: the per-site `site:<key>` record
    * is the authority; legacy `siteSettings`/`activeSites` (+ explicit
    * `siteToggles` when present via the background migration) are the fallback
@@ -494,10 +476,9 @@ const METER_FRESH_MS = 150;
     const stored = await chrome.storage.local.get(keys);
     debugMode = Boolean(stored[DEBUG_MODE_KEY]);
     const globalDefault = contentShared.normalizeGlobalDefault(stored[contentShared.GLOBAL_DEFAULT_KEY]);
-    const withGlobalDefault = async (base, known) => {
+    const withGlobalDefault = (base, known) => {
       if (base.excluded) return base;
-      let enabled = contentShared.getSiteEffectiveEnabled(known ? base : null, globalDefault, state.siteKey, ancestorExcluded);
-      if (enabled) enabled = await hasHostPermissionForSite();
+      const enabled = contentShared.getSiteEffectiveEnabled(known ? base : null, globalDefault, state.siteKey, ancestorExcluded);
       return { ...base, enabled, known: Boolean(known) || enabled, seen: base.seen };
     };
 

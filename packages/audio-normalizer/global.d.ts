@@ -61,9 +61,6 @@ interface TabNormalizerSharedApi {
   siteExcludeMatchPatterns: (siteKeys: string[]) => string[];
   siteHostMatchPattern: (siteKey: string) => string;
   siteHostMatchPatterns: (siteKeys: string[]) => string[];
-  hostMatchPatternForHostname: (hostname: string) => string;
-  hostPermissionOriginsForSite: (siteKey: string) => string[];
-  GLOBAL_HOST_PERMISSION_ORIGINS: string[];
   SITE_FAMILIES: Array<{ key: string; members: string[]; defaultExcluded?: string[]; defaultTargetLufs: number }>;
   getSiteFamily: (hostnameOrSiteKey: string) => { key: string; members: string[]; defaultExcluded: string[]; defaultTargetLufs: number } | null;
   siteFamilyStorageKeys: (hostnameOrSiteKey: string) => string[];

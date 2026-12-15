@@ -40,7 +40,6 @@ async function loadEnabledContent() {
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
     location: { href: 'https://example.com/watch' },
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => store.get(...a), set: async () => {} },
         onChanged: { addListener: (fn) => store.onChanged.addListener(fn) },

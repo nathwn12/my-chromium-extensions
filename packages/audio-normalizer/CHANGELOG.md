@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.11.2] - 2026-12-15
-
-- Fix: host permissions are now optional (`optional_host_permissions`) instead of required at install. A site's host access is requested only when that site is switched on (or when the global default is turned on, which requests `http://*/*` and `https://*/*`); a denied request leaves the site off. Content scripts register only for granted origins, and on update the extension re-requests permission for previously enabled sites without deleting any stored site or setting.
-- Change: revoking a host permission unregisters the affected sites, and already-loaded pages stay inactive until the site is switched on again with permission granted.
-
 ## [5.11.1] - 2026-12-12
 
 - Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.

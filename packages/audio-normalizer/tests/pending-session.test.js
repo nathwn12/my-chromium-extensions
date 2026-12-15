@@ -53,7 +53,6 @@ function loadBackground(session) {
     setTimeout, clearTimeout, setInterval, clearInterval,
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error, URL,
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage,
       runtime: {
         onMessage: { addListener: (fn) => listeners.push(fn) },

@@ -91,7 +91,6 @@ function loadBackground({ records = {}, globalDefault, tabUrl = 'https://fresh.t
     setTimeout, clearTimeout, setInterval, clearInterval,
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Set, Date, Math, Error, URL,
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         onChanged: { addListener() {} },
         local: {

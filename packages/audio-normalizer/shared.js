@@ -18,7 +18,6 @@
   const MIN_CEILING_DB = -6;
   const MAX_CEILING_DB = -0.5;
   const GLOBAL_DEFAULT_KEY = 'globalDefaultEnabled';
-  const GLOBAL_HOST_PERMISSION_ORIGINS = ['http://*/*', 'https://*/*'];
   const MULTI_LABEL_SUFFIXES = new Set([
     'co.uk', 'co.jp', 'com.au', 'com.br', 'com.mx', 'com.tr',
     'net.au', 'org.au', 'org.uk', 'ac.uk',
@@ -323,14 +322,6 @@
 
   function siteHostMatchPattern(siteKey) {
     return matchPatternFor(siteKey, false);
-  }
-
-  function hostMatchPatternForHostname(hostname) {
-    return normalizedHostMatchPattern(normalizeHostname(hostname), false);
-  }
-
-  function hostPermissionOriginsForSite(siteKey) {
-    return siteHostMatchPatterns([siteKey]);
   }
 
   function patternsFor(siteKeys, builder) {
@@ -692,9 +683,6 @@
     siteExcludeMatchPatterns,
     siteHostMatchPattern,
     siteHostMatchPatterns,
-    hostMatchPatternForHostname,
-    hostPermissionOriginsForSite,
-    GLOBAL_HOST_PERMISSION_ORIGINS,
     normalizeSiteRecord,
     migrateLegacyToRecord,
 

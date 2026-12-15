@@ -28,7 +28,6 @@ function loadPopup(docPayload) {
     setInterval: () => 0, clearInterval: () => {},
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       tabs: {
         query: async () => [{ id: 7, url: 'https://example.com/watch' }],
         sendMessage: async () => docPayload,
