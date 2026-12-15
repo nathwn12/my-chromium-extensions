@@ -48,6 +48,7 @@ function createWorld() {
     history: isoHistory,
     window: busWindow,
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: {
           get: async (keys) => {

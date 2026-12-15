@@ -455,6 +455,21 @@ const METER_FRESH_MS = 150;
    * storage.
    * @returns {Promise<{ enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, excluded: boolean, known: boolean, seen: boolean }>}
    */
+  async function hasHostPermissionForSite() {
+    const api = chrome.permissions;
+    if (!api || typeof api.contains !== 'function') return true;
+    const host = (typeof location !== 'undefined' && location.hostname) || state.siteKey;
+    const pattern = contentShared.hostMatchPatternForHostname
+      ? contentShared.hostMatchPatternForHostname(host)
+      : `*://${host}/*`;
+    if (!pattern) return false;
+    try {
+      return Boolean(await api.contains({ origins: [pattern] }));
+    } catch {
+      return false;
+    }
+  }
+
   async function readStoredConfig() {
     const perKey = contentShared.siteStorageKey(state.siteKey);
     const wwwKey = contentShared.wwwAliasStorageKey(state.siteKey);
@@ -476,9 +491,10 @@ const METER_FRESH_MS = 150;
     const stored = await chrome.storage.local.get(keys);
     debugMode = Boolean(stored[DEBUG_MODE_KEY]);
     const globalDefault = contentShared.normalizeGlobalDefault(stored[contentShared.GLOBAL_DEFAULT_KEY]);
-    const withGlobalDefault = (base, known) => {
+    const withGlobalDefault = async (base, known) => {
       if (base.excluded) return base;
-      const enabled = contentShared.getSiteEffectiveEnabled(known ? base : null, globalDefault, state.siteKey, ancestorExcluded);
+      let enabled = contentShared.getSiteEffectiveEnabled(known ? base : null, globalDefault, state.siteKey, ancestorExcluded);
+      if (enabled) enabled = await hasHostPermissionForSite();
       return { ...base, enabled, known: Boolean(known) || enabled, seen: base.seen };
     };
 

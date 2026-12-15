@@ -105,6 +105,7 @@ function loadBackground({ records = {}, frames = [], tabUrl = 'https://top.test/
     setTimeout, clearTimeout, setInterval, clearInterval,
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error, URL,
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a), remove: (...a) => storage.remove(...a) },
         session: { get: (...a) => sessionArea.get(...a), set: (...a) => sessionArea.set(...a), remove: (...a) => sessionArea.remove(...a) },

@@ -94,6 +94,19 @@ function reportWriteError(text) {
   renderStatus({ indicator: 'red', text });
 }
 
+async function requestSiteHostPermission() {
+  const api = chrome.permissions;
+  if (!api || typeof api.request !== 'function' || !siteKey) return false;
+  const origins = popupShared.hostPermissionOriginsForSite
+    ? popupShared.hostPermissionOriginsForSite(siteKey)
+    : [`*://${siteKey}/*`];
+  try {
+    return Boolean(await api.request({ origins }));
+  } catch {
+    return false;
+  }
+}
+
 void init();
 
 toggle.addEventListener('change', () => {
@@ -355,6 +368,12 @@ async function toggleSite() {
   const wanted = toggle.checked;
   saveInFlight += 1;
   try {
+    if (wanted && !(await requestSiteHostPermission())) {
+      toggle.checked = false;
+      try { await revertToStoredTruth(); } catch {}
+      reportWriteError('Host permission was not granted. Site stays off.');
+      return;
+    }
     const res = await chrome.runtime.sendMessage({
       type: 'SET_SITE_STATE',
       siteKey,
