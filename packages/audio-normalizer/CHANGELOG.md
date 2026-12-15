@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.11.3] - 2026-12-15
+
+- Fix: revert the 5.11.2 optional host permissions change. Host permissions are required at install again (`host_permissions`), restoring the per-site enable behavior from 5.11.1. The optional-permission flow left previously enabled sites stuck off after update because host grants could not be re-requested without a user gesture.
+
 ## [5.11.1] - 2026-12-12
 
 - Change: purge code comments across the package; no behavior change. License headers, tooling directives and compiler type annotations are retained.
