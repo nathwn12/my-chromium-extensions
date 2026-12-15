@@ -60,7 +60,6 @@ async function loadContent(storage) {
       postMessage() {},
     },
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a), remove: (...a) => storage.remove(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn) },
@@ -103,7 +102,6 @@ async function loadOptions(storage) {
     document: { getElementById: make },
     navigator: { clipboard: { writeText: async () => {} } },
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a), remove: (...a) => storage.remove(...a) },
         onChanged: { addListener() {} },

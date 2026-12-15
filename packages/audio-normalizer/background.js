@@ -431,49 +431,6 @@ function canAccessTabUrl(url) {
   }
 }
 
-// Host permissions are optional and requested at enable time; every check
-// fails closed when the API is unavailable or the grant is missing.
-async function hasHostPermission(origin) {
-  const api = chrome.permissions;
-  if (!api || typeof api.contains !== 'function' || !origin) return false;
-  try {
-    return Boolean(await api.contains({ origins: [origin] }));
-  } catch {
-    return false;
-  }
-}
-
-async function hasAllHostPermissions(origins) {
-  if (!Array.isArray(origins) || origins.length === 0) return false;
-  for (const origin of origins) {
-    if (!(await hasHostPermission(origin))) return false;
-  }
-  return true;
-}
-
-async function requestHostPermissions(origins) {
-  const api = chrome.permissions;
-  if (!api || typeof api.request !== 'function' || !Array.isArray(origins) || origins.length === 0) return false;
-  try {
-    return Boolean(await api.request({ origins: origins.slice() }));
-  } catch (e) {
-    console.warn('[bg] host permission request failed:', String(e));
-    return false;
-  }
-}
-
-async function ensureHostPermissions(origins) {
-  if (await hasAllHostPermissions(origins)) return true;
-  const granted = await requestHostPermissions(origins);
-  return granted && hasAllHostPermissions(origins);
-}
-
-async function tabHostPermissionGranted(tab) {
-  const host = backgroundShared.extractHostname(tab?.url || '');
-  const pattern = host ? backgroundShared.hostMatchPatternForHostname(host) : '';
-  return hasHostPermission(pattern);
-}
-
 
 /**
  * Every per-site record in storage, keyed by site key (full hostname).
@@ -569,24 +526,7 @@ async function deriveContentScriptRegistration() {
   const scopedMatches = backgroundShared.siteHostMatchPatterns(exactActive)
     .concat(backgroundShared.siteHostMatchPatterns(legacyExact))
     .concat(backgroundShared.siteExcludeMatchPatterns(legacyWildcard));
-  let matches = scopedMatches;
-  if (globalDefault) {
-    const grantedHttp = await hasHostPermission('http://*/*');
-    const grantedHttps = await hasHostPermission('https://*/*');
-    matches = grantedHttp && grantedHttps
-      ? ['*://*/*']
-      : grantedHttps
-        ? ['https://*/*']
-        : grantedHttp
-          ? ['http://*/*']
-          : [];
-  } else {
-    const granted = [];
-    for (const pattern of scopedMatches) {
-      if (await hasHostPermission(pattern)) granted.push(pattern);
-    }
-    matches = granted;
-  }
+  const matches = globalDefault ? ['*://*/*'] : scopedMatches;
   const excludedPatterns = globalDefault
     ? backgroundShared.siteExcludeMatchPatterns(
       excludedHosts.concat(['chrome.google.com', 'microsoftedge.microsoft.com']),
@@ -1024,10 +964,6 @@ async function tryApplyPendingSessionState(tabId, tab) {
     return false;
   }
 
-  if (!(await tabHostPermissionGranted(tab))) {
-    return false;
-  }
-
   try {
     await injectTabScripts(tabId);
 
@@ -1062,7 +998,6 @@ async function armGlobalDefaultTabs() {
     const { record } = await readSiteRecord(siteKey);
     if (backgroundShared.isSiteFamilyDefaultExcluded(siteKey) && record.enabled !== true) continue;
     if (backgroundShared.getSiteEffectiveEnabled(record, true, siteKey) !== true) continue;
-    if (!(await tabHostPermissionGranted(tab))) continue;
     await setPendingSessionState(tab.id, {
       siteKey,
       enabled: true,
@@ -1115,10 +1050,6 @@ async function softRecheckDocument(tabId, siteKey) {
     return { ok: true, activation: { state: 'idle' } };
   }
 
-  if (!(await tabHostPermissionGranted(tab))) {
-    return { ok: true, activation: { state: 'idle' } };
-  }
-
   try {
     return await chrome.tabs.sendMessage(tabId, { type: 'SOFT_RECHECK_DOCUMENT' }, { frameId: 0 });
   } catch {
@@ -1151,10 +1082,6 @@ async function syncExistingTabsForSite(siteKey, options = {}) {
 
   await Promise.all(matchingTabs.map(async (tab) => {
     if (!tab.id || !canAccessTabUrl(tab.url)) {
-      return;
-    }
-
-    if (!(await tabHostPermissionGranted(tab))) {
       return;
     }
 
@@ -1197,10 +1124,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           );
           const { record: storedRec } = await readSiteRecord(siteKey);
           const nextEnabled = !backgroundShared.getSiteEffectiveEnabled(storedRec, globalDefault, siteKey, await isSiteBlocked(siteKey));
-          if (nextEnabled && !storedRec.excluded && !(await isSiteBlocked(siteKey))) {
-            const granted = await ensureHostPermissions(backgroundShared.hostPermissionOriginsForSite(siteKey));
-            if (!granted) throw new Error('Host permission was not granted. Site stays off.');
-          }
           const nextSeq = storedRec.seq + 1;
           const next = backgroundShared.normalizeSiteRecord({
             enabled: nextEnabled,
@@ -1258,15 +1181,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             && Boolean(intent.excluded) !== storedRec.excluded;
           if (Object.prototype.hasOwnProperty.call(intent, 'excluded')) {
             excluded = Boolean(intent.excluded);
-          }
-          if (enabled && !excluded
-            && Object.prototype.hasOwnProperty.call(intent, 'enabled')
-            && !(await isSiteBlocked(siteKey))) {
-            const granted = await ensureHostPermissions(backgroundShared.hostPermissionOriginsForSite(siteKey));
-            if (!granted) {
-              if (persist) throw new Error('Host permission was not granted. Site stays off.');
-              enabled = false;
-            }
           }
           const requestedEnabledChange = Object.prototype.hasOwnProperty.call(intent, 'enabled');
           const nextSeq = storedRec.seq + 1;
@@ -1394,9 +1308,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           await controlHookFrame(tabId, frameId, 'destroy', {});
           return { ok: false, alive: false, active: false, error: 'Site is excluded.' };
         }
-        if (action === 'start' && !(await tabHostPermissionGranted({ url: senderUrl }))) {
-          return { ok: false, alive: false, active: false, error: 'Host permission not granted.' };
-        }
         const payload = message.payload && typeof message.payload === 'object'
           ? /** @type {Record<string, unknown>} */ (message.payload)
           : {};
@@ -1412,9 +1323,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const hookSiteKey = backgroundShared.getSiteKey(backgroundShared.extractHostname(senderUrl));
         if (await isSiteBlocked(hookSiteKey)) {
           return { ok: false, error: 'Site is excluded; page hook not injected.' };
-        }
-        if (!(await tabHostPermissionGranted({ url: senderUrl }))) {
-          return { ok: false, error: 'Host permission not granted; page hook not injected.' };
         }
         const senderFrameId = (typeof _sender?.frameId === 'number' && Number.isFinite(_sender.frameId))
           ? _sender.frameId
@@ -1526,7 +1434,6 @@ async function reinjectHooksForEnabledSites() {
     if (!tab.id || !canAccessTabUrl(tab.url)) continue;
     const tabKey = getTabSiteKey(tab);
     if (!enabledKeys.some((key) => tabMatchesSiteForControl(tabKey, key))) continue;
-    if (!(await tabHostPermissionGranted(tab))) continue;
     try {
       await teardownTabHook(tab.id, 'destroy');
       await armAllFramesWithPageHook(tab.id);
@@ -1536,46 +1443,13 @@ async function reinjectHooksForEnabledSites() {
   }
 }
 
-async function requestPermissionsForEnabledSitesOnUpdate() {
-  try {
-    const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
-    const globalDefault = backgroundShared.normalizeGlobalDefault(all[backgroundShared.GLOBAL_DEFAULT_KEY]);
-    /** @type {Set<string>} */
-    const origins = new Set();
-    if (globalDefault) {
-      for (const origin of backgroundShared.GLOBAL_HOST_PERMISSION_ORIGINS) origins.add(origin);
-    }
-    const records = collectPerSiteRecords(all);
-    for (const [siteKey, record] of records) {
-      if (!record.enabled || record.excluded) continue;
-      for (const origin of backgroundShared.hostPermissionOriginsForSite(siteKey)) origins.add(origin);
-    }
-    for (const siteKey of collectLegacyEnabledSiteKeys(all, records)) {
-      for (const origin of backgroundShared.hostPermissionOriginsForSite(siteKey)) origins.add(origin);
-    }
-    if (origins.size === 0) return;
-    await requestHostPermissions(Array.from(origins));
-  } catch (e) {
-    console.warn('[bg] update host-permission migration failed, continuing:', String(e));
-  }
-}
-
 chrome.runtime.onInstalled?.addListener?.((details) => {
   void (async () => {
-    if (details?.reason === 'update') await requestPermissionsForEnabledSitesOnUpdate();
     await syncContentScriptRegistration();
     if (await readGlobalDefault()) await armGlobalDefaultTabs();
     if (details?.reason !== 'update') return;
     await reinjectHooksForEnabledSites();
   })();
-});
-
-chrome.permissions?.onRemoved?.addListener?.(() => {
-  scheduleRegistrationSync();
-});
-
-chrome.permissions?.onAdded?.addListener?.(() => {
-  scheduleRegistrationSync();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -1586,13 +1460,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
       changes[backgroundShared.GLOBAL_DEFAULT_KEY].newValue,
     );
     scheduleRegistrationSync();
-    if (enabled) {
-      void (async () => {
-        await requestHostPermissions(backgroundShared.GLOBAL_HOST_PERMISSION_ORIGINS);
-        await syncContentScriptRegistration();
-        await armGlobalDefaultTabs();
-      })();
-    } else void clearGlobalDefaultPendingSessions();
+    if (enabled) void armGlobalDefaultTabs();
+    else void clearGlobalDefaultPendingSessions();
   }
   if (changes.siteToggles) {
     const newToggles = changes.siteToggles.newValue || {};

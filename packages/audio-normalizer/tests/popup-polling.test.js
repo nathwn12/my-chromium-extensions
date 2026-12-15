@@ -31,7 +31,6 @@ function loadPopup() {
     clearInterval: () => {},
     Promise, JSON, Object, Array, String, Number, Boolean, Date, Math, Error, URL,
     chrome: {
-      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       tabs: {
         query: async () => [{ id: 7, url: 'https://example.com/watch' }],
         sendMessage: async (id, msg) => { tabsSent.push(msg); return { ok: true, siteKey: 'example.com', enabled: true, gainDb: 0, hookAlive: true, hookActive: false, processing: false, lastError: '' }; },
