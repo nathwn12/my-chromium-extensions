@@ -443,17 +443,7 @@ const METER_FRESH_MS = 150;
   }
 
   /**
-   * Read this tab's effective stored config: the per-site `site:<key>` record
-   * is the authority; legacy `siteSettings`/`activeSites` (+ explicit
-   * `siteToggles` when present via the background migration) are the fallback
-   * for data written before the per-site keys existed. Read-only: this file
-   * performs NO storage write.
-   *
-   * Exclusion is read from this host's record OR any parent host's record
-   * (the same `h === key || h.endsWith('.' + key)` rule), so one `get` with a
-   * handful of keys resolves a parent-level exclusion without scanning
-   * storage.
-   * @returns {Promise<{ enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, excluded: boolean, known: boolean, seen: boolean }>}
+   * @returns {Promise<boolean>} true when this host's permission is granted (or the API is unavailable to this script)
    */
   async function hasHostPermissionForSite() {
     const api = chrome.permissions;
@@ -470,6 +460,19 @@ const METER_FRESH_MS = 150;
     }
   }
 
+  /**
+   * Read this tab's effective stored config: the per-site `site:<key>` record
+   * is the authority; legacy `siteSettings`/`activeSites` (+ explicit
+   * `siteToggles` when present via the background migration) are the fallback
+   * for data written before the per-site keys existed. Read-only: this file
+   * performs NO storage write.
+   *
+   * Exclusion is read from this host's record OR any parent host's record
+   * (the same `h === key || h.endsWith('.' + key)` rule), so one `get` with a
+   * handful of keys resolves a parent-level exclusion without scanning
+   * storage.
+   * @returns {Promise<{ enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, excluded: boolean, known: boolean, seen: boolean }>}
+   */
   async function readStoredConfig() {
     const perKey = contentShared.siteStorageKey(state.siteKey);
     const wwwKey = contentShared.wwwAliasStorageKey(state.siteKey);
