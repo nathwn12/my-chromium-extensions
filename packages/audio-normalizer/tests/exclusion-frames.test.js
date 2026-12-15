@@ -211,6 +211,7 @@ function createTabWorld(frames) {
       location: { href: frame.url, hostname: hostOf(frame.url) },
       history: { pushState() {}, replaceState() {} },
       chrome: {
+        permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
         storage: {
           local: { get: (...a) => storageApi.get(...a), set: (...a) => storageApi.set(...a) },
           onChanged: {
@@ -387,6 +388,7 @@ function loadBackground(tabWorld, storage, tabUrl) {
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error,
     URL,
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn) },
@@ -503,6 +505,7 @@ function loadContentFrame(href, storage) {
     location: { href, hostname: hostOf(href) },
     history: { pushState() {}, replaceState() {} },
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn), removeListener: () => {} },

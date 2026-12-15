@@ -77,6 +77,7 @@ function loadBackground(storage) {
     setTimeout, clearTimeout, setInterval, clearInterval,
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error, URL,
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn) },
@@ -146,6 +147,7 @@ function loadPopup({ tabUrl, runtimeSendMessage, tabsSendMessage }) {
     document: { getElementById: (id) => elements[id] || null },
     window: { addEventListener() {} },
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } },
       tabs: {
         query: async () => [{ id: 7, url: tabUrl }],

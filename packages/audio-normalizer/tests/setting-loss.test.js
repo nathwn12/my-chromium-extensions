@@ -62,6 +62,7 @@ function loadBackground(storage, extra = {}) {
     Promise, JSON, Object, Array, String, Number, Boolean, Map, Date, Math, Error,
     URL,
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => storage.onChanged.addListener(fn) },
@@ -118,6 +119,7 @@ async function loadContentFrame(href, storage) {
     URL,
     location: { href },
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: { get: (...a) => storage.get(...a), set: (...a) => storage.set(...a) },
         onChanged: { addListener: (fn) => { storageListeners.push(fn); storage.onChanged.addListener(fn); } },
@@ -211,6 +213,7 @@ function loadPopup({ tabUrl, runtimeSendMessage, tabsSendMessage }) {
     },
     window: { addEventListener: (t, fn) => { if (t === 'unload') unloadHandlers.push(fn); } },
     chrome: {
+      permissions: { contains: async () => true, request: async () => true, onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
       storage: {
         local: {
           get: (keys, cb) => {
