@@ -137,7 +137,7 @@ The first runs the test suite. The second exercises the host end to end against 
 
 ## Crunchy Presence
 
-TODO: one-line purpose (hand-written)
+Show the Crunchyroll episode you are watching as Discord rich presence.
 
 Package: `crunchy-presence`
 

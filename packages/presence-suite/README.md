@@ -201,7 +201,7 @@ extension) so they stay in sync.
 
 ## Presence Suite
 
-TODO: one-line purpose (hand-written)
+One MV3 extension and one native messaging host publish Discord rich presence for YouTube Music (Listening) and Crunchyroll (Watching).
 
 Package: `presence-suite`
 
