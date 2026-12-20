@@ -86,7 +86,7 @@ bun run lint
 
 ## Slowed Reverb
 
-TODO: one-line purpose (hand-written)
+Slow a YouTube Music track and wash it in plate reverb, right in your browser.
 
 Package: `slowed-reverb`
 

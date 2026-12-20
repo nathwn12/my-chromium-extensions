@@ -79,7 +79,7 @@ The suite covers Music-only extraction and UI, persistence/reconnect, artist pay
 
 ## YouTube Music Presence
 
-TODO: one-line purpose (hand-written)
+YouTube Music playback appears as one Discord desktop rich-presence activity.
 
 Package: `youtube-music-presence`
 

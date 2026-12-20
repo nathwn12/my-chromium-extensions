@@ -63,7 +63,7 @@ The root gate also runs `bun run typecheck` for this package.
 
 ## Audio Suite
 
-TODO: one-line purpose (hand-written)
+Keep every site at one comfortable loudness in Chrome and Brave.
 
 Package: `audio-normalizer`
 
