@@ -28,12 +28,8 @@
 (function (root) {
   "use strict";
 
-  /** Every tunable selector, regex and cap lives here. */
-  /** The selected media element's source, kept local to this content script. */
   let chosenSource = null;
-  /** Whether the last read's title came only from document.title. */
   let titleFallback = false;
-  /** Whether that element's playhead agreed with the displayed clock. */
   let chosenClockAgrees = false;
 
   const RULES = {
@@ -197,7 +193,6 @@
     return null;
   }
 
-  /** Every anchor matched by any selector, in document order, deduplicated. */
   function collectAnchors(doc, selectors) {
     const list = Array.isArray(selectors) ? selectors : [selectors];
     const out = [];
@@ -299,7 +294,6 @@
   }
 
 
-  /** `M:SS / M:SS` as the player bar shows it for the title in the same bar. */
   function parseClock(value) {
     const text = clean(value);
     if (!text) return null;
@@ -547,7 +541,6 @@
     return cur;
   }
 
-  /** An author may be a string, a Person, or an array of either. */
   function authorName(value) {
     if (!value) return null;
     if (typeof value === "string") return clean(value);
@@ -927,15 +920,12 @@
         return null;
       }
     },
-    /** Local-only evidence: which media source the last read actually used. */
     mediaSourceOf: function () {
       return chosenSource;
     },
-    /** Local-only evidence: the chosen playhead agreed with the shown clock. */
     clockAgreesOf: function () {
       return chosenClockAgrees;
     },
-    /** Local-only evidence: the last read's title rests on document.title alone. */
     titleFallbackOf: function () {
       return titleFallback;
     },

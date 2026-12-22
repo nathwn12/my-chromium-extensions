@@ -1,0 +1,297 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (n) => fs.readFileSync(path.join(ROOT, n), 'utf8');
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+function fnSrc(src, name) {
+  const i = src.indexOf(`function ${name}(`);
+  if (i < 0) return '';
+  const open = src.indexOf('{', i);
+  let depth = 0;
+  for (let j = open; j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    if (src[j] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(i, j + 1);
+    }
+  }
+  return src.slice(i);
+}
+
+function loadHook({ rejectResume = false } = {}) {
+  const src = read('page-hook.js');
+  const posted = [];
+  const windowListeners = {};
+  const docListeners = {};
+  const contexts = [];
+  const createdSources = [];
+  const captured = new Set();
+  let observerCallback = null;
+  let createCalls = 0;
+  let closeCalls = 0;
+  let suspendCalls = 0;
+  let resumeCalls = 0;
+  let eid = 1;
+
+  class FakeElement {
+    constructor() { this._tnListeners = Object.create(null); }
+    addEventListener(t, fn) { (this._tnListeners[t] = this._tnListeners[t] || []).push(fn); }
+    removeEventListener() {}
+    dispatchEvent(ev) {
+      const type = typeof ev === 'string' ? ev : ev && ev.type;
+      for (const fn of ((this._tnListeners[type] || []).slice())) {
+        try { fn.call(this, { type, target: this }); } catch {}
+      }
+      return true;
+    }
+    querySelectorAll() { return []; }
+  }
+  class FakeMediaElement extends FakeElement {
+    constructor() { super(); this.muted = false; this.src = ''; this.tagName = 'VIDEO'; }
+    play() {
+      this.dispatchEvent({ type: 'play' });
+      this.dispatchEvent({ type: 'playing' });
+      return Promise.resolve();
+    }
+  }
+  class FakeAudioNode {
+    constructor() { this._eid = eid++; }
+    connect() { return undefined; }
+    disconnect() { return undefined; }
+  }
+  class FakeSource {
+    constructor() {
+      this._eid = eid++;
+      this.connectCount = 0;
+      this.disconnectCount = 0;
+    }
+    connect() { this.connectCount++; return undefined; }
+    disconnect() { this.disconnectCount++; return undefined; }
+  }
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.sampleRate = 48000;
+      this.destination = { _eid: 99999 };
+      this.audioWorklet = { addModule: async () => {} };
+      contexts.push(this);
+    }
+    async resume() {
+      resumeCalls++;
+      if (rejectResume) throw new Error('autoplay policy');
+      if (this.state !== 'closed') this.state = 'running';
+    }
+    async suspend() { suspendCalls++; if (this.state === 'running') this.state = 'suspended'; }
+    close() { closeCalls++; this.state = 'closed'; return Promise.resolve(); }
+    createGain() { const n = new FakeAudioNode(); n.context = this; return n; }
+    createMediaElementSource(el) {
+      createCalls++;
+      if (captured.has(el)) throw new DOMException('already captured', 'InvalidStateError');
+      captured.add(el);
+      const s = new FakeSource();
+      createdSources.push(s);
+      return s;
+    }
+    addEventListener(type, fn) { (this._listeners ||= {})[type] = (this._listeners[type] || []).concat(fn); }
+    removeEventListener(type, fn) {
+      if (this._listeners && this._listeners[type]) this._listeners[type] = this._listeners[type].filter((listener) => listener !== fn);
+    }
+    transition(state) {
+      this.state = state;
+      for (const fn of (this._listeners?.statechange || []).slice()) fn.call(this, { type: 'statechange', target: this });
+    }
+  }
+  class FakeWorkletNode {
+    constructor() {
+      this._eid = eid++;
+      this._ope = null;
+      this.port = { postMessage() {} };
+    }
+    connect() { return undefined; }
+    disconnect() { return undefined; }
+    set onprocessorerror(v) { this._ope = v; }
+    get onprocessorerror() { return this._ope; }
+  }
+  class FakeMutationObserver { constructor(cb) { observerCallback = cb; } observe() {} disconnect() {} }
+  const docEl = {
+    _attrs: {
+      'data-tab-normalizer-pending': '1',
+      'data-tn-worklet-url': 'chrome-extension://test-id/audio/normalizer-worklet.js',
+    },
+    getAttribute(k) { return Object.hasOwn(this._attrs, k) ? this._attrs[k] : null; },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+    removeAttribute(k) { delete this._attrs[k]; },
+  };
+  const documentStub = {
+    visibilityState: 'visible',
+    documentElement: docEl,
+    querySelectorAll() { return []; },
+    addEventListener(t, fn) { (docListeners[t] = docListeners[t] || []).push(fn); },
+    removeEventListener() {},
+  };
+  const windowStub = {
+    addEventListener(t, fn) { (windowListeners[t] = windowListeners[t] || []).push(fn); },
+    removeEventListener() {},
+    postMessage(m) { posted.push(m); },
+    AudioContext: FakeAudioContext,
+    OfflineAudioContext: FakeAudioContext,
+    webkitAudioContext: undefined,
+  };
+  const sandbox = {
+    window: windowStub, document: documentStub,
+    location: { href: 'https://example.com/' },
+    Element: FakeElement, HTMLMediaElement: FakeMediaElement,
+    AudioNode: FakeAudioNode, AudioContext: FakeAudioContext,
+    OfflineAudioContext: FakeAudioContext, AudioWorkletNode: FakeWorkletNode,
+    MutationObserver: FakeMutationObserver, DOMException, URL,
+    console, setTimeout, clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: 'page-hook.js' });
+  const control = (action, payload) => (typeof sandbox.__tnHookV6 === 'function'
+    ? sandbox.__tnHookV6(action, payload || {})
+    : { ok: false, alive: false, active: false, error: 'No hook in this frame.' });
+  const stopHook = () => control('stop', {});
+  const WORKLET_URL = 'chrome-extension://test-id/audio/normalizer-worklet.js';
+  const startHook = () => control('start', { gainDb: 0, workletUrl: WORKLET_URL });
+  const reinject = () => {
+    docEl.setAttribute('data-tn-worklet-url', WORKLET_URL);
+    vm.runInContext(src, sandbox, { filename: 'page-hook.js#reinject' });
+  };
+  startHook();
+  return {
+    sandbox, posted, contexts, createdSources, FakeMediaElement,
+    counts: () => ({ createCalls, closeCalls, suspendCalls, resumeCalls }),
+    control,
+    status: () => control('status', {}),
+    startHook,
+    reinject,
+    stopHook,
+    destroyHook: () => control('destroy', {}),
+    fireMutations: (mutations) => { if (observerCallback) observerCallback(mutations); },
+    pageCapture: (el) => { el.__tnWebAudio = true; captured.add(el); },
+    consumeCapture: (el) => { captured.add(el); },
+  };
+}
+
+test('autoplay rejection is reported and repeated suspension cannot extend the bounded retry burst', async () => {
+  const h = loadHook({ rejectResume: true });
+  await sleep(250);
+  const media = new h.FakeMediaElement();
+  await media.play();
+  await sleep(1700);
+  assert.equal(media.__tnAttached, true, 'session is attached before dormancy');
+  const context = h.contexts[0];
+  const resumesBefore = h.counts().resumeCalls;
+  context.transition('suspended');
+  await sleep(1600);
+  const resumesAfterBurst = h.counts().resumeCalls;
+  assert.ok(resumesAfterBurst > resumesBefore, 'statechange attempts resume');
+  assert.ok(resumesAfterBurst <= resumesBefore + 6, 'failed resume uses at most one bounded burst');
+  assert.equal(context.state, 'suspended', 'a rejected resume does not claim success');
+  assert.equal(h.status().error, 'Audio context remains suspended. Resume playback to restore audio.',
+    'a blocked resume is reported instead of silently claiming recovery');
+  for (let i = 0; i < 4; i++) context.transition('suspended');
+  await sleep(400);
+  assert.equal(h.counts().resumeCalls, resumesAfterBurst, 'recovery stops after its bounded burst');
+  assert.equal(h.contexts.length, 1, 'failure never creates another context');
+  assert.equal(h.counts().createCalls, 1, 'failure never recaptures the element');
+  context.transition('running');
+  assert.equal(h.status().error, '', 'a later running transition clears only the recovery warning');
+});
+
+test('STOP and closed-session statechanges cannot schedule suspended recovery', async () => {
+  const h = loadHook();
+  await sleep(250);
+  const media = new h.FakeMediaElement();
+  await media.play();
+  await sleep(1700);
+  const context = h.contexts[0];
+
+  h.stopHook();
+  const stoppedResumes = h.counts().resumeCalls;
+  context.transition('suspended');
+  await sleep(50);
+  assert.equal(h.counts().resumeCalls, stoppedResumes, 'STOP leaves the context watcher inert');
+
+  h.startHook();
+  await sleep(50);
+  context.transition('closed');
+  await sleep(50);
+  const closedResumes = h.counts().resumeCalls;
+  context.transition('suspended');
+  await sleep(300);
+  assert.equal(h.counts().resumeCalls, closedResumes, 'a closed or torn-down session cannot recover');
+  assert.equal(h.contexts.length, 1, 'closed state does not create duplicate contexts');
+});
+
+test('detach never disconnects, keeps the cache entry, and releases the strong set boundedly', async () => {
+  const hookSrc = read('page-hook.js');
+  const detachFn = fnSrc(hookSrc, 'detachMediaElement');
+  assert.ok(detachFn.length > 0, 'detach helper exists');
+  assert.ok(!detachFn.includes('disconnect'), 'detach never disconnects the source');
+  assert.ok(!detachFn.includes('elementSources.delete') && !detachFn.includes('elementSources.clear'),
+    'detach never deletes the cache entry');
+  assert.ok(!detachFn.includes('.disconnect('), 'detach never disconnects a source node');
+
+  const h = loadHook();
+  await sleep(250);
+  const B = new h.FakeMediaElement();
+  await B.play();
+  await sleep(300);
+  assert.equal(B.__tnAttached, true, 'element attached');
+  const source = B.__tnSource;
+  assert.ok(source, 'cache entry exists');
+  h.fireMutations([{ addedNodes: [], removedNodes: [B] }]);
+  await sleep(300);
+  assert.equal(B.__tnAttached, false, 'removal leaves the present set');
+  assert.ok(B.__tnSource, 'cache entry survives removal');
+  assert.equal(source.disconnectCount, 0, 'source stays wired while removed');
+  h.fireMutations([{ addedNodes: [B], removedNodes: [] }]);
+  await sleep(300);
+  assert.equal(h.counts().createCalls, 1, 'surviving entry means zero re-capture');
+  assert.equal(B.__tnSource, source, 'same node reused after removal');
+});
+
+test('a page-captured element is skipped and left unmuted by us', async () => {
+  const h = loadHook();
+  await sleep(250);
+
+  const B = new h.FakeMediaElement();
+  B.muted = false;
+  h.pageCapture(B);
+  await B.play();
+  await sleep(300);
+  assert.equal(h.counts().createCalls, 0, 'no capture attempted for a page-owned element');
+  assert.equal(B.__tnAttached !== true, true, 'never marked attached');
+  assert.equal(B.muted, false, 'not muted by us');
+
+  const C = new h.FakeMediaElement();
+  C.muted = false;
+  h.consumeCapture(C);
+  await C.play();
+  await sleep(300);
+  assert.equal(C.__tnAttached !== true, true, 'throw with no cache never attaches');
+  assert.equal(C.muted, false, 'not left muted by us');
+
+  const D = new h.FakeMediaElement();
+  await D.play();
+  await sleep(300);
+  assert.equal(D.__tnAttached, true, 'element captured');
+  const before = h.counts().createCalls;
+  const source = D.__tnSource;
+  D.__tnWebAudio = true;
+  h.fireMutations([{ addedNodes: [], removedNodes: [D] }]);
+  await sleep(300);
+  h.fireMutations([{ addedNodes: [D], removedNodes: [] }]);
+  await sleep(300);
+  assert.equal(h.counts().createCalls, before, 'cached source reused despite the latch');
+  assert.equal(D.__tnAttached, true, 're-inserted despite the latch');
+  assert.equal(D.__tnSource, source, 'same node reused');
+});

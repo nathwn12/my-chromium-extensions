@@ -20,7 +20,11 @@
   const GLOBAL_DEFAULT_KEY = 'globalDefaultEnabled';
   const MULTI_LABEL_SUFFIXES = new Set([
     'co.uk', 'co.jp', 'com.au', 'com.br', 'com.mx', 'com.tr',
-    'net.au', 'org.au', 'org.uk', 'ac.uk',
+    'net.au', 'org.au', 'org.uk', 'ac.uk', 'edu.au', 'gov.au',
+    'co.nz', 'org.nz', 'net.nz', 'com.cn', 'net.cn', 'org.cn',
+    'gov.cn', 'edu.cn', 'co.in', 'co.kr', 'or.kr', 'com.tw',
+    'org.tw', 'com.hk', 'com.sg', 'co.za', 'org.za', 'com.ar',
+    'co.il', 'or.jp', 'ne.jp',
   ]);
 
   /**
@@ -61,7 +65,7 @@
       } catch {}
     }
 
-    const bracketedIpv6 = normalized.match(/^\[(.+)\](?::\d+)?$/);
+    const bracketedIpv6 = normalized.match(/^\[(.+)\](?::\d+)?\.*$/);
     if (bracketedIpv6) {
       return bracketedIpv6[1].replace(/\.+$/, '');
     }
@@ -241,16 +245,13 @@
     return out;
   }
 
-  /**
-   * True for a host the families exclude by default (music.youtube.com).
-   * @param {string} hostnameOrSiteKey
-   */
+  /** @param {string} hostnameOrSiteKey */
   function isSiteFamilyDefaultExcluded(hostnameOrSiteKey) {
     const host = getSiteKey(hostnameOrSiteKey);
     if (!host) return false;
     for (const family of SITE_FAMILIES) {
       for (const excluded of family.defaultExcluded || []) {
-        if (host === excluded) return true;
+        if (host === excluded || host.endsWith('.' + excluded)) return true;
       }
     }
     return false;
@@ -302,6 +303,7 @@
   }
 
   function normalizedHostMatchPattern(host, wildcard) {
+    host = normalizeHostname(host);
     if (!host) return '';
     if (host === 'localhost' || /^[\d.]+$/.test(host)) {
       return `*://${host}/*`;

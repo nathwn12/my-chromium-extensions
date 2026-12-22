@@ -28,6 +28,8 @@
 
       <p id="reason" class="reason" role="status" aria-live="polite" hidden></p>
 
+      <p class="detail">The Enabled switches mirror the popup toggles — same switches, two places. Leave Application ID blank for the built-in shared ID. Paste your own only if you registered a Discord app for that site.</p>
+
       <ul id="sources" class="sources">
         <li class="source card" data-source="crunchy">
           <h2 class="source-name">Crunchyroll</h2>
@@ -39,7 +41,7 @@
           </label>
           <label class="field" for="clientId-crunchy">
             <span>Application ID</span>
-            <input id="clientId-crunchy" type="text" inputmode="numeric" spellcheck="false" data-source="crunchy" />
+            <input id="clientId-crunchy" type="text" inputmode="numeric" spellcheck="false" data-source="crunchy" placeholder="Built-in ID (shared default)" />
           </label>
         </li>
         <li class="source card" data-source="youtube-music">
@@ -52,7 +54,7 @@
           </label>
           <label class="field" for="clientId-youtube-music">
             <span>Application ID</span>
-            <input id="clientId-youtube-music" type="text" inputmode="numeric" spellcheck="false" data-source="youtube-music" />
+            <input id="clientId-youtube-music" type="text" inputmode="numeric" spellcheck="false" data-source="youtube-music" placeholder="Built-in ID (shared default)" />
           </label>
         </li>
       </ul>

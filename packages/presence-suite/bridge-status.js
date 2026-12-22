@@ -214,16 +214,6 @@ export function presentStatus(status = {}, source) {
   return { label, state, reason, isError, isWaiting };
 }
 
-/** Status payload fields the worker publishes for the surfaces. */
-export function failureStatusFields(verdict) {
-  return {
-    availability: verdict.availability,
-    reason: verdict.reason,
-    reasonKind: verdict.kind,
-    bridgeState: verdict.bridgeState,
-  };
-}
-
 export const STATUS_DEFAULT = Object.freeze({
   bridgeState: BRIDGE.IDLE,
   lastError: null,

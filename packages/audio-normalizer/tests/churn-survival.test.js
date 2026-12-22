@@ -207,57 +207,6 @@ test('an attached session recovers when its context suspends during dormancy wit
   }
 });
 
-test('autoplay rejection is reported and repeated suspension cannot extend the bounded retry burst', async () => {
-  const h = loadHook({ rejectResume: true });
-  await sleep(250);
-  const media = new h.FakeMediaElement();
-  await media.play();
-  await sleep(1700);
-  assert.equal(media.__tnAttached, true, 'session is attached before dormancy');
-  const context = h.contexts[0];
-  const resumesBefore = h.counts().resumeCalls;
-  context.transition('suspended');
-  await sleep(1600);
-  const resumesAfterBurst = h.counts().resumeCalls;
-  assert.ok(resumesAfterBurst > resumesBefore, 'statechange attempts resume');
-  assert.ok(resumesAfterBurst <= resumesBefore + 6, 'failed resume uses at most one bounded burst');
-  assert.equal(context.state, 'suspended', 'a rejected resume does not claim success');
-  assert.equal(h.status().error, 'Audio context remains suspended. Resume playback to restore audio.',
-    'a blocked resume is reported instead of silently claiming recovery');
-  for (let i = 0; i < 4; i++) context.transition('suspended');
-  await sleep(400);
-  assert.equal(h.counts().resumeCalls, resumesAfterBurst, 'recovery stops after its bounded burst');
-  assert.equal(h.contexts.length, 1, 'failure never creates another context');
-  assert.equal(h.counts().createCalls, 1, 'failure never recaptures the element');
-  context.transition('running');
-  assert.equal(h.status().error, '', 'a later running transition clears only the recovery warning');
-});
-
-test('STOP and closed-session statechanges cannot schedule suspended recovery', async () => {
-  const h = loadHook();
-  await sleep(250);
-  const media = new h.FakeMediaElement();
-  await media.play();
-  await sleep(1700);
-  const context = h.contexts[0];
-
-  h.stopHook();
-  const stoppedResumes = h.counts().resumeCalls;
-  context.transition('suspended');
-  await sleep(50);
-  assert.equal(h.counts().resumeCalls, stoppedResumes, 'STOP leaves the context watcher inert');
-
-  h.startHook();
-  await sleep(50);
-  context.transition('closed');
-  await sleep(50);
-  const closedResumes = h.counts().resumeCalls;
-  context.transition('suspended');
-  await sleep(300);
-  assert.equal(h.counts().resumeCalls, closedResumes, 'a closed or torn-down session cannot recover');
-  assert.equal(h.contexts.length, 1, 'closed state does not create duplicate contexts');
-});
-
 test('remove + re-insert reuses the one source with zero re-capture', async () => {
   const h = loadHook();
   await sleep(250);
@@ -284,34 +233,6 @@ test('remove + re-insert reuses the one source with zero re-capture', async () =
   assert.equal(A.__tnSource, source, 'the SAME node is reused');
   assert.ok(source.connectCount > connectsAfterFirst, 'the same node is reconnected');
   assert.equal(source.disconnectCount, 0, 'still never disconnected');
-});
-
-test('detach never disconnects, keeps the cache entry, and releases the strong set boundedly', async () => {
-  const hookSrc = read('page-hook.js');
-  const detachFn = fnSrc(hookSrc, 'detachMediaElement');
-  assert.ok(detachFn.length > 0, 'detach helper exists');
-  assert.ok(!detachFn.includes('disconnect'), 'detach never disconnects the source');
-  assert.ok(!detachFn.includes('elementSources.delete') && !detachFn.includes('elementSources.clear'),
-    'detach never deletes the cache entry');
-  assert.ok(!detachFn.includes('.disconnect('), 'detach never disconnects a source node');
-
-  const h = loadHook();
-  await sleep(250);
-  const B = new h.FakeMediaElement();
-  await B.play();
-  await sleep(300);
-  assert.equal(B.__tnAttached, true, 'element attached');
-  const source = B.__tnSource;
-  assert.ok(source, 'cache entry exists');
-  h.fireMutations([{ addedNodes: [], removedNodes: [B] }]);
-  await sleep(300);
-  assert.equal(B.__tnAttached, false, 'removal leaves the present set');
-  assert.ok(B.__tnSource, 'cache entry survives removal');
-  assert.equal(source.disconnectCount, 0, 'source stays wired while removed');
-  h.fireMutations([{ addedNodes: [B], removedNodes: [] }]);
-  await sleep(300);
-  assert.equal(h.counts().createCalls, 1, 'surviving entry means zero re-capture');
-  assert.equal(B.__tnSource, source, 'same node reused after removal');
 });
 
 test('stop KEEPS the captured context (a live re-enable reuses it); destroy releases it', async () => {
@@ -367,41 +288,4 @@ test('stop KEEPS the captured context (a live re-enable reuses it); destroy rele
   await sleep(300);
   assert.equal(A.__tnAttached, true, 'the adopted element is managed again without a reload');
   assert.equal(A.__tnSource, source, 'still the same one source node');
-});
-
-test('a page-captured element is skipped and left unmuted by us', async () => {
-  const h = loadHook();
-  await sleep(250);
-
-  const B = new h.FakeMediaElement();
-  B.muted = false;
-  h.pageCapture(B);
-  await B.play();
-  await sleep(300);
-  assert.equal(h.counts().createCalls, 0, 'no capture attempted for a page-owned element');
-  assert.equal(B.__tnAttached !== true, true, 'never marked attached');
-  assert.equal(B.muted, false, 'not muted by us');
-
-  const C = new h.FakeMediaElement();
-  C.muted = false;
-  h.consumeCapture(C);
-  await C.play();
-  await sleep(300);
-  assert.equal(C.__tnAttached !== true, true, 'throw with no cache never attaches');
-  assert.equal(C.muted, false, 'not left muted by us');
-
-  const D = new h.FakeMediaElement();
-  await D.play();
-  await sleep(300);
-  assert.equal(D.__tnAttached, true, 'element captured');
-  const before = h.counts().createCalls;
-  const source = D.__tnSource;
-  D.__tnWebAudio = true;
-  h.fireMutations([{ addedNodes: [], removedNodes: [D] }]);
-  await sleep(300);
-  h.fireMutations([{ addedNodes: [D], removedNodes: [] }]);
-  await sleep(300);
-  assert.equal(h.counts().createCalls, before, 'cached source reused despite the latch');
-  assert.equal(D.__tnAttached, true, 're-inserted despite the latch');
-  assert.equal(D.__tnSource, source, 'same node reused');
 });

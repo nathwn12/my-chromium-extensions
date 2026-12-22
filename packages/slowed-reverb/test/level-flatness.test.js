@@ -4,7 +4,9 @@
 
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { Worker } = require('worker_threads');
 
 const SR = 48000;
 const SECONDS = 4.5;
@@ -77,42 +79,115 @@ function loadLevels() {
 }
 
 
-function loadWorkletClass(sr) {
-  const factory = new Function(
-    'sampleRate',
-    'AudioWorkletProcessor',
-    'registerProcessor',
-    workletSrc + '\nreturn DattorroReverbProcessor;'
-  );
-  const StubBase = class {
-    constructor() {
-      this.port = { onmessage: null, postMessage() {} };
+function renderWorkerMain() {
+  const { parentPort, workerData } = require('worker_threads');
+  const workletSrc = workerData.workletSrc;
+  function loadWorkletClass(sr) {
+    const factory = new Function(
+      'sampleRate',
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      workletSrc + '\nreturn DattorroReverbProcessor;'
+    );
+    const StubBase = class {
+      constructor() {
+        this.port = { onmessage: null, postMessage() {} };
+      }
+    };
+    let cls = null;
+    factory(sr, StubBase, (name, c) => {
+      void name;
+      cls = c;
+    });
+    return cls;
+  }
+  function renderWet(params, input) {
+    const Cls = loadWorkletClass(workerData.sr);
+    const p = new Cls();
+    p.handleMessage({ type: 'setParams', params });
+    const out = new Float32Array(input.length);
+    let done = 0;
+    const block = 1024;
+    while (done < input.length) {
+      const n = Math.min(block, input.length - done);
+      const oL = new Float32Array(n);
+      const oR = new Float32Array(n);
+      p.process([[input.subarray(done, done + n), input.subarray(done, done + n)]], [[oL, oR]]);
+      out.set(oL, done);
+      done += n;
     }
-  };
-  let cls = null;
-  factory(sr, StubBase, (name, c) => {
-    void name;
-    cls = c;
+    return out;
+  }
+  parentPort.on('message', (job) => {
+    try {
+      const wet = renderWet(job.params, job.input);
+      parentPort.postMessage({ id: job.id, wet: wet }, [wet.buffer]);
+    } catch (err) {
+      parentPort.postMessage({ id: job.id, error: String((err && err.stack) || err) });
+    }
   });
-  return cls;
 }
 
-function renderWet(params, input) {
-  const Cls = loadWorkletClass(SR);
-  const p = new Cls();
-  p.handleMessage({ type: 'setParams', params });
-  const out = new Float32Array(input.length);
-  let done = 0;
-  const block = 1024;
-  while (done < input.length) {
-    const n = Math.min(block, input.length - done);
-    const oL = new Float32Array(n);
-    const oR = new Float32Array(n);
-    p.process([[input.subarray(done, done + n), input.subarray(done, done + n)]], [[oL, oR]]);
-    out.set(oL, done);
-    done += n;
+const renderPool = { workers: [], idle: [], queue: [], inFlight: new Map(), nextId: 1, failure: null };
+
+function failRenderPool(err) {
+  if (!renderPool.failure) renderPool.failure = err;
+  const queued = renderPool.queue.splice(0);
+  for (const job of queued) job.reject(renderPool.failure);
+  for (const entry of renderPool.inFlight.values()) entry.job.reject(renderPool.failure);
+  renderPool.inFlight.clear();
+}
+
+function pumpRenderPool() {
+  while (renderPool.idle.length > 0 && renderPool.queue.length > 0) {
+    const worker = renderPool.idle.pop();
+    const job = renderPool.queue.shift();
+    renderPool.inFlight.set(job.id, { job: job, worker: worker });
+    worker.postMessage({ id: job.id, params: job.params, input: job.input });
   }
-  return out;
+}
+
+function ensureRenderPool() {
+  if (renderPool.workers.length > 0) return;
+  const count = Math.min(16, Math.max(1, os.cpus().length || 1));
+  const code = '(' + renderWorkerMain.toString() + ')();';
+  for (let i = 0; i < count; i++) {
+    const worker = new Worker(code, { eval: true, workerData: { workletSrc: workletSrc, sr: SR } });
+    worker.on('message', (msg) => {
+      const entry = renderPool.inFlight.get(msg.id);
+      if (!entry) return;
+      renderPool.inFlight.delete(msg.id);
+      renderPool.idle.push(worker);
+      if (msg.error) entry.job.reject(new Error(msg.error));
+      else entry.job.resolve(msg.wet);
+      pumpRenderPool();
+    });
+    worker.on('error', (err) => failRenderPool(err));
+    worker.on('exit', (code) => {
+      if (code !== 0) failRenderPool(new Error('render worker exited with code ' + code));
+    });
+    renderPool.workers.push(worker);
+    renderPool.idle.push(worker);
+  }
+}
+
+function submitRender(params, input) {
+  if (renderPool.failure) return Promise.reject(renderPool.failure);
+  ensureRenderPool();
+  return new Promise((resolve, reject) => {
+    renderPool.queue.push({ id: renderPool.nextId++, params: params, input: input, resolve: resolve, reject: reject });
+    pumpRenderPool();
+  });
+}
+
+function renderMany(jobs) {
+  return Promise.all(jobs.map((job) => submitRender(job.params, job.input)));
+}
+
+async function shutdownRenderPool() {
+  const workers = renderPool.workers.splice(0);
+  renderPool.idle.length = 0;
+  await Promise.all(workers.map((worker) => worker.terminate()));
 }
 
 
@@ -202,29 +277,30 @@ function spreadOf(values) {
 const windowFrom = Math.floor(SR * WIN_FROM);
 const windowTo = Math.floor(SR * WIN_TO);
 
-function renderSetting(triple, input, intensity) {
-  const mix = triple(intensity);
-  const wet = renderWet(mix.params, input);
-  const out = new Float32Array(input.length);
-  for (let n = 0; n < input.length; n++) out[n] = mix.dry * input[n] + mix.comp * wet[n];
-  return { mix, out, level: db(rms(out.subarray(windowFrom, windowTo))) };
-}
-
-function measure(triple, material, peakLevel, intensities, speeds) {
+async function measure(triple, material, peakLevel, intensities, speeds) {
   const total = Math.floor(SR * SECONDS);
   const src = material(SECONDS * 1.4, peakLevel);
-  const rows = [];
-  let worstPeak = 0;
+  const jobs = [];
   for (const speed of speeds) {
     const input = speed === 1 ? src.subarray(0, total) : resample(src, speed, total);
     for (const intensity of intensities) {
-      const rendered = renderSetting(triple, input, intensity);
-      const peak = peakOf(rendered.out);
-      worstPeak = Math.max(worstPeak, peak);
-      rows.push({ speed, intensity, level: rendered.level, peak, dry: rendered.mix.dry, comp: rendered.mix.comp });
+      jobs.push({ speed: speed, intensity: intensity, input: input, mix: triple(intensity) });
     }
   }
-  return { rows, worstPeak };
+  const wets = await renderMany(jobs.map((job) => ({ params: job.mix.params, input: job.input })));
+  const rows = [];
+  let worstPeak = 0;
+  for (let k = 0; k < jobs.length; k++) {
+    const job = jobs[k];
+    const wet = wets[k];
+    const out = new Float32Array(job.input.length);
+    for (let n = 0; n < job.input.length; n++) out[n] = job.mix.dry * job.input[n] + job.mix.comp * wet[n];
+    const level = db(rms(out.subarray(windowFrom, windowTo)));
+    const peak = peakOf(out);
+    worstPeak = Math.max(worstPeak, peak);
+    rows.push({ speed: job.speed, intensity: job.intensity, level: level, peak: peak, dry: job.mix.dry, comp: job.mix.comp });
+  }
+  return { rows: rows, worstPeak: worstPeak };
 }
 
 function printTable(rows, intensities) {
@@ -237,20 +313,22 @@ function printTable(rows, intensities) {
   }
 }
 
-function reportTransfer(triple, material) {
+async function reportTransfer(triple, material) {
   const total = Math.floor(SR * SECONDS);
   const input = material(SECONDS * 1.4, 0.5).subarray(0, total);
   const inLevel = rms(input.subarray(windowFrom, windowTo));
-  const cells = INTENSITIES.filter((i) => i > 0).map((intensity) => {
-    const mix = triple(intensity);
-    const wet = renderWet(mix.params, input);
+  const mixes = INTENSITIES.filter((i) => i > 0).map((intensity) => ({ intensity: intensity, mix: triple(intensity) }));
+  const wets = await renderMany(mixes.map((entry) => ({ params: entry.mix.params, input: input })));
+  const cells = mixes.map((entry, idx) => {
+    const wet = wets[idx];
+    const mix = entry.mix;
     const k = rms(wet.subarray(windowFrom, windowTo)) / (mix.params.wetGain * inLevel);
-    return 'i=' + intensity.toFixed(2) + ' k=' + k.toFixed(4) + ' comp=' + mix.comp.toFixed(3);
+    return 'i=' + entry.intensity.toFixed(2) + ' k=' + k.toFixed(4) + ' comp=' + mix.comp.toFixed(3);
   });
   console.log('     wet transfer at speed 1.00: ' + cells.join(' | '));
 }
 
-function main() {
+async function main() {
   const shipped = loadLevels();
   check('0a. the shipped mix code is readable', Boolean(shipped), 'computeMixLevels / transfer table not found');
   if (!shipped) {
@@ -327,8 +405,8 @@ function main() {
       '] comp=[' + INTENSITIES.map((i) => triple(i).comp.toFixed(3)).join(' ') + ']'
   );
 
-  const primary = measure(triple, musicLike, 0.5, INTENSITIES, SPEEDS);
-  reportTransfer(triple, musicLike);
+  const primary = await measure(triple, musicLike, 0.5, INTENSITIES, SPEEDS);
+  await reportTransfer(triple, musicLike);
   console.log('\nprimary material, output RMS in dBFS (input peak 0.5):');
   printTable(primary.rows, INTENSITIES);
   const total = spreadOf(primary.rows.map((r) => r.level));
@@ -380,7 +458,7 @@ function main() {
   );
   check('6. the wet path is compensated, never attenuated', triple(1).comp >= 1, 'comp ' + triple(1).comp.toFixed(3));
   check('7. nothing clips at input peak 0.5', primary.worstPeak <= 1, 'peak ' + primary.worstPeak.toFixed(3));
-  const hot = measure(triple, musicLike, 0.9, INTENSITIES, SPEEDS);
+  const hot = await measure(triple, musicLike, 0.9, INTENSITIES, SPEEDS);
   const hotCell = hot.rows.filter((r) => r.intensity === 1 && r.speed === 1)[0];
   const hotWorst = hot.rows.reduce((worst, row) => (row.peak > worst.peak ? row : worst), hot.rows[0]);
   console.log(
@@ -398,7 +476,7 @@ function main() {
     'peak ' + hotWorst.peak.toFixed(3) + ' at speed ' + hotWorst.speed + ', intensity ' + hotWorst.intensity
   );
 
-  const offGrid = measure(triple, musicLike, 0.5, [0, ...OFF_GRID], [1]);
+  const offGrid = await measure(triple, musicLike, 0.5, [0, ...OFF_GRID], [1]);
   console.log(
     '     off-grid intensities: ' +
       offGrid.rows.map((r) => 'i=' + r.intensity.toFixed(2) + ' ' + r.level.toFixed(2)).join('  ')
@@ -414,7 +492,7 @@ function main() {
     const mix = triple(intensity);
     return { params: mix.params, dry: mix.dry, comp: 1 };
   };
-  const control = measure(legacy, musicLike, 0.5, INTENSITIES, [1]);
+  const control = await measure(legacy, musicLike, 0.5, INTENSITIES, [1]);
   const controlSpread = spreadOf(control.rows.map((r) => r.level));
   console.log(
     '     control (comp=1) intensity spread: ' + controlSpread.toFixed(2) + ' dB | ' +
@@ -426,7 +504,7 @@ function main() {
     'control spread only ' + controlSpread.toFixed(2) + ' dB'
   );
 
-  const dark = measure(triple, darkMaterial, 0.5, INTENSITIES, SPEEDS);
+  const dark = await measure(triple, darkMaterial, 0.5, INTENSITIES, SPEEDS);
   console.log('\ndark material, output RMS in dBFS (input peak 0.5):');
   printTable(dark.rows, INTENSITIES);
   const darkReference = dark.rows.filter((r) => r.speed === 1);
@@ -455,4 +533,11 @@ function main() {
   }
 }
 
-main();
+main().then(
+  () => shutdownRenderPool(),
+  async (err) => {
+    console.error('FAIL harness error (' + String((err && err.stack) || err) + ')');
+    process.exitCode = 1;
+    await shutdownRenderPool();
+  }
+);

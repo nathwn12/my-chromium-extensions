@@ -4,6 +4,10 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.19] - 2026-12-22
+
+- Settings hints: explains that Enabled mirrors the popup toggles and that a blank Application ID uses the built-in shared ID. Dead code pruned in the bridge status helper.
+
 ## [1.4.18] - 2026-12-12
 
 - Fix: the native host now connects on the background hello instead of waiting for the first activity, so an idle bridge settles connected or waiting for Discord on hello alone instead of sitting at Waiting for Discord with Discord already running.
