@@ -46,13 +46,6 @@ const MIN_GAIN_DB = -12;
 const MAX_GAIN_DB = 12;
 
 function dbToGain(db) { return Math.pow(10, db / 20); }
-function clampNumber(value, min, max) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 0;
-  if (n < min) return min;
-  if (n > max) return max;
-  return n;
-}
 function clampTargetLufsDb(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return TARGET_LUFS_DEFAULT;

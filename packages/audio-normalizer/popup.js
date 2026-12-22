@@ -67,7 +67,6 @@ function requireStoredTruth(res) {
 }
 
 /**
- * Re-read the stored truth and apply it to the controls.
  * Rejects when the background does not report ok so callers
  * never mistake a failed read for the stored truth.
  * @returns {Promise<Record<string, unknown> | null>}

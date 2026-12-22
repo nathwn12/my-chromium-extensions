@@ -13,7 +13,6 @@
 (function (root) {
   "use strict";
 
-  /** Every tunable selector, regex and cap lives here. */
   const RULES = {
     maxChars: 128,
 
@@ -191,7 +190,6 @@
     return out;
   }
 
-  /** Remove the leading "Watch … on Crunchyroll." clause from a meta description. */
   function stripWatchPrefix(value) {
     if (typeof value !== "string") return value;
     return value.replace(RULES.synopsis.watchPrefix, "");

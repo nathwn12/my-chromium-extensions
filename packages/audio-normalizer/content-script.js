@@ -392,9 +392,7 @@ const METER_FRESH_MS = 150;
     return '';
   }
 
-  /**
-   * @returns {boolean} true when the listener set is armed for this frame
-   */
+  /** @returns {boolean} */
   function ensureBootstrapListeners() {
     if (state.bootstrapped || !state.siteKey || state.detached) return state.bootstrapped;
 

@@ -636,8 +636,8 @@
   }
 
   /**
-   * Record why an element stays unprocessed. Nothing is muted and nothing is
-   * retried: the element keeps playing at its native level.
+   * Nothing is muted and nothing is retried: the element keeps playing at
+   * its native level.
    * @param {any} mediaElement
    * @param {string} reason
    */

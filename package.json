@@ -1,7 +1,7 @@
 {
   "name": "my-chromium-extensions",
   "private": true,
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "packages/*"
   ],
@@ -11,6 +11,7 @@
   "scripts": {
     "check": "node scripts/verify-integration.mjs && bun run check:worktrees && bun run check:litter && bun run check:version-bump && bun run check:ui-kit && bun run check:native && bun run test && bun run test:versions && bun run test:installer && bun run test:scripts && bun run lint && bun run typecheck && bun run docs:lint",
     "test": "bun run --filter audio-normalizer --filter crunchy-presence --filter presence-suite --filter slowed-reverb --filter youtube-music-presence test",
+    "test:retired": "bun run --filter crunchy-presence --filter youtube-music-presence test",
     "test:versions": "node scripts/check-versions.mjs",
     "check:worktrees": "node scripts/check-worktrees.mjs",
     "check:litter": "node scripts/check-litter.mjs",
@@ -32,7 +33,7 @@
     "docs:lint": "bun run docs:check && bun run docs:lint:md && bun run docs:lint:yaml"
   },
   "devDependencies": {
-    "markdownlint-cli2": "0.24.2",
+    "markdownlint-cli2": "0.25.0",
     "yaml": "2.9.1"
   }
 }

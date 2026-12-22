@@ -131,7 +131,7 @@ async function readSiteRecord(siteKey) {
 }
 
 /**
- * Persist one per-site record with a SINGLE `set` carrying a SINGLE
+ * Persist one per-site record with a SINGLE `set` carrying a SINGLE record.
  * @param {string} siteKey normalized site key
  * @param {{ enabled: boolean, gainDb: number, targetLufs?: number, ceilingDb?: number, seq: number, mirror: boolean, excluded?: boolean }} record
  */
@@ -166,7 +166,6 @@ function tnHookTeardownAll(mode) {
 }
 
 /**
- * Control a single frame's hook.
  * @param {number} tabId
  * @param {number} frameId
  * @param {string} action
@@ -191,7 +190,7 @@ async function controlHookFrame(tabId, frameId, action, payload) {
 }
 
 /**
- * Worker-driven teardown for every frame of a tab, used when exclusion must
+ * Worker-driven teardown for every frame of a tab.
  * @param {number} tabId
  * @param {'stop'|'destroy'} mode
  */
@@ -266,10 +265,7 @@ async function isSiteBlocked(siteKey) {
   });
 }
 
-/**
- * The host keys that are currently excluded, as one read.
- * @returns {Promise<{ ok: boolean, hosts: string[] }>}
- */
+/** @returns {Promise<{ ok: boolean, hosts: string[] }>} */
 async function readExcludedHosts() {
   try {
     const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
@@ -293,10 +289,7 @@ async function readExcludedHosts() {
   }
 }
 
-/**
- * The frame gate.
- * @param {string[]} excludedHosts
- */
+/** @param {string[]} excludedHosts */
 function installFrameGate(excludedHosts) {
   const host = String((typeof location !== 'undefined' && location.hostname) || '')
     .toLowerCase()
@@ -321,7 +314,6 @@ function installFrameGate(excludedHosts) {
 }
 
 /**
- * Run {@link installFrameGate} in the given frames.
  * @param {chrome.scripting.InjectionTarget} target
  * @param {'ISOLATED'|'MAIN'} world
  * @returns {Promise<{ ok: boolean, error?: string, frames: Array<{ frameId?: number, host?: string, excluded?: boolean, present?: boolean }> }>}
@@ -347,10 +339,7 @@ async function injectFrameGate(target, world) {
   }
 }
 
-/**
- * Extract the field-level intent from a SET_SITE_STATE message.
- * @param {Record<string, unknown>} message
- */
+/** @param {Record<string, unknown>} message */
 function extractIntentSet(message) {
   const rawSet = /** @type {unknown} */ (message.set);
   if (rawSet && typeof rawSet === 'object') {
@@ -432,10 +421,7 @@ function canAccessTabUrl(url) {
 }
 
 
-/**
- * Every per-site record in storage, keyed by site key (full hostname).
- * @param {Record<string, unknown>} all
- */
+/** @param {Record<string, unknown>} all */
 function collectPerSiteRecords(all) {
   /** @type {Map<string, { enabled: boolean, gainDb: number, targetLufs: number, ceilingDb: number, seq: number, mirror: boolean, excluded: boolean, seen: boolean }>} */
   const records = new Map();
@@ -449,7 +435,6 @@ function collectPerSiteRecords(all) {
 }
 
 /**
- * Legacy-only enables: a site switched on before per-site records existed and
  * @param {Record<string, unknown>} all
  * @param {Map<string, unknown>} records
  */
@@ -483,10 +468,7 @@ function collectLegacyEnabledSiteKeys(all, records) {
   return out;
 }
 
-/**
- * The content-script registration implied by stored truth.
- * @returns {Promise<{ matches: string[], excludeMatches: string[], seq: number }>}
- */
+/** @returns {Promise<{ matches: string[], excludeMatches: string[], seq: number }>} */
 async function deriveContentScriptRegistration() {
   const all = /** @type {Record<string, unknown>} */ (await readStorageSnapshot());
   const globalDefault = backgroundShared.normalizeGlobalDefault(all[backgroundShared.GLOBAL_DEFAULT_KEY]);
@@ -1058,7 +1040,6 @@ async function softRecheckDocument(tabId, siteKey) {
 }
 
 /**
- * Inject the ISOLATED pair into open tabs of a site.
  * @param {string} siteKey
  * @param {{ includeDescendants?: boolean }} [options] descendants of the key
  */

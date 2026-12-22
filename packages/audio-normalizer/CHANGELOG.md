@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.11.4] - 2026-12-22
+
+- Fix: legacy site keys for multi-label ccTLD domains (co.nz, com.cn, co.in and similar) now resolve to the registrable domain instead of the public suffix, so unrelated sites under those suffixes no longer share one legacy record.
+- Fix: subdomains of the default-excluded music.youtube.com host stay isolated from the youtube.com family record instead of adopting it.
+- Fix: bracketed IPv6 site keys produce single-bracketed match patterns in plural registrations, and site-key derivation stays idempotent for trailing-dot bracketed IPv6 hosts.
+- Change: trim restating prose comments; type annotations and invariant notes are unchanged.
+
 ## [5.11.3] - 2026-12-15
 
 - Fix: revert the 5.11.2 optional host permissions change. Host permissions are required at install again (`host_permissions`), restoring the per-site enable behavior from 5.11.1. The optional-permission flow left previously enabled sites stuck off after update because host grants could not be re-requested without a user gesture.
