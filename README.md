@@ -59,7 +59,7 @@ node scripts/verify-integration.mjs
 
 Tests run in Node, never in a browser. The full gate is `bun run check`.
 
-## Releasing
+### Releasing
 
 Releases are manual. `node scripts/release.mjs <package> <x.y.z> --release`
 dispatches `.github/workflows/release.yml` for one product, waits for the run,
@@ -67,7 +67,7 @@ and verifies the result. Each product owns one fixed release tag named after
 the product; a dispatch overwrites only that release's zip asset and moves
 only that tag. A hand-pushed tag starts nothing.
 
-## Retired
+### Retired
 
 - [Crunchy Presence](packages/crunchy-presence/README.md) — superseded by
   Presence Suite.
@@ -76,9 +76,13 @@ only that tag. A hand-pushed tag starts nothing.
 
 `ui-kit` and `native-core` are shared libraries, not extensions.
 
+## Status
+
+**Experimental** — pre-release; interfaces may change.
+
 ## Links
 
-- [Troubleshooting](TROUBLESHOOTING.md)
 - [Issues](https://github.com/nathwn12/my-chromium-extensions/issues)
 - [Releases](https://github.com/nathwn12/my-chromium-extensions/releases)
-- [MIT](LICENSE)
+- [Troubleshooting](TROUBLESHOOTING.md)
+- [MIT licence](LICENSE)
