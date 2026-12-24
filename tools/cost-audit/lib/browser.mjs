@@ -1,4 +1,3 @@
-
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -6,7 +5,6 @@ import { connect } from "./cdp.mjs";
 
 const SCRATCH = "C:\\Users\\nathan\\AppData\\Local\\Temp\\opencode\\cx";
 
-/** Probed in order, exactly as the brief orders them. */
 export const BROWSER_CANDIDATES = [
   { name: "Brave", path: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe" },
   { name: "Chrome", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
@@ -20,7 +18,6 @@ export function findBrowser({ exists = existsSync } = {}) {
   return null;
 }
 
-/** `DevToolsActivePort` holds the port on the first line, the socket path on the second. */
 export function parseDevToolsActivePort(text) {
   const lines = String(text ?? "").trim().split(/\r?\n/);
   if (lines.length < 2) return null;
@@ -105,7 +102,6 @@ export function makeProfileDir(prefix = "profile") {
   return mkdtempSync(join(SCRATCH, `${prefix}-`));
 }
 
-/** Flags that make a launch silent. Audit and refusal both read this list. */
 export const REQUIRED_SILENT_FLAGS = ["--mute-audio", "--autoplay-policy=no-user-gesture-required"];
 
 /**
@@ -139,7 +135,6 @@ function assertSilent(argv, headless) {
   }
 }
 
-/** Every argv this harness can produce, checked. Returns problems, empty when safe. */
 export function silentCheck() {
   const problems = [];
   for (const headless of [true, false]) {
@@ -171,7 +166,6 @@ function runPowerShell(script) {
   return "";
 }
 
-/** PIDs of browsers whose command line carries this exact throwaway profile. */
 export function strayPids(profileDir) {
   const literal = String(profileDir).replace(/'/g, "''");
   const output = runPowerShell(
@@ -184,7 +178,6 @@ export function strayPids(profileDir) {
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-/** Kill only browsers started with this throwaway profile. Never the owner's. */
 export function killStrays(profileDir) {
   const before = strayPids(profileDir);
   if (!before.length) return { killed: [], remaining: [] };
@@ -195,7 +188,6 @@ export function killStrays(profileDir) {
   return { killed: before, remaining: strayPids(profileDir) };
 }
 
-/** Kill the browser and remove the throwaway profile. Never throws. */
 export async function stop({ client, child, profileDir }) {
   const problems = [];
   try {
@@ -225,7 +217,6 @@ export async function stop({ client, child, profileDir }) {
   return problems.concat(`leftover profile at ${profileDir} — remove it by hand`);
 }
 
-/** `Extensions.loadUnpacked` for each package; returns [{package, id, name, version}]. */
 export async function loadUnpacked(client, packages) {
   const loaded = [];
   for (const pkg of packages) {
@@ -243,7 +234,6 @@ export async function loadUnpacked(client, packages) {
   }));
 }
 
-/** Every extension the profile has loaded, ours and Chrome's own components. */
 export async function listExtensions(client) {
   const { extensions } = await client.send("Extensions.getExtensions");
   return extensions;

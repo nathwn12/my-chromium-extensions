@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Single source of truth for the release notes body.
-// Usage: node scripts/release-body.mjs <product>
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,8 +30,6 @@ export function requiresNativeHost(product) {
   return Array.isArray(permissions) && permissions.includes("nativeMessaging");
 }
 
-// The released section of the package changelog: the bullet lines under the
-// heading for exactly this version, and nothing from an older release.
 export function releasedChanges(product, version = manifestOf(product).version) {
   const text = readFileSync(join(ROOT, "packages", product, "CHANGELOG.md"), "utf8");
   const lines = text.split(/\r?\n/);
@@ -104,7 +100,6 @@ if (invokedDirectly) {
     process.exit(1);
   }
   try {
-    // Write verbatim: one body, no trailing newline and therefore no trailing blank line.
     process.stdout.write(releaseBody(args[0]));
   } catch (error) {
     console.error(`release-body: ${error.message}`);

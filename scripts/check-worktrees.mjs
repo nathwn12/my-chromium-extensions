@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Repo-owned no-worktree gate. CI and agents run this instead of the
-// harness-only guard, so the rule lives in the repo it governs. Reads git's own
-// worktree list and treats the main checkout as the only legal entry: this
-// repository keeps one checkout, one active branch, one Git writer. A prunable
-// entry counts as a failure, since it is stale worktree state either way. No
-// dependencies.
-// Usage: node scripts/check-worktrees.mjs [<repo>] [--json] [--help]
-// Exit 0 = main checkout only, 1 = extra or prunable worktree, 2 = bad args/no repo.
 
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";

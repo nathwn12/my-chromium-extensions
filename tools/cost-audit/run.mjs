@@ -42,7 +42,6 @@ const PACKAGES = [
   { name: "crunchy-presence", dir: join(REPO_ROOT, "packages", "crunchy-presence") },
 ];
 
-/** Page-world globals each package installs when it is live. */
 const MARKERS = {
   "audio-normalizer": ["__tabNormalizerHookV5"],
   "slowed-reverb": ["__slowedReverbAudioPageHook"],
@@ -55,10 +54,6 @@ const NEVER_CONFIGURED_HOST = "never-configured.test";
 const SEEN_OFF_HOST = "seen-off.test";
 const OTHER_ENABLED_HOST = "elsewhere.test";
 
-/**
- * Read Slowed Reverb's own live state from its isolated world, so a missing
- * audio graph is reported with a reason instead of a guess.
- */
 const SLOWED_REVERB_PROBE = `(() => {
   try {
     var api = globalThis.__slowedReverbAudioContent || null;
@@ -108,7 +103,6 @@ function usage() {
   ].join("\n");
 }
 
-/** chrome.storage.local items that put one package into a known state for a host. */
 function seedItems(pkg, { host, excluded = false, seen = false }) {
   if (pkg === "audio-normalizer") {
     const record = { enabled: !seen, gainDb: 0, seq: 1, mirror: !seen };

@@ -1,15 +1,3 @@
-/**
- * Crunchy Presence — DOM extraction.
- *
- * Loaded by the manifest as a *classic* content script (Chrome cannot load
- * content scripts as ES modules), so it exposes `globalThis.CrunchyrollExtract`.
- * `content.js` consumes it; the test suite evaluates this file in a `vm`
- * sandbox with a fake document/navigator, so every DOM touch stays behind the
- * injected `doc` / `nav` arguments.
- *
- * Rule of this file: never throw. Every field is nullable; a malformed page
- * yields nulls, never an exception.
- */
 (function (root) {
   "use strict";
 
@@ -122,7 +110,6 @@
     }
   };
 
-
   function clean(value) {
     if (typeof value !== "string") return null;
     let text = value
@@ -161,11 +148,6 @@
     return null;
   }
 
-  /**
-   * Direct links may only leave this file as an absolute https URL.
-   * A relative reference is resolved against the page URL (which must itself
-   * be https), never against an http base.
-   */
   function absoluteHttps(value, base) {
     if (typeof value !== "string") return null;
     const text = value.trim();
@@ -217,7 +199,6 @@
     return false;
   }
 
-  /** Synopsis text: full length for later smart truncation, never boilerplate. */
   function cleanSynopsis(value) {
     if (typeof value !== "string") return null;
     const text = stripQuotes(
@@ -260,11 +241,6 @@
     return Number.isFinite(n) ? n : null;
   }
 
-  /**
-   * ISO-8601 duration -> seconds. Crunchyroll writes
-   * "PT24M0.023999999999887223S" on the VideoObject, so hours, minutes,
-   * seconds and days all parse; the result is rounded to whole milliseconds.
-   */
   function isoDuration(value) {
     if (typeof value !== "string") return null;
     const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(
@@ -333,7 +309,6 @@
     return lower.length < 2;
   }
 
-
   function pickArtwork(artwork) {
     if (!artwork) return null;
     const list = Array.isArray(artwork) ? artwork : [artwork];
@@ -375,7 +350,6 @@
     if (!title && !series && !artwork) return null;
     return { title: title, series: series, artwork: artwork };
   }
-
 
   function flattenJsonLd(data) {
     let out = [];
@@ -517,7 +491,6 @@
     return found;
   }
 
-
   function readMeta(doc) {
     const title = clean(attrOf(queryOne(doc, RULES.meta.title), "content"));
     const image =
@@ -526,7 +499,6 @@
     if (!title && !image) return null;
     return { title: title, image: image };
   }
-
 
   function parseTitleText(text) {
     if (!text) return null;
@@ -550,7 +522,6 @@
     }
     return null;
   }
-
 
   function ancestorHeading(video) {
     let node = video;
@@ -597,7 +568,6 @@
     }
     return null;
   }
-
 
   function domSynopsis(doc) {
     for (let s = 0; s < RULES.synopsis.dom.length; s += 1) {
@@ -658,7 +628,6 @@
 
     return domSynopsis(doc);
   }
-
 
   function extract(doc, nav) {
     doc = doc || root.document || {};

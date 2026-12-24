@@ -2,7 +2,6 @@
 
 /* global require, __dirname, setImmediate */
 
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -13,7 +12,6 @@ const ROOT = path.join(__dirname, '..');
 const actions = require(path.join(ROOT, 'player-actions.js'));
 
 const HOST_ATTR = 'data-slra-player-actions';
-
 
 function createDom() {
   class ClassList {
@@ -321,7 +319,6 @@ function createDom() {
   };
 }
 
-
 function createTimers() {
   let nextId = 1;
   const timeouts = new Map();
@@ -535,7 +532,6 @@ function createHarness(options) {
   };
 }
 
-
 const EMPTY = { kind: 'empty' };
 const INVALID = { kind: 'invalid' };
 const time = (seconds) => ({ kind: 'time', seconds });
@@ -575,7 +571,6 @@ for (const { input, expected } of formatCases) {
     assert.equal(actions.formatTime(input), expected);
   });
 }
-
 
 const loop = (overrides) => ({
   active: true,
@@ -672,13 +667,11 @@ for (const { name, state, expected } of engagedCases) {
   });
 }
 
-
 test('guard: blank From resolves a To-only section to the song start', () => {
   const state = { active: true, startSeconds: null, endSeconds: 90 };
   assert.equal(actions.resolveEndSeekTarget(state, 300), 0);
   assert.equal(actions.resolveSeekTarget(state, { currentTime: 89.96, duration: 300, paused: false, seeking: false }), 0);
 });
-
 
 test('guard: an explicit end loops when duration is NaN or Infinity', () => {
   const state = { active: true, startSeconds: 30, endSeconds: 60 };
@@ -690,7 +683,6 @@ test('guard: an explicit end loops when duration is NaN or Infinity', () => {
     );
   }
 });
-
 
 test('guard: a typed end past the song end clamps to the song end', () => {
   const state = { active: true, startSeconds: 10, endSeconds: 9999 };
@@ -705,7 +697,6 @@ test('guard: a typed end past the song end clamps to the song end', () => {
   );
 });
 
-
 test('guard: a threshold at or below start + 50 ms disarms the loop', () => {
   const collapsed = { active: true, startSeconds: 30, endSeconds: 30 };
   assert.equal(actions.resolveSeekTarget(collapsed, { currentTime: 31, duration: 300, paused: false, seeking: false }), null);
@@ -715,7 +706,6 @@ test('guard: a threshold at or below start + 50 ms disarms the loop', () => {
   const past = { active: true, startSeconds: 30, endSeconds: 30.2 };
   assert.equal(actions.resolveEndSeekTarget(past, 300), 30);
 });
-
 
 const entry = (overrides) => ({
   videoId: 'video-a',
@@ -819,7 +809,6 @@ test('capSaved: keeps the newest entries and drops the oldest', () => {
   assert.equal(actions.capSaved(saved.slice(0, 3), 100).length, 3);
 });
 
-
 test('cap: SAVED_LIMIT is the one shared 1000-song ceiling, no TTL', () => {
   assert.equal(actions.SAVED_LIMIT, 1000, 'the shared export is the single cap');
   const saved = [];
@@ -833,7 +822,6 @@ test('cap: SAVED_LIMIT is the one shared 1000-song ceiling, no TTL', () => {
   assert.deepEqual(Object.keys(capped[999]).sort(), ['endSeconds', 'startSeconds', 'videoId'],
     'no expiry or saved-at field is introduced');
 });
-
 
 test('songKeyFrom prefers the URL v param over the media source', () => {
   assert.equal(actions.songKeyFrom('https://music.youtube.com/watch?v=abc&list=x', 'blob:src'), 'abc');
@@ -880,7 +868,6 @@ test('guard: one restore per song visit', () => {
   actions.beginSong(session, 'song-b');
   assert.equal(actions.songRestorePending(session, 'song-a'), true);
 });
-
 
 test('wheelPixels converts deltaMode lines and pages to pixels', () => {
   assert.equal(actions.wheelPixels({ deltaY: -100, deltaMode: 0 }), -100);
@@ -998,7 +985,6 @@ test('wheel: trackpad accumulation snaps when the grid is crossed', () => {
   });
 });
 
-
 function fakeNode(tagName, options) {
   const settings = options || {};
   const attributes = new Map(Object.entries(settings.attributes || {}));
@@ -1030,13 +1016,11 @@ const getStyle = (node) => ({
   display: node.computedDisplay || 'block',
 });
 
-/** Puts the node inside the persistent player bar. */
 function inBar(node) {
   node.parentElement = fakeNode('ytmusic-player-bar');
   return node;
 }
 
-/** Puts the node inside the player panel; `hidden` models an inactive player. */
 function inPanel(node, options) {
   const settings = options || {};
   node.parentElement = fakeNode('div', {
@@ -1155,7 +1139,6 @@ test('wheel guard: an open dialog or a modal keeps the wheel', () => {
   const modal = fakeNode('div', { attributes: { 'aria-modal': 'true' } });
   assert.equal(actions.shouldHandleWheel(wheelEvent(), fakeNode('span', { parent: modal }), predicateDoc(), getStyle).handle, false);
 });
-
 
 test('controller: start installs one wheel listener and one panel host; stop removes them', async () => {
   const harness = createHarness();
@@ -2024,7 +2007,6 @@ test('controller: the service-worker save path is used when the content script s
   assert.equal(harness.status(), 'Saved');
 });
 
-/** One ordered writer, as background.js implements it. */
 function createSectionQueue(storage) {
   let chain = Promise.resolve();
   return (entry) => {
@@ -2104,7 +2086,6 @@ test('controller: status copy mirrors the section state', async () => {
   assert.equal(harness.status(), 'Repeat off');
   assert.equal(harness.timers.intervalCount(), 1);
 });
-
 
 test('controller: guard - no song id means no loop seek; the same id resumes, a new one clears', async () => {
   const harness = createHarness();
@@ -2266,7 +2247,6 @@ test('controller: guard - a reply from before a restart cannot overwrite the new
   assert.equal(pending[2].percent, 60);
 });
 
-
 test('controller: guard - Clear cancels an outstanding From retry and never seeks', async () => {
   const harness = createHarness();
   await harness.start();
@@ -2291,7 +2271,6 @@ test('controller: guard - Clear cancels an outstanding From retry and never seek
   assert.equal(writes, afterFrom);
   assert.equal(harness.fromValue(), '');
 });
-
 
 test('identity: an element swap on a watch URL keeps the saved range', async () => {
   const storage = createStorage({
@@ -2526,7 +2505,6 @@ test('ui: without an id the status is medium-neutral', async () => {
   assert.equal(harness.status(), 'Play a track to repeat');
 });
 
-
 test('storage keeps sections under one playerActions key with no volume field', async () => {
   const storage = createStorage();
   const harness = createHarness({ storage });
@@ -2546,7 +2524,6 @@ test('storage keeps sections under one playerActions key with no volume field', 
   assert.equal(Number.isInteger(saved.startSeconds), true);
   assert.equal(saved.endSeconds, null);
 });
-
 
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 const manifestSource = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
@@ -2596,7 +2573,6 @@ test('static: the content script wires the player-actions module in one place', 
   assert.equal(mentions.length, 1);
   assert.equal(contentScriptSource.includes('createPlayerActions'), true);
 });
-
 
 const pageHookSource = fs.readFileSync(path.join(ROOT, 'page-hook.js'), 'utf8');
 
@@ -2909,7 +2885,6 @@ test('static: content-script owns mute policy; the hook only restores it', () =>
   assert.equal(/\.muted\s*=/.test(contentScriptSource), true);
 });
 
-
 const YTM_SLOPE = 0.00741;
 const ytmElement = (player) => player * YTM_SLOPE;
 
@@ -2990,7 +2965,6 @@ test('controller: YTM scale - the fallback writes the element at YTM scale', asy
   assert.deepEqual(harness.pageHook.uiSyncs, [55]);
 });
 
-
 test('controller: a native volume push becomes truth - the next wheel starts from it', async () => {
   const harness = createHarness({ mediaOptions: { volume: ytmElement(60) } });
   await harness.start();
@@ -3043,7 +3017,6 @@ test('page-hook: slider input and the poll post player truth, deduped', () => {
   hook.runIntervals();
   assert.deepEqual(hook.pushes().map((push) => push.volume), [40, 55, 57]);
 });
-
 
 test('F4: a post-invalidation From commit vouches the URL song and a stale read cannot undo it', async () => {
   const section = { videoId: 'song-a', startSeconds: 30, endSeconds: 60 };

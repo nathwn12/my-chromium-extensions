@@ -1,8 +1,6 @@
-
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-/** Manifest match patterns for a package: what it can ever touch. */
 export function manifestPatterns(dir) {
   try {
     const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -13,7 +11,6 @@ export function manifestPatterns(dir) {
   }
 }
 
-/** True when any top-level .js file in the package mentions the token. */
 export function packageMentions(dir, token, { depth = 1 } = {}) {
   return sourceGrep(dir, token, { depth }).matches.length > 0;
 }
@@ -65,9 +62,6 @@ function listScripts(dir, depth) {
   return out;
 }
 
-/** `match pattern` → host (`*://*.example.com/*` → `*.example.com`).
- * Returns null for `<all_urls>`, the bare wildcard patterns, and anything without a host.
- */
 export function patternHost(pattern) {
   const match = /^[a-z*]+:\/\/([^/]+)\//i.exec(String(pattern ?? ""));
   if (!match) return null;
@@ -76,7 +70,6 @@ export function patternHost(pattern) {
   return host;
 }
 
-/** Contract rule: a host matches an exclusion key when it is the key or a subdomain of it. */
 export function hostCovers(key, host) {
   const k = String(key ?? "").toLowerCase();
   const h = String(host ?? "").toLowerCase();
@@ -84,11 +77,10 @@ export function hostCovers(key, host) {
   return h === k || h.endsWith(`.${k}`);
 }
 
-/** Does any pattern in the list target this host, directly or through a wildcard? */
 export function patternsCoverHost(patterns, host) {
   for (const pattern of patterns ?? []) {
     const patternHostValue = patternHost(pattern);
-    if (!patternHostValue) return true; // <all_urls> / *://*/* covers everything
+    if (!patternHostValue) return true;
     const bare = patternHostValue.startsWith("*.") ? patternHostValue.slice(2) : patternHostValue;
     if (hostCovers(bare, host) || bare === host) return true;
   }

@@ -12,9 +12,6 @@ const TARGET_LUFS = -16;
 
 function loadProcessor(source = SRC, rate = SR) {
   let Captured = null;
-  // Same-realm load: the identical source runs with the same sandbox globals.
-  // A vm context deoptimizes the per-sample DSP loop ~6x (cross-realm typed
-  // arrays); outputs are bit-identical (verified against the vm loader).
   new Function('sampleRate', 'registerProcessor', 'AudioWorkletProcessor', 'console', source)(
     rate,
     (_name, cls) => { Captured = cls; },
@@ -43,9 +40,6 @@ function newProcessor(opts = {}) {
 
 const templateCache = new Map();
 function blockTemplate(amp, freq) {
-  // drive() historically fills each block with block-local phase, so every
-  // block carries identical samples. Cache that one block per (amp, freq);
-  // the worklet only reads its input, so reuse is bit-identical.
   const key = amp + '|' + freq;
   let tpl = templateCache.get(key);
   if (!tpl) {
@@ -205,7 +199,6 @@ test('cold probe: a louder program is cut fast, and the quiet side still reaches
   assert.ok(Math.abs(outputLufs - TARGET_LUFS) <= 0.5,
     'the quiet side reaches target without a cold-window boost: ' + outputLufs.toFixed(2) + ' LUFS');
 });
-
 
 function driveBurst(proc, peak, seconds) {
   const quanta = Math.round((SR * seconds) / BLOCK);

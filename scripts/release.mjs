@@ -76,8 +76,6 @@ function readInputs(root, pkgs) {
   return files;
 }
 
-// The workflow tags an annotated tag object, so the ref points at the tag and
-// not at the commit. Peel it; a lightweight tag already points at the commit.
 function tagCommit(tag) {
   const read = (path) => {
     const result = attempt("gh", ["api", path, "--jq", ".object.type + \" \" + .object.sha"], ROOT);
@@ -92,8 +90,6 @@ function tagCommit(tag) {
   return peeled?.kind === "commit" ? peeled.sha : `${ref.kind} ${ref.sha}`;
 }
 
-// The readback compares the zip's own manifest, never a version inferred from
-// a tag name. A small central-directory reader avoids a host unzip dependency.
 function zipManifestVersion(zip) {
   const buf = readFileSync(zip);
   const EOCD = 0x06054b50;
@@ -175,8 +171,6 @@ if (flags.has("--release")) {
   }
   console.log(`dispatched ${pkg} ${bump} at ${head}: run ${id}`);
   let watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);
-  // A run dispatched seconds ago can 404 while the API catches up; that is not a
-  // failed release. Retry a bounded number of times before believing it.
   for (let tries = 0; tries < 8 && /404|Not Found/i.test(`${watch.stdout ?? ""}${watch.stderr ?? ""}`); tries += 1) {
     sleep(5000);
     watch = attempt("gh", ["run", "watch", id, "-R", "nathwn12/my-chromium-extensions", "--exit-status", "--interval", "10"], ROOT);

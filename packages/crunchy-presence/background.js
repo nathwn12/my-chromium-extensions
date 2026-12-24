@@ -1,16 +1,3 @@
-/**
- * Crunchy Presence — MV3 service worker (module).
- *
- * The pure helpers at the top are exported so the test suite can import this
- * file without a `chrome` global; everything that touches the extension APIs
- * sits behind `hasChrome`. Identity comes from config.js, the single copy of
- * the built-in application ID.
- *
- * Crunchyroll plays inside an iframe on static.crunchyroll.com: the top frame
- * carries the series/episode metadata and the watch URL, the player iframe
- * carries the <video>. State is therefore merged per TAB, never per frame.
- */
-
 import { HOST_NAME, resolveClientId } from "./config.js";
 import { classifyBridgeFailure } from "./bridge-status.js";
 
@@ -46,8 +33,6 @@ export const hasChrome = Boolean(
   chromeApi && chromeApi.runtime && typeof chromeApi.runtime.connectNative === "function"
 );
 
-
-/** Collapse whitespace, drop empties and single chars, hard-cap at 128 characters. */
 export function clampText(value, max = MAX_TEXT) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
@@ -55,10 +40,6 @@ export function clampText(value, max = MAX_TEXT) {
   return text.length > max ? text.slice(0, max) : text;
 }
 
-/**
- * Fit text into `max` characters: cut at the last sentence end, else the last
- * space, strip a dangling separator and append "…" only when text was cut.
- */
 export function smartTruncate(value, max = MAX_TEXT) {
   if (typeof value !== "string") return null;
   const text = value.replace(/\s+/g, " ").trim();
@@ -81,7 +62,6 @@ export function smartTruncate(value, max = MAX_TEXT) {
   return `${cut || body.slice(0, max - 1).trim()}…`;
 }
 
-/** Seconds -> "m:ss" (or "h:mm:ss" past an hour). */
 export function clock(seconds) {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const h = Math.floor(total / 3600);
@@ -91,12 +71,10 @@ export function clock(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** A playhead is real only when the sample measured one; Number(null) is 0. */
 function measuredPosition(raw) {
   return raw === null || raw === undefined || raw === "" ? Number.NaN : Number(raw);
 }
 
-/** "S1 E5 · 12:34 / 24:00" when the numbers exist, otherwise "Crunchyroll". */
 export function formatStateLine(state) {
   if (!state) return "Crunchyroll";
   const season = Number.isFinite(Number(state.seasonNumber)) && state.seasonNumber !== null
@@ -130,7 +108,6 @@ function httpsUrl(raw) {
   }
 }
 
-/** Only an https Crunchyroll watch page may become a Discord button. */
 export function pickButtonUrl(raw) {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -145,7 +122,6 @@ export function pickButtonUrl(raw) {
   }
 }
 
-/** Discord SET_ACTIVITY payload for one merged tab state, or null. */
 export function buildActivity(state, now = Date.now(), options = {}) {
   if (!state) return null;
 
@@ -218,11 +194,6 @@ export function buildActivity(state, now = Date.now(), options = {}) {
   return activity;
 }
 
-/**
- * True when a playing video looks like an ad break: it is under a minute long
- * and less than half the episode length this tab has already reported. A short
- * episode or a missing prior duration never triggers it (safe false negative).
- */
 export function isAdBreak(video, knownDuration) {
   if (!video || video.paused !== false) return false;
   const duration = Number(video.duration);
@@ -231,15 +202,11 @@ export function isAdBreak(video, knownDuration) {
   return Number.isFinite(known) && known >= 120 && duration * 2 < known;
 }
 
-/** A tab counts only while it has a video and is either playing or on screen. */
 export function isEligible(tab) {
   if (!tab || tab.hasVideo === false) return false;
   return tab.paused === false || tab.visible !== false;
 }
 
-/** Playing beats paused; ties break on the last real playback event.
- * A 30 s keepalive refreshes liveness (receivedAt/updatedAt) but never
- * re-ranks: only a non-keepalive report advances `rankAt`. */
 export function pickBestTab(tabs) {
   const list = Object.values(tabs || {}).filter(isEligible);
   if (!list.length) return null;
@@ -253,7 +220,6 @@ export function pickBestTab(tabs) {
   return list[0] || null;
 }
 
-/** Drop frames that stopped reporting more than 120s ago. */
 export function pruneFrames(entry, now = Date.now()) {
   if (!entry) return entry;
   if (entry.top && now - entry.top.receivedAt > FRAME_TTL_MS) entry.top = null;
@@ -269,7 +235,6 @@ const IDENTITY_FIELDS = [
   "artworkUrl", "seriesUrl", "episodeUrl"
 ];
 
-/** Identity a frame actually reports. No shared ID is invented for the player. */
 function identityKey(frame) {
   return JSON.stringify(IDENTITY_FIELDS.map((field) => frame[field]));
 }
@@ -278,18 +243,10 @@ function hasIdentity(frame) {
   return IDENTITY_FIELDS.some((field) => frame[field] !== null && frame[field] !== undefined);
 }
 
-/**
- * A same-episode read under half the known length is a different video (the
- * ad/clip ratio `isAdBreak` already uses), not a new length for this episode.
- * Keeping the known length is what stops a collapsed read from rewriting the
- * card's total. A real correction stays near the total, and a new episode
- * resets the latch through its changed identity.
- */
 function collapsedDuration(duration, known) {
   return Number.isFinite(known) && known > 0 && duration > 0 && duration * 2 < known;
 }
 
-/** Store one frame report on its tab entry (frameId 0 = top frame). */
 export function mergeFrame(entry, frame, now = Date.now()) {
   if (!entry) return entry;
   if (!entry.frames) entry.frames = {};
@@ -405,11 +362,6 @@ export function mergeFrame(entry, frame, now = Date.now()) {
   return entry;
 }
 
-/**
- * Merge a tab's frames into one state.
- * Video truth comes from the newest frame that has a video; every metadata
- * field prefers the reporter frame, then any frame that actually carries it.
- */
 function holdExpired(entry, now) {
   if (!Number.isFinite(entry.holdAt)) return true;
   return now - entry.holdAt >= HOLD_TIMEOUT_MS;
@@ -477,7 +429,6 @@ export function resolveTab(entry, now = Date.now()) {
   return resolved;
 }
 
-/** Every activity frame — including clears and forced republishes — spends one slot. */
 export function createCoalescingLimiter({
   send,
   max = MAX_UPDATES,
@@ -545,7 +496,6 @@ export function createCoalescingLimiter({
         timer = null;
       }
     },
-    /** Drop the rolling-window history so a reconnect republishes immediately. */
     resetWindow() {
       sentAt = [];
       lastSentAt = -Infinity;
@@ -563,15 +513,6 @@ export function createCoalescingLimiter({
     }
   };
 }
-/**
- * Pure status classifier used by the worker and its tests.
- *
- * Returns the next `{ bridgeState, lastError, availability, reason, reasonKind }`
- * from one native `status` frame. Absence is neutral: `no discord ipc pipe
- * found` becomes `waiting` with friendly copy, while the raw diagnostic stays
- * in `lastError` for the options diagnostics. Only a fatal host rejection is
- * allowed to become `error`.
- */
 export const STATUS_DEFAULT = Object.freeze({
   bridgeState: "idle",
   lastError: null,
@@ -646,11 +587,6 @@ export function bridgeStatusOf(current, message, retries = 0) {
   return { ...base, bridgeState: String(message.state || "unknown") };
 }
 
-/**
- * Pure ack classifier: ok:true connects, ok:false only records lastError and
- * never latches the bridge to "error" — a slow connect acks "not connected"
- * while the handshake is still in flight, which must not look like a rejection.
- */
 export function applyAckResult(current, ack, canPromote = false) {
   if (ack && ack.ok) {
     if (canPromote) return { bridgeState: "connected", lastError: current.lastError ?? null };
@@ -661,7 +597,6 @@ export function applyAckResult(current, ack, canPromote = false) {
   return { bridgeState: current.bridgeState, lastError: detail };
 }
 
-/** True while the URL is an https Crunchyroll page; used to drop tab state on navigate-away. */
 export function isCrunchyrollPageUrl(raw) {
   if (typeof raw !== "string" || !raw) return false;
   try {
@@ -685,7 +620,6 @@ export function mediaIdConflict(stateMediaId, frameUrl) {
   return frameMediaId !== null && stateMediaId !== frameMediaId;
 }
 
-
 export function pickReporter(entry, candidate = null, now = Date.now()) {
   const frames = [];
   if (entry && entry.top) frames.push(entry.top);
@@ -706,11 +640,6 @@ export function pickReporter(entry, candidate = null, now = Date.now()) {
   return final.reduce((best, frame) => (frame.frameId < best ? frame.frameId : best), final[0].frameId);
 }
 
-/**
- * True while a non-top frame URL may contribute state: an https Crunchyroll
- * watch page on the same origin as the tab. Any other subdomain frame is
- * untrusted for card metadata (video truth still merges, metadata does not).
- */
 export function isTrustedFrameUrl(frameUrl, tabUrl) {
   try {
     if (typeof frameUrl !== "string" || typeof tabUrl !== "string") return false;
@@ -725,13 +654,6 @@ export function isTrustedFrameUrl(frameUrl, tabUrl) {
   }
 }
 
-/**
- * Apply a crp-gone report to one tab entry. A tab-scoped gone (pagehide)
- * deletes the whole tab; a frame-scoped gone (SPA URL change, quiet iframe)
- * drops just that frame so a still-playing iframe survives a top-frame URL
- * change. Never bumps updatedAt for a gone frame. Returns "delete" when the
- * caller should drop the tab entry, otherwise the mutated entry.
- */
 export function applyGoneToEntry(entry, frameId, scope = "frame", now = Date.now()) {
   if (!entry) return "delete";
   if (scope === "tab") return "delete";
@@ -748,47 +670,30 @@ export function applyGoneToEntry(entry, frameId, scope = "frame", now = Date.now
   return entry;
 }
 
-/** Bounded ack-retry delays: 1 s, 2 s, 4 s, then the watchdog recovers. */
 export const ACK_RETRY_DELAYS = Object.freeze([1000, 2000, 4000]);
 
-/** Delay for the nth consecutive ack rejection (0-based), or null to stop. */
 export function nextAckRetryDelay(attempt) {
   return Number.isInteger(attempt) && attempt >= 0 && attempt < ACK_RETRY_DELAYS.length
     ? ACK_RETRY_DELAYS[attempt]
     : null;
 }
 
-/** Null publishes are suppressed this long after boot until state arrives. */
 export const BOOT_SUPPRESS_MS = 60000;
 
-/** A ping with no pong inside this window marks the bridge disconnected. */
 export const PONG_TIMEOUT_MS = 10000;
 
-/**
- * True when a ping is still awaiting its pong past the bounded window: the
- * host is hung and the bridge must be marked disconnected so the normal
- * reconnect path runs. Pure so tests can prove the timeout without timers.
- */
 export function isPongOverdue(lastPingAt, lastPongAt, now = Date.now(), timeoutMs = PONG_TIMEOUT_MS) {
   if (!Number.isFinite(lastPingAt) || lastPingAt <= 0) return false;
   if (Number.isFinite(lastPongAt) && lastPongAt >= lastPingAt) return false;
   return now - lastPingAt >= timeoutMs;
 }
 
-/** Delayed clear for a tab navigation the worker cannot see a URL for. */
 export const NO_URL_CLEAR_DELAY_MS = 1500;
 
-/**
- * True while a tabs.onUpdated signal carries no usable URL but looks like a
- * navigation (loading status or discarded tab). The worker cannot read the
- * URL — it is gated without the tabs permission — so the caller schedules a
- * delayed clear that any arriving crp-state cancels.
- */
 export function isBlindReloadSignal(changeInfo) {
   if (!changeInfo || typeof changeInfo !== "object") return false;
   return changeInfo.status === "loading" || changeInfo.discarded === true;
 }
-
 
 if (hasChrome) {
 
@@ -934,7 +839,6 @@ if (hasChrome) {
     persist();
   }
 
-  /** Record one non-fatal failure without ever latching an error. */
   function applyFailure(detail, options = {}) {
     const verdict = classifyBridgeFailure(detail, options);
     setBridge(verdict.bridgeState, verdict.detail || detail || null, {
@@ -946,7 +850,6 @@ if (hasChrome) {
     else hungCount = 0;
     return verdict;
   }
-
 
   function dropPort() {
     if (!port) return;
@@ -1127,7 +1030,6 @@ if (hasChrome) {
     post({ t: "hello", clientId });
   }
 
-
   function sendActivity(activity) {
     if (!enabled && activity !== null) return;
     if (!port) ensurePort();
@@ -1216,7 +1118,6 @@ if (hasChrome) {
     if (!force && json === lastSentJson) return;
     limiter.push(desiredActivity);
   }
-
 
   function entryFor(tab) {
     let entry = tabStates.get(tab.id);
@@ -1388,7 +1289,6 @@ if (hasChrome) {
     if (applyGoneToEntry(entry, frameId, scope) === "delete") tabStates.delete(tab.id);
     recompute();
   }
-
 
   function armWatchdog() {
     if (!chromeApi.alarms) return;

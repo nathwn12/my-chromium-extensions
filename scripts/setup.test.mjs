@@ -29,10 +29,8 @@ import {
 } from "../packages/presence-suite/scripts/install-host.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// presence-suite owns a diverged setup.ps1 with the ASCII-only launcher.
 const SETUP = path.join(ROOT, "packages", "presence-suite", "scripts", "setup.ps1");
 const PACKAGE = "presence-suite";
-// setup.ps1 installs the suite under an underscore host dir, not the package slug.
 const HOST_DIR = "presence_suite";
 const FIXTURE_ENV = "MY_CHROMIUM_EXTENSIONS_NODE_FIXTURE";
 const tempRoots = [];
@@ -163,14 +161,11 @@ function output(result) {
 ${result.stderr ?? ""}`;
 }
 
-// Windows may return either the long path or its 8.3 alias for one directory.
-// Compare identity, not spelling: canonicalize existing paths, then compare
-// case-insensitively. Missing paths fall back to a resolved lexical compare.
 export function samePath(a, b) {
   const canonical = (value) => {
     if (existsSync(value)) {
-      try { return realpathSync.native(value); } catch { /* native miss */ }
-      try { return realpathSync(value); } catch { /* fallback miss */ }
+      try { return realpathSync.native(value); } catch {   }
+      try { return realpathSync(value); } catch {   }
     }
     return path.resolve(value);
   };
@@ -217,15 +212,12 @@ async function checkStableHost(localAppData) {
   for (const name of ["host.cmd", "stable Node", "host.cmd self-contained"]) {
     assert.equal(result.checks.find((check) => check.name === name)?.ok, true, `${name}: ${JSON.stringify(result.checks)}`);
   }
-  // The product compares manifest paths as raw strings; assert the same
-  // identity here with a form-insensitive comparison instead.
   const written = JSON.parse(readFileSync(result.paths.manifest, "utf8"));
   assert.ok(samePath(written.path, result.paths.cmd), `${written.path} is not ${result.paths.cmd}`);
   const payloads = result.checks.filter((check) => check.name.startsWith("payload "));
   assert.ok(payloads.length > 0 && payloads.every((check) => check.ok), JSON.stringify(result.checks));
   return result;
 }
-// The seam accepts only the production-pinned executable: no caller hash override.
 function fixtureExecutable(t, pinned) {
   if (process.platform !== "win32") {
     t.skip("setup.ps1 is a Windows PowerShell installer");

@@ -552,8 +552,6 @@ process.stdout.write(`${JSON.stringify({ ok: true, files: files.length })}\n`);
     Write-Step 'PASS' 'host package.json' $hostPackagePath
   }
 
-  # cmd.exe reads batch bytes in the OEM code page. Keep every byte ASCII and
-  # resolve the pinned runtime from this batch file's own folder at launch time.
   $nodeLauncher = '"%~dp0..\presence-hosts\node.exe"'
   $cmdLine = $nodeLauncher + ' "%~dp0native\host.mjs" %*'
   $cmdContent = ((@('@echo off', "rem Chrome native messaging host for $installDirName", 'set "NODE_OPTIONS="', $cmdLine) -join "`r`n") + "`r`n")

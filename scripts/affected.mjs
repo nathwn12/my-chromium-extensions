@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Scope a change to affected workspaces; unknown paths select everything.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readdirSync, readFileSync } from "node:fs";

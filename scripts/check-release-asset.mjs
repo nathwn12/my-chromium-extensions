@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Verify that every file path named in the generated release body is in the zip.
-// Usage: node scripts/check-release-asset.mjs --zip dist/<product>.zip --product <product>
-//        node scripts/check-release-asset.mjs --asset <downloaded.zip> --product <product>
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -43,8 +40,6 @@ function parseArgs(argv) {
   return { zip, product };
 }
 
-// Prefer the same tool CI uses. Fall back to a small central-directory reader on
-// hosts without unzip (Node has no built-in zip entry API).
 function entriesFromUnzip(zip) {
   const result = spawnSync("unzip", ["-Z1", zip], {
     encoding: "utf8",
@@ -140,13 +135,8 @@ function zipEntries(zip) {
   return new Set(names.map((name) => name.replace(/\\/g, "/")));
 }
 
-// Backtick spans in the body: manifest.json, chrome://extensions,
-// `node scripts/install-host.mjs`, packages/<product>. Only file-like tokens
-// are zip candidates; URLs and source-tree paths are not shipped files.
 const FILE_TOKEN = /(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]+/g;
 
-// A dotted token is prose unless it is directory-rooted or names a shipped file type:
-// a public suffix such as co.uk or a version such as 1.4.1 is never a zip entry.
 const PATH_EXTENSIONS = [
   ".js", ".mjs", ".cjs", ".json", ".html", ".css", ".md", ".svg", ".png",
   ".ico", ".wasm", ".txt", ".ps1", ".cmd", ".sh",

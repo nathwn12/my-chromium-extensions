@@ -21,7 +21,6 @@ import { createChrome, createDocument, fireEvent, mountSurface, readSurface } fr
 const dir = fileURLToPath(new URL("..", import.meta.url));
 const OVERRIDE = "123456789012345678";
 
-/** Count storage reads on the real fake-chrome API without changing the harness. */
 function spyReads(chrome) {
   const reads = [];
   const local = chrome.api.storage.local;

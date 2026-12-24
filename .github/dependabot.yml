@@ -1,5 +1,4 @@
 version: 2
-# Free on a public repository. Bun ecosystem support is GA in Dependabot.
 updates:
   - package-ecosystem: "bun"
     directory: "/"

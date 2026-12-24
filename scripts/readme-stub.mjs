@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// Generated README stub section for the five shippable packages (grill Q8).
-// Maintains one marked block in each package README.md:
-//
-//   <!-- readme-stub:start -->
-//   ...
-//   <!-- readme-stub:end -->
-//
-// The block carries the package title (manifest.json `name`, falling back to
-// the package.json `name`), a hand-written-purpose placeholder, and the
-// runnable commands detected from package.json `scripts`. Everything outside
-// the markers is hand-written and preserved byte-for-byte (modulo restoring
-// the file's dominant line ending). native-core and ui-kit are not packages
-// to ship and never receive a stub. No dependencies.
-// Usage: bun scripts/readme-stub.mjs [--check]
-// Exit 0 = written/current, 1 = --check found a stale or missing stub,
-// 2 = bad args, unreadable input, or malformed markers.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -164,8 +148,6 @@ const checkOnly = argv.includes("--check");
 const unknown = argv.filter((a) => a !== "--check");
 if (unknown.length > 0) fail(`unknown argument ${unknown[0]} (try --help)`);
 
-// Compute every expected file first: a malformed README aborts before
-// any write, and --check never reaches a write at all.
 const plans = PACKAGES.map(expectedFor);
 
 if (checkOnly) {

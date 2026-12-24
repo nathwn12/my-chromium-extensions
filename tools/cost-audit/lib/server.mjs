@@ -1,4 +1,3 @@
-
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { execFileSync } from "node:child_process";
@@ -19,7 +18,6 @@ export function findOpenssl({ exists = existsSync } = {}) {
   return null;
 }
 
-/** Mint a throwaway self-signed cert for the mapped host. Returns null if no tooling. */
 export function mintCertificate(dir, { host = "music.youtube.com", openssl = findOpenssl() } = {}) {
   if (!openssl) return null;
   mkdirSync(dir, { recursive: true });

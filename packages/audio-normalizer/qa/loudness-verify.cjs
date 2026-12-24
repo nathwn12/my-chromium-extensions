@@ -59,13 +59,6 @@ const PREV_MARGIN_HARNESS_TP = -1.60;
 const MARGIN_STANDARD_UNDERREAD_DB = 0.688;
 
 const SELF_TEST_ONLY = process.argv.includes('--self-test');
-// Fixture-subset support for sharded CI runs (see selectFixtureSubset below).
-// Default with no subset flags is unchanged: every fixture runs. --fixtures
-// takes a comma/whitespace separated list of fixture names, or a path to an
-// existing file holding such a list (one name per line or comma-separated).
-// --shard <i>/<n> deterministically partitions the sorted fixture names
-// (sorted index k belongs to shard k % n; 0-based i). Any other argument
-// still fails fast with exit 1, as before.
 let SHARD_SPEC = null;
 let FIXTURE_LIST = null;
 {
@@ -1157,15 +1150,11 @@ function main() {
   const allFixtureNames = [...FIXTURES.map((f) => f.name), ...FIXTURES_441.map((f) => f.name)];
   const subsetSel = selectFixtureSubset(allFixtureNames);
   if (subsetSel.error) { console.error(subsetSel.error); process.exit(1); }
-  const selectedFixtureNames = subsetSel.names; // null = all fixtures (default, unchanged)
+  const selectedFixtureNames = subsetSel.names;
   const selectedSet = selectedFixtureNames ? new Set(selectedFixtureNames) : null;
   const SUBSET_ACTIVE = selectedSet !== null;
   const inSubset = (name) => !selectedSet || selectedSet.has(name);
 
-  // Fixture WAV generation stays complete in every shard: later sections
-  // re-read sibling fixture WAVs. Only the per-fixture render/oracle loops
-  // and the sections that depend on their rows/outputs are subset-gated;
-  // a gated-out section emits no check here and binds in its owning shard.
   const files = generateFixtures();
   console.log(`fixtures: wrote ${files.length} generated WAVs + manifest to ${FIXTURE_DIR}`);
   if (SUBSET_ACTIVE) {
@@ -1437,9 +1426,6 @@ function main() {
   recordClosedLoopOutputs(outputEntries);
 
   const advRows = [];
-  // Under --shard the sweep is partitioned with the same deterministic rule
-  // (sorted signal names, index k -> shard k % n); under --fixtures or the
-  // default it always runs in full.
   const advSpecs = SHARD_SPEC
     ? [...ADVERSARIAL_SWEEP].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0)).filter((_, k) => k % SHARD_SPEC.count === SHARD_SPEC.index)
     : ADVERSARIAL_SWEEP;
@@ -1949,7 +1935,7 @@ function main() {
   }
   const gainRows = [];
   for (const spec of GAIN_ROWS_SPEC) {
-    if (!inSubset(spec.fixture)) continue; // trim spec owned by another shard
+    if (!inSubset(spec.fixture)) continue;
     const expectedTail = EFFECTIVE_TARGET + spec.gainDb;
     const baseRow = rows.find((r) => r.fixture === spec.fixture);
     const inputLufs = baseRow ? baseRow.oracleLufs : NaN;
@@ -2179,7 +2165,7 @@ function main() {
     const row441 = rate441Rows.find((r) => r.fixture === `${fx}-44100`);
     const evalTail = (row, tag) => {
       if (!row || !row.closedLoop) {
-        if (SUBSET_ACTIVE) return; // fixture owned by another shard; checked there
+        if (SUBSET_ACTIVE) return;
         return comfortCheck('cross-program', fx, tag, NaN, `+-0.5 LU of ${EFFECTIVE_TARGET}`, 'UNTESTED', 'row missing');
       }
       const t = row.closedLoop.outputTailLufs;
@@ -2199,7 +2185,7 @@ function main() {
   ];
   for (const [fxD, tagD, srHere, la0, la1, qa0, qa1] of deadbandWindows) {
     const suffixD = tagD === '48000' ? '' : '-44100';
-    if (!inSubset(fxD + suffixD)) continue; // window owned by another shard
+    if (!inSubset(fxD + suffixD)) continue;
     try {
       const inPD = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxD}${suffixD}.wav`)).planar;
       const outPD = readWavFloat32Planar(path.join(OUT_DIR, `${fxD}${suffixD}.out.wav`)).planar;
@@ -2227,7 +2213,7 @@ function main() {
   for (const fxL of ['comfort-varying4', 'comfort-pair12']) {
     for (const [tagL, srHere] of [['48000', SR], ['44100', SR441]]) {
       const suffixL = tagL === '48000' ? '' : '-44100';
-      if (!inSubset(fxL + suffixL)) continue; // slice owned by another shard
+      if (!inSubset(fxL + suffixL)) continue;
       try {
         const inFullL = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxL}${suffixL}.wav`)).planar;
         const outFullL = readWavFloat32Planar(path.join(OUT_DIR, `${fxL}${suffixL}.out.wav`)).planar;
@@ -2276,7 +2262,7 @@ function main() {
     ['comfort-shortform', '44100', SR441, 0, 5, 5, 10],
   ]) {
     const suffixS = tagS === '48000' ? '' : '-44100';
-    if (!inSubset(fxS + suffixS)) continue; // spread window owned by another shard
+    if (!inSubset(fxS + suffixS)) continue;
     try {
       const inPS = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxS}${suffixS}.wav`)).planar;
       const outPS = readWavFloat32Planar(path.join(OUT_DIR, `${fxS}${suffixS}.out.wav`)).planar;
@@ -2294,7 +2280,7 @@ function main() {
       const suffix = tag === '48000' ? '' : '-44100';
       const row = rowSet.find((r) => r.fixture === `${fx}${suffix}`);
       if (!row || !row.closedLoop) {
-        if (SUBSET_ACTIVE) continue; // fixture owned by another shard; checked there
+        if (SUBSET_ACTIVE) continue;
         comfortCheck('sustained', fx, tag, NaN, `<= ${EFFECTIVE_TARGET + 0.5} LUFS`, 'UNTESTED', 'row missing');
         continue;
       }
@@ -2413,7 +2399,7 @@ function main() {
   {
     const stepSliceAt = (planar, srHere, t0, t1) => planar.map((ch) => ch.subarray(Math.round(t0 * srHere), Math.min(ch.length, Math.round(t1 * srHere))));
     for (const [fxStep, tagStep, srHere, ProcHere] of [['comfort-step', '48000', SR, Proc48], ['comfort-step-44100', '44100', SR441, Proc441]]) {
-      if (!inSubset(fxStep)) continue; // step fixture owned by another shard
+      if (!inSubset(fxStep)) continue;
       try {
         const stepOut = readWavFloat32Planar(path.join(OUT_DIR, `${fxStep}.out.wav`)).planar;
         const stepPlanar = readWavFloat32Planar(path.join(FIXTURE_DIR, `${fxStep}.wav`)).planar;
@@ -2883,7 +2869,7 @@ function main() {
     console.log(`comfort output true peak: ${fmt(levelRow.outputPeakDbTp)} dBTP (ceiling ${CEILING_DBTP} dBTP, ok=${levelRow.peakOk}) | hard-clip: ${levelRow.hardClipCount} | noNaN: ${levelRow.noNaN} | mode telemetry: ${levelRow.modeTelemetry}`);
     console.log(`LEVEL: ${levelRow.verdict}`);
   }
-  const levelSummary = levelRow ? levelRow.verdict : (SUBSET_ACTIVE ? 'PASS' : 'UNTESTED'); // subset PASS = owned by another shard
+  const levelSummary = levelRow ? levelRow.verdict : (SUBSET_ACTIVE ? 'PASS' : 'UNTESTED');
   console.log('');
   console.log('MESSAGES (set-target-lufs + reset-meter):');
   if (targetRow) {

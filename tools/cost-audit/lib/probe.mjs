@@ -1,4 +1,3 @@
-
 export const PROBE_SOURCE = `(() => {
   var SENTINEL = "__costProbe";
   if (window[SENTINEL] && window[SENTINEL].installed) return;
@@ -258,7 +257,6 @@ export const PROBE_SOURCE = `(() => {
   };
 })();`;
 
-/** WAV data URI generated in memory: 2s, 440 Hz, mono, 8 kHz, PCM16. */
 export function sineWavDataUri({ seconds = 2, frequency = 440, sampleRate = 8000 } = {}) {
   const frames = Math.floor(seconds * sampleRate);
   const dataSize = frames * 2;

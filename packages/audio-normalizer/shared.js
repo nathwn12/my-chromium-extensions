@@ -27,14 +27,6 @@
     'co.il', 'or.jp', 'ne.jp',
   ]);
 
-  /**
-   * The ONE site-family registry. A family is one product served from several
-   * landing hosts: the root key holds the record, the member hosts are armed
-   * by the same record, and members are matched as exact hosts (never as a
-   * '*.' wildcard). Every consumer — dynamic registration, content-script
-   * config read, hook diagnostics — derives from this list; none restates it.
-   * `defaultExcluded` members are off unless the user enables them by name.
-   */
   const SITE_FAMILIES = [
     { key: 'tiktok.com', members: ['m.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'], defaultTargetLufs: -16 },
     { key: 'x.com', members: ['twitter.com'], defaultTargetLufs: -16 },
@@ -100,7 +92,6 @@
 
     return parts.slice(-2).join('.');
   }
-
 
   function clampGainDb(value) {
     const numeric = Number(value);
@@ -579,8 +570,6 @@
     };
   }
 
-
-
   /**
    * What this frame should do now.
    *
@@ -615,7 +604,6 @@
 
     return 'gray';
   }
-
 
   function normalizeGlobalDefault(value) {
     return value === true;

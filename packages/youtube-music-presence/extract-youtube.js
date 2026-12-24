@@ -1,37 +1,7 @@
-/**
- * youtube-music-presence — YouTube Music extraction.
- *
- * Loaded by the manifest as a *classic* content script (Chrome cannot load
- * content scripts as ES modules), so it exposes `globalThis.YoutubeExtract`.
- * `content.js` consumes it; the test suite evaluates this file in a `vm`
- * sandbox with a fake document/navigator, so every DOM touch stays behind the
- * injected `doc` / `nav` / `loc` arguments.
- *
- * Rule of this file: never throw. Every field is nullable; a malformed page
- * yields nulls, never an exception. The player progress bar (`#progress-bar`
- * aria values, then the mini-player slider) is the last timing source. It is
- * used only when it agrees with the coherent media element or the visible
- * clock within the timing tolerance; a stale bar never overrides both. The
- * element supplies `playbackRate` even when the bar supplies the position.
- *
- * MediaSession values are trusted as-is: when the page publishes a title,
- * artist or album there, it is taken verbatim and only trimmed/collapsed like
- * every other string. The player-bar DOM outranks it for the artist and the
- * album because those come with the anchor the button opens.
- *
- * An artist is structural, never textual: only a `/channel/` anchor,
- * MediaSession's `artist`, or JSON-LD's `author` may name one. A byline
- * segment is never promoted to artist, so a localized count such as
- * `1,5 M vues` can never become one; a real name such as `50 Cent` is not
- * special-cased either — it survives only through one of those three sources.
- */
 (function (root) {
   "use strict";
 
-  /** Every tunable selector, regex and cap lives here. */
-  /** The selected media element's source, kept local to this content script. */
   let chosenSource = null;
-  /** Whether that element's playhead agreed with the displayed clock. */
   let chosenClockAgrees = false;
 
   const RULES = {
@@ -50,7 +20,6 @@
       suffixes: [" - YouTube Music", " - YouTube", " | YouTube"]
     },
 
-    /** Two clocks this close together describe the same track. */
     timing: {
       toleranceSeconds: 1
     },
@@ -87,7 +56,6 @@
     }
   };
 
-
   function stripInvisible(value) {
     return String(value).replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u061C\u180E]/g, "");
   }
@@ -99,7 +67,6 @@
     return text.length > RULES.maxChars ? text.slice(0, RULES.maxChars) : text;
   }
 
-  /** document.title keeps the site suffix; the media title never does. */
   function cleanDocumentTitle(value) {
     let text = clean(value);
     if (!text) return null;
@@ -117,7 +84,6 @@
     return text || null;
   }
 
-  /** Only absolute https URLs leave this file. */
   function httpsUrl(value) {
     if (typeof value !== "string") return null;
     const text = value.trim();
@@ -136,7 +102,6 @@
     return n;
   }
 
-  /** True only for a whole segment that is a view count, never for a year. */
   function isViewCount(text) {
     return typeof text === "string" && RULES.views.segment.test(text);
   }
@@ -193,7 +158,6 @@
     return null;
   }
 
-  /** Every anchor matched by any selector, in document order, deduplicated. */
   function collectAnchors(doc, selectors) {
     const list = Array.isArray(selectors) ? selectors : [selectors];
     const out = [];
@@ -205,7 +169,6 @@
     }
     return out;
   }
-
 
   function hrefOf(loc) {
     try {
@@ -241,13 +204,6 @@
     return null;
   }
 
-  /**
-   * Resolve an anchor href against the current page URL. This file is a
-   * classic content script evaluated in a bare `vm`, so the `URL` global does
-   * not exist; scheme, origin and directory resolution are done by hand.
-   * Unresolvable or dot-relative paths stay null: a wrong URL is worse than
-   * none, and a link is never invented.
-   */
   function absoluteUrl(href, base) {
     if (typeof href !== "string") return null;
     const raw = stripInvisible(href).trim();
@@ -294,8 +250,6 @@
     return url.length > RULES.maxUrlChars ? url.slice(0, RULES.maxUrlChars) : url;
   }
 
-
-  /** `M:SS / M:SS` as the player bar shows it for the title in the same bar. */
   function parseClock(value) {
     const text = clean(value);
     if (!text) return null;
@@ -307,16 +261,8 @@
     return { position: Math.min(position, duration), duration: duration };
   }
 
-  /** Two displayed clocks that disagree; not the same as no clock at all. */
   const CLOCK_CONFLICT = { conflict: true };
 
-  /**
-   * A player-bar clock is evidence only when every displayed clock agrees.
-   * The class list is a fast path; a pattern scan of the same player bar is
-   * the fallback, so a markup rename cannot silently restore stale timing.
-   * A disagreement is reported as a conflict: reading it as "no clock" would
-   * fall through to the media element and stamp the stale pair it just caught.
-   */
   function readMusicTime(doc) {
     let found = null;
     function consider(nodes) {
@@ -336,12 +282,6 @@
     return found;
   }
 
-  /**
-   * The player's own ARIA progress bar is one timing candidate, checked last.
-   * A pair is read only when both ends are finite, the max is positive and the
-   * position sits inside [0, max]. The caller cross-checks it against the
-   * coherent media element first, then the visible M:SS clock.
-   */
   function readProgressBar(doc) {
     function pair(node, positionOf, maxOf) {
       if (!node) return null;
@@ -361,12 +301,6 @@
     );
   }
 
-  /**
-   * Playback rate belongs to the playing media element, never to the clock.
-   * Prefer the chosen element, then a single playing element, then the element
-   * whose duration matches the authoritative UI total; a playing element with
-   * a finite rate is never dropped just because timing came from the bar.
-   */
   function playbackRateFrom(entries, pick, progress) {
     if (pick && typeof pick.rate === "number") return pick.rate;
     const playing = [];
@@ -386,7 +320,6 @@
     return playing.length ? playing[0].rate : null;
   }
 
-  /** MediaSession playback is the page's own word, independent of a media element. */
   function readPlaybackState(nav) {
     try {
       const value = nav && nav.mediaSession ? nav.mediaSession.playbackState : null;
@@ -419,13 +352,6 @@
     return out;
   }
 
-  /**
-   * Pick the media element that belongs to the current title. Document order
-   * never decides: with a player-bar clock, only a matching duration is that
-   * song's media element; without one, a lone playing element is the evidence.
-   * Otherwise timing is withheld rather than borrowed from a stale, hidden or
-   * paused element.
-   */
   function chooseVideo(entries, musicTime) {
     if (!entries.length) return { entry: null, coherent: false, useClock: Boolean(musicTime) };
     const timed = [];
@@ -463,7 +389,6 @@
     if (timed.length === 1) return { entry: timed[0], coherent: true };
     return { entry: null, coherent: false };
   }
-
 
   function pickArtwork(artwork) {
     if (!artwork) return null;
@@ -506,7 +431,6 @@
     }
   }
 
-
   function flattenJsonLd(data) {
     let out = [];
     if (!data) return out;
@@ -542,7 +466,6 @@
     return cur;
   }
 
-  /** An author may be a string, a Person, or an array of either. */
   function authorName(value) {
     if (!value) return null;
     if (typeof value === "string") return clean(value);
@@ -638,7 +561,6 @@
     return found;
   }
 
-
   function readYoutubeDom(doc) {
     return {
       title: clean(textOf(firstMatch(doc, RULES.dom.title))),
@@ -716,7 +638,6 @@
     };
   }
 
-
   function safeDocumentTitle(doc) {
     try {
       return doc ? cleanDocumentTitle(doc.title) : null;
@@ -756,20 +677,10 @@
       : chooseVideo(videoEntries, musicTime);
     const pick = chosen.entry;
     chosenSource = chosen.coherent && pick ? pick.source : null;
-    /**
-     * Local ownership evidence only: the chosen element may match the clock's
-     * total while its playhead still belongs to the outgoing song. This never
-     * changes extraction or the wire state; the hold gate alone reads it.
-     */
     if (chosenSource && musicTime && typeof pick.elapsed === "number") {
       chosenClockAgrees =
         Math.abs(pick.elapsed - musicTime.position) <= RULES.timing.toleranceSeconds;
     }
-    /**
-     * The ARIA bar is checked last: first against the coherent element, then
-     * against the visible clock. A bar that disagrees with both stays unused,
-     * so a stale bar cannot replace a live element and clock that agree.
-     */
     const elementTime = chosen.coherent && pick && pick.duration !== null
       ? { position: pick.elapsed, duration: pick.duration }
       : null;
@@ -861,11 +772,9 @@
         return null;
       }
     },
-    /** Local-only evidence: which media source the last read actually used. */
     mediaSourceOf: function () {
       return chosenSource;
     },
-    /** Local-only evidence: the chosen playhead agreed with the shown clock. */
     clockAgreesOf: function () {
       return chosenClockAgrees;
     },

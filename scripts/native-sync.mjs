@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Dev tool, not a bundler and not a build step. Copies the four canonical
-// native files byte-for-byte into each package's committed paths. The copies
-// stay static committed files, exactly like ui-kit.
-// Usage: node scripts/native-sync.mjs [--root <dir>]
 
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";

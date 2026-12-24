@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Live-preview publisher. Brave loads packages/<name> unpacked straight from the
-// repository's main checkout, so a finished build made elsewhere must be mirrored
-// there byte-exact. Refuses a destination dirty outside the named package: those
-// edits belong to another lane. Every copied file is verified by SHA-256. A
-// successful publish writes a hash manifest beside the destination; --verify
-// re-reads the destination against that manifest so "live matches build" is a
-// command with an exit code instead of a habit. No dependencies.
-// Usage: node scripts/preview.mjs <package> --from <checkout-root|package-dir>
-//        [--to <checkout-root>] [--check] [--verify] [--dry-run] [--help]
-// Exit 0 = synced/verified/planned, 1 = drift or dirty outside package, 2 = bad args.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -80,7 +70,6 @@ function dirtyOutside(root, name) {
     text = execFileSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (error) { return ["cannot read destination status: " + error.message]; }
   const inside = "packages/" + name + "/";
-  // .preview/ is script-owned scratch (hash manifests), never a lane's source edit.
   return text.split(/\r?\n/).map((line) => line.slice(3)).filter(Boolean)
     .map((p) => p.includes(" -> ") ? p.split(" -> ").pop() : p)
     .filter((p) => !p.startsWith(inside) && !p.startsWith(MANIFEST_DIR + "/") && p !== MANIFEST_DIR && !(p === "bun.lock" && lockSelfEdit(root, name)));

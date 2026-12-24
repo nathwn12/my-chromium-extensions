@@ -1,4 +1,3 @@
-
 import net from 'node:net';
 
 export const OP = Object.freeze({ HANDSHAKE: 0, FRAME: 1, CLOSE: 2, PING: 3, PONG: 4 });
@@ -30,7 +29,6 @@ export class ProtocolError extends Error {
     this.code = code;
   }
 }
-
 
 export function encodeDiscordFrame(op, payload) {
   const json = Buffer.from(JSON.stringify(payload), 'utf8');
@@ -128,7 +126,6 @@ export class NativeMessageDecoder {
   }
 }
 
-
 const defaultTimers = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -139,7 +136,6 @@ const noop = () => {};
 
 const defaultLogger = { info: noop, warn: noop, error: noop, status: noop };
 
-
 export class DiscordPipeClient {
   constructor(options = {}) {
     this.clientId = options.clientId;
@@ -149,7 +145,7 @@ export class DiscordPipeClient {
     this.logger = { ...defaultLogger, ...options.logger };
     this.pid = options.pid ?? process.pid;
 
-    // Backstop guard only: the extension already coalesces to 4 ordinary
+    // Backstop guard only.
     this.rateLimit = options.rateLimit ?? 5;
     this.rateWindowMs = options.rateWindowMs ?? 20_000;
     this.backoffStart = options.backoffStart ?? 250;
@@ -179,7 +175,6 @@ export class DiscordPipeClient {
     this._connecting = null;
     this._readyWaiter = null;
   }
-
 
   connect() {
     if (this._connecting) return this._connecting;
@@ -350,7 +345,6 @@ export class DiscordPipeClient {
     this.logger.status(this.statusPayload({ reconnected: true }));
   }
 
-
   _handshake() {
     return new Promise((resolve, reject) => {
       const timer = this.timers.setTimeout(() => {
@@ -379,7 +373,6 @@ export class DiscordPipeClient {
       }
     });
   }
-
 
   _write(op, payload) {
     const socket = this.socket;
@@ -486,7 +479,6 @@ export class DiscordPipeClient {
     }
     this.logger.info(`discord ipc frame ignored (evt=${String(payload?.evt)})`);
   }
-
 
   remember(activity) {
     this.lastActivity = activity ?? null;
@@ -598,7 +590,6 @@ export class DiscordPipeClient {
       ...extra,
     };
   }
-
 
   close() {
     if (this.closed) return;

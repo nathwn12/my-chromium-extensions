@@ -19,7 +19,7 @@ let ROOT = process.env.WDR_VERIFY_ROOT
   ? resolve(process.env.WDR_VERIFY_ROOT)
   : resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WDR = "youtube-music-presence";
-const ACTIVE = PRODUCTS; // the three listed and released products
+const ACTIVE = PRODUCTS;
 
 function read(rel) {
   try {
@@ -260,7 +260,6 @@ const predicates = {
     const job = ci.slice(ci.indexOf(`${WDR}:`));
     return (
       (/run:\s*(npm|bun run) test/.test(job) ||
-        // Parallel root-gate: the same five suites via bun run --filter.
         /bun run --filter\s+\S+\s+test/.test(job) ||
         /bun run --parallel/.test(job)) &&
       !/continue-on-error:\s*true/.test(job) &&

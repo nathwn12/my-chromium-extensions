@@ -26,7 +26,6 @@ function changelogFor(product) {
   return readFileSync(join(ROOT, "packages", product, "CHANGELOG.md"), "utf8").split(/\r?\n/);
 }
 
-// The released section as blocks of text: a bullet plus its wrapped lines.
 function sectionsOf(product) {
   const lines = changelogFor(product);
   const sections = [];
@@ -218,7 +217,6 @@ function crc32(buf) {
   return ~crc >>> 0;
 }
 
-// A stored-entry zip is enough for the entry-name readers; no host zip tool needed.
 function storedZip(files) {
   const entries = Object.entries(files);
   const locals = [];
