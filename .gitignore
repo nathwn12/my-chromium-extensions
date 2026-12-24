@@ -10,3 +10,5 @@ Thumbs.db
 *.local
 # Preview hash manifests (script-owned scratch); never source files.
 /.preview/
+.tear-failures/
+packages/*/.tear-failures/
