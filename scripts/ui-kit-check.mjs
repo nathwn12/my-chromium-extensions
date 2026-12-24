@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Consistency gate for the vendored ui-kit. Exits 1 with a named reason for:
-//   hash drift, missing/out-of-order kit links, redefined kit tokens or classes,
-//   and a leftover ui-kit/switch.js.
-// Usage: node scripts/ui-kit-check.mjs [--root <dir>]
-// --root lets a test point the same predicates at a fixture tree.
 
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -11,7 +6,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const KIT_FILES = ["tokens.css", "components.css"];
-// --accent and --accent-2 are deliberately absent: a package sets them.
 export const KIT_TOKENS = ["bg", "card", "line", "ink", "muted", "ok", "warn", "bad", "neutral"];
 export const KIT_CLASSES = ["pill", "card", "toggle", "sources", "source", "field", "btn"];
 const PAGES = ["popup.html", "options.html"];
@@ -25,7 +19,6 @@ function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-// Rule preludes, including nested @media rules, without their declarations.
 function ruleSelectors(css) {
   const out = [];
   let buffer = "";
@@ -48,9 +41,6 @@ function readIfExists(path) {
   return readFileSync(path, "utf8");
 }
 
-// These sheets are compared byte-for-byte, so a checkout that rewrites their
-// line endings turns every vendored copy into a hash drift. Pin them to LF and
-// fail here rather than on a Windows runner.
 function eolPinnedPaths(root) {
   const attrs = readIfExists(join(root, ".gitattributes"));
   if (attrs === null) return null;
@@ -78,10 +68,6 @@ function eolFindings(root, paths) {
     .map((path) => ({ kind: "eol-unpinned", file: path, reason: ".gitattributes does not pin this hash-gated sheet to eol=lf" }));
 }
 
-/**
- * Run every predicate against `root` and return findings.
- * Each finding is { kind, file, reason } so callers can assert a named reason.
- */
 export function runCheck(root) {
   const findings = [];
   const add = (kind, file, reason) => findings.push({ kind, file, reason });
@@ -114,7 +100,6 @@ export function runCheck(root) {
     const vendoredDir = join(pkgDir, "ui-kit");
     const hasVendoredDir = existsSync(vendoredDir) && statSync(vendoredDir).isDirectory();
 
-    // 1. vendored CSS must be byte-identical to canonical (SHA-256).
     for (const file of KIT_FILES) {
       const base = rel("packages", name, "ui-kit", file);
       const vendored = join(vendoredDir, file);
@@ -127,12 +112,10 @@ export function runCheck(root) {
       findings.push(...eolFindings(root, [base]));
     }
 
-    // 2. no leftover polyfill loader.
     if (hasVendoredDir && existsSync(join(vendoredDir, "switch.js")))
       add("stale-switch-js", rel("packages", name, "ui-kit", "switch.js"),
         "switch.js was removed from canonical; CSS draws the switch");
 
-    // 3. both kit stylesheets must be linked, before the package's own sheet.
     for (const page of PAGES) {
       const base = rel("packages", name, page);
       const text = readIfExists(join(pkgDir, page));
@@ -157,8 +140,6 @@ export function runCheck(root) {
       if (problems.length) add("missing-link", base, problems.join("; "));
     }
 
-    // 4. a package stylesheet may set --accent only; it may not redefine a
-    //    kit token or style a kit-owned class.
     for (const sheet of SHEETS) {
       const base = rel("packages", name, sheet);
       const text = readIfExists(join(pkgDir, sheet));
@@ -170,8 +151,6 @@ export function runCheck(root) {
           `line ${lineAt(clean, match.index)} redefines kit token --${match[1]}`);
       const classPattern = new RegExp(`\\.(${KIT_CLASSES.join("|")})(?![\\w-])`);
       for (const selector of ruleSelectors(text)) {
-        // Only the styled subject counts: ".card h2" styles a package element,
-        // while ".card" or ".sources" takes ownership of a kit component.
         const subject = selector.split(/,/).pop().trim().split(/[\s>+~]+/).pop();
         const match = classPattern.exec(subject);
         if (match)

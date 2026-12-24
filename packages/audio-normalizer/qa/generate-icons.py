@@ -15,7 +15,6 @@ def draw_icon(size):
     img = Image.new('RGBA', (size, size), bg)
     d = ImageDraw.Draw(img)
 
-    # Angled frame
     pad = max(1, int(size * 0.06))
     bw = max(1, int(size * 0.023))
     frame = [
@@ -29,14 +28,11 @@ def draw_icon(size):
         (0, pad),
     ]
     d.polygon(frame, outline=accent)
-    # Thicken the frame outline by drawing again with slight offset if needed
     if bw > 1:
-        # PIL's polygon outline is 1px, so draw multiple times for thickness
         for i in range(bw):
             inset = [(x + (1 if x > size//2 else -1) * i, y + (1 if y > size//2 else -1) * i) for x, y in frame]
             d.polygon(inset, outline=accent)
 
-    # Three equalizer bars with rounded tops
     bar_w = max(1, int(size * 0.11))
     gap = max(1, int(size * 0.075))
     start_x = (size - (3 * bar_w + 2 * gap)) // 2
@@ -49,7 +45,6 @@ def draw_icon(size):
         h = max(2, int(size * bh))
         bottom = int(size * bb)
         top = bottom - h
-        # Draw rounded rectangle manually
         d.rectangle([x, top + bar_w//2, x + bar_w, bottom], fill=accent)
         d.ellipse([x, top, x + bar_w, top + bar_w], fill=accent)
 

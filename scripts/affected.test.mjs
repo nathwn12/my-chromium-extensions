@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Pure mapping rows plus a throwaway git fixture; no repo files are touched.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

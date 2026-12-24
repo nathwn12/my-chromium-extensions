@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-/**
- * One job: copy one extension's runtime payload into a stable per-user folder.
- *
- *   node scripts/install-extension.mjs <pkg|all> [--check] [--uninstall]
- *                                      [--local-app-data <path>] [--json]
- *
- * `all` refreshes every package in one call. It needs the repo layout: a
- * standalone release root holds one manifest, not four.
- *
- * Chrome stores an unpacked extension as a folder path. Loading it from the
- * checkout means a moved checkout breaks the extension. The stable target is
- * %LOCALAPPDATA%\<install-dir-name>\extension, so it never moves with the repo.
- */
 
 import { createHash } from "node:crypto";
 import {
@@ -31,7 +18,6 @@ import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Explicit package list: no positional argument may become a path fragment. */
 export const PACKAGES = Object.freeze([
   "audio-normalizer",
   "slowed-reverb",
@@ -52,7 +38,6 @@ Copies the runtime into %LOCALAPPDATA%\\<name>\\extension and prints the
 folder to load with chrome://extensions -> Load unpacked. --check verifies
 without writing; --uninstall removes only that extension folder.`;
 
-/** Manifest name to install-dir name: "Crunchy Presence" -> "crunchy-presence". */
 export function slug(name) {
   return String(name)
     .toLowerCase()
@@ -61,7 +46,6 @@ export function slug(name) {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Install-dir name to release product id, where a display rename split them. */
 export const RELEASE_IDS = new Map([["audio-suite", "audio-normalizer"]]);
 
 function installDirName(manifest) {
@@ -77,7 +61,6 @@ function isFile(target) {
   }
 }
 
-/** Expand `all` to the four packages, but only where all four manifests live. */
 export function resolveTargets(root, pkg) {
   if (pkg !== "all") return [pkg];
   const missing = PACKAGES.filter((name) => !isFile(path.join(root, "packages", name, "manifest.json")));
@@ -87,7 +70,6 @@ export function resolveTargets(root, pkg) {
   return [...PACKAGES];
 }
 
-/** Recursive file list bounded to one directory; paths are slash-separated. */
 function listFiles(dir, base = dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -104,7 +86,6 @@ function localAppDataDir(localAppData, name) {
   return path.join(localAppData, name, "extension");
 }
 
-/** Repo layout, then the unzipped-release layout (payload sits at the root). */
 function resolvePackageDir(root, pkg) {
   if (!PACKAGES.includes(pkg)) throw new Error(`unknown package: ${pkg}`);
   const inRepo = path.join(root, "packages", pkg);
@@ -122,7 +103,6 @@ function readManifest(pkgDir) {
   return { manifestPath, manifest: JSON.parse(readFileSync(manifestPath, "utf8")) };
 }
 
-/** Every string in the manifest, so new reference fields are picked up. */
 function manifestStrings(value, out = []) {
   if (typeof value === "string") out.push(value);
   else if (Array.isArray(value)) value.forEach((item) => manifestStrings(item, out));
@@ -141,7 +121,6 @@ function normalizeRef(raw) {
   return value.replace(/\\/g, "/");
 }
 
-/** Remove comments but keep string literals, so doc mentions are not payload. */
 function stripComments(text) {
   let out = "";
   let quote = null;
@@ -178,7 +157,6 @@ function stripComments(text) {
   return out;
 }
 
-/** String literals plus HTML attributes and CSS url() references. */
 function referencedStrings(text) {
   const out = [];
   for (const match of text.matchAll(/(["'`])([^"'`\n]+)\1/g)) out.push(match[2]);
@@ -187,12 +165,6 @@ function referencedStrings(text) {
   return out;
 }
 
-/**
- * Payload = manifest references plus the transitive closure of local files
- * named by those files. The generic string scan covers importScripts, ES
- * imports, chrome.runtime.getURL, executeScript files, HTML src/href, and CSS
- * url(). Every candidate is checked against the real package directory.
- */
 export function resolvePayload(pkgDir) {
   const { manifest } = readManifest(pkgDir);
   for (const raw of manifestStrings(manifest)) {
@@ -250,10 +222,6 @@ export async function installExtension({
   const dir = localAppDataDir(localAppData, name);
   const files = resolvePayload(pkgDir);
 
-  // Stale-file rule: wipe the dedicated extension dir before copying. An
-  // overlay copy lets a file removed from the payload survive a shrink and
-  // keep changing runtime behavior. Only this subdir is touched, never the
-  // parent that holds the native host files.
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   for (const rel of files) {
@@ -323,8 +291,6 @@ export function checkExtension({
     add(`payload ${rel}`, ok, ok ? sourceHash.slice(0, 12) : "hash mismatch with the recorded copy");
   }
 
-  // Enumerate only the install folder. An extra file can change browser
-  // behavior even when every expected file still matches its recorded hash.
   try {
     for (const rel of listFiles(dir)) {
       if (rel === STATE_FILE || Object.hasOwn(recordedHashes, rel)) continue;

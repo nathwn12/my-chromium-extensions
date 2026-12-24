@@ -44,10 +44,6 @@ function readPng(relative) {
 
 const EXPECTED_EXTENSION_ID = "afghbfidjjlgnhaacaiiakmknffnmiom";
 
-/**
- * Chrome derives the extension ID from the manifest `key`: SHA-256 of the DER
- * SPKI, first 16 bytes, each nibble mapped to 'a' + nibble.
- */
 function extensionIdFromKey(key) {
   const der = Buffer.from(key, "base64");
   const digest = createHash("sha256").update(der).digest();

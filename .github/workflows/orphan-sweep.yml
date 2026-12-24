@@ -1,6 +1,5 @@
 name: orphan sweep
 
-# Safety net under the cancel path that cannot be proven: report orphans, never delete.
 on:
   schedule:
     - cron: "17 3 * * *"

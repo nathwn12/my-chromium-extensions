@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Working-tree version-bump gate. A user-visible change to a package's runtime
-// files must bump that package's version in the same change: the manifest and
-// the top released CHANGELOG heading must both differ from the base revision.
-// Reports every offending package; never stops at the first one. No deps.
-// Usage: node scripts/check-version-bump.mjs [--base <rev>] [--json] [--help]
-//        [--allow-unversioned "<glob>"]
-// Exit 0 = no runtime drift or every drift bumped, 1 = missing bump, 2 = bad args.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

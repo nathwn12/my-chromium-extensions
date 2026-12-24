@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Scaffold a new MV3 extension package with the shell every package repeats:
-// manifest, popup, options, background hello handler, mount-guarded content
-// script, vendored ui-kit CSS, placeholder icons, and a manifest test.
-// Usage: bun scripts/new-extension.mjs <kebab-name> [--title "<Title>"] [--root <dir>]
-// Refuses a non-kebab name (exit 2) and an existing packages/<name> dir (exit 1).
 
 import { deflateSync } from "node:zlib";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -84,9 +79,6 @@ export function parseArgs(argv) {
   return { name, title: title === null ? defaultTitle(name) : title.trim(), root };
 }
 
-// Placeholder PNG encoder, mirroring scripts/icons.mjs: a dark rounded tile
-// with one accent dot glyph. Replace by registering a glyph in
-// scripts/icons.mjs for suite-style production icons.
 const TILE = { x: 1.5, y: 1.5, w: 17, h: 17, r: 4.5 };
 const TILE_RGB = [0x0b, 0x0f, 0x14];
 const DOT_RGB = [0x5b, 0x6c, 0xff];
@@ -526,7 +518,6 @@ export function generate({ name, title, root }) {
     writeFileSync(target, encodePNG(size, raster(size)));
     written.push(`packages/${name}/icons/icon${size}.png`);
   }
-  // Vendored copies are byte-for-byte, like scripts/ui-kit-sync.mjs writes.
   const vendoredDir = join(pkgDir, "ui-kit");
   mkdirSync(vendoredDir, { recursive: true });
   for (const file of ["tokens.css", "components.css"]) {

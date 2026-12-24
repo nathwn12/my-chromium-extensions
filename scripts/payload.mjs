@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// Prints the files that ship in one extension's release zip, as one
-// space-separated line, relative to the package directory.
-//
-// Two parts, one source each:
-//   payload   what the browser loads  -> resolvePayload() in install-extension.mjs
-//   hostFiles what the user runs once -> the native host and its installers
-//
-// A file under native/ is either shipped or named in NOT_SHIPPED with a reason,
-// so a new host file cannot silently miss the zip (see scripts/payload.test.mjs).
-//
-//   node scripts/payload.mjs <package>
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,24 +17,18 @@ const INSTALLERS = [
   "scripts/uninstall-host.mjs",
   "scripts/setup.ps1",
   "scripts/setup.cmd",
-  // presence-suite root double-click entry point; absent from other packages.
   "setup.cmd",
 ];
 
 const SETUP_FILES = new Set(["scripts/setup.ps1", "scripts/setup.cmd"]);
-// presence-suite owns a diverged setup.ps1: its launcher resolves the pinned
-// runtime from %~dp0 so cmd.exe never decodes a non-ASCII absolute path.
-// Other products keep the canonical copy byte-identical.
 export const PACKAGE_SETUP_OVERRIDES = new Set(["presence-suite"]);
 
 const NOT_SHIPPED = {};
 
-/** Batch files must carry CRLF in the zip, whatever the checkout's line endings. */
 export function toCrLf(text) {
   return text.replace(/\r\n?/g, "\n").replace(/\n/g, "\r\n");
 }
 
-/** Normalize every .cmd payload entry of one package in place before zipping. */
 export function normalizeCmdPayload(pkg) {
   const cmdFiles = shippedFiles(pkg).filter((rel) => /\.cmd$/i.test(rel));
   for (const rel of cmdFiles) {

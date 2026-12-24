@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// The gate is proved red on synthetic git output: no second worktree is created.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

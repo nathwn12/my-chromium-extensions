@@ -1,15 +1,3 @@
-/**
- * Tiny fake UI for the popup and options controllers. No jsdom, no dependencies.
- *
- * It parses the markup that actually ships, then imports the controller module
- * for real (with a cache-busting query) so a failure means the shipped module
- * graph or the shipped markup is wrong, not that a re-implementation drifted.
- *
- * The DOM surface is deliberately small: attributes, dataset, hidden, value,
- * checked, disabled, textContent, element lookup and listener dispatch. The
- * controllers may only use what is here, and `ui.test.mjs` proves they do.
- */
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -54,7 +42,6 @@ function parseAttributes(text) {
   }
   return attrs;
 }
-
 
 const SELECTOR_CACHE = new Map();
 
@@ -191,7 +178,6 @@ function chainMatches(node, steps) {
 function selectorMatches(node, selector) {
   return parseSelector(selector).some((chain) => chainMatches(node, chain));
 }
-
 
 function dataAttribute(key) {
   return `data-${String(key).replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
@@ -365,7 +351,6 @@ export class UiNode {
   }
 }
 
-
 function parseHtml(html) {
   const root = new UiNode("#document");
   const stack = [root];
@@ -439,7 +424,6 @@ export function createDocument(html) {
   return document;
 }
 
-
 export function fireEvent(node, type, extra = {}) {
   const event = {
     type,
@@ -454,12 +438,6 @@ export function fireEvent(node, type, extra = {}) {
   return event;
 }
 
-
-/**
- * A chrome-like API over plain objects. Storage areas resolve promises and
- * announce changes, `sendMessage` answers `ytmp-get-status` from `status`, and
- * every write is recorded in `writes` so a test can assert the exact payload.
- */
 export function createChrome({ local = {}, session = {}, status = null } = {}) {
   const listeners = [];
   const writes = [];
@@ -544,17 +522,14 @@ export function createChrome({ local = {}, session = {}, status = null } = {}) {
     get optionsOpened() {
       return optionsOpened;
     },
-    /** Move the worker's live answer, as the worker would between two reads. */
     setStatus(next) {
       status = next;
     },
   };
 }
 
-
 let mounts = 0;
 
-/** Let every resolved promise chain and queued callback run. */
 export async function settle(turns = 8) {
   for (let index = 0; index < turns; index += 1) {
     await new Promise((resolve) => setImmediate(resolve));
@@ -565,10 +540,6 @@ export function readSurface(extensionDir, surface, extension) {
   return readFileSync(join(extensionDir, `${surface}.${extension}`), "utf8");
 }
 
-/**
- * Parse `<surface>.html`, install it plus `chrome` as globals, import
- * `<surface>.js` for real, and wait for the first render.
- */
 export async function mountSurface({ surface, extensionDir, chrome }) {
   const doc = createDocument(readSurface(extensionDir, surface, "html"));
   const previousDocument = globalThis.document;

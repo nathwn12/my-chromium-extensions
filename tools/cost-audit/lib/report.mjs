@@ -1,13 +1,10 @@
-
 import { patternsCoverHost } from "./source.mjs";
 
 export const EXIT_OK = 0;
 export const EXIT_FAILED = 1;
 
-/** Metrics that must stay at zero on a host no extension is opted into. */
 export const FOOTPRINT_KEYS = ["scripts", "listenerRegistrations", "timers", "observers", "patches"];
 
-/** Page-world cost only: on a host it is opted into, an extension may run a content script. */
 export const PAGE_COST_KEYS = ["listenerRegistrations", "timers", "observers", "patches"];
 
 function violationsOf(value, keys = FOOTPRINT_KEYS) {
@@ -27,7 +24,6 @@ function extensionScriptElements(probe) {
   return (probe?.scriptElements ?? []).filter((script) => /^chrome-extension:\/\//.test(script.src ?? ""));
 }
 
-/** `source grep "token": file:line (+n more)` — or the count of files searched. */
 export function grepEvidence(source) {
   if (!source) return "no source grep was run";
   const files = source.filesScanned ?? 0;
@@ -61,7 +57,6 @@ function limit(base, why) {
   };
 }
 
-/** Packages that demonstrably injected somewhere in this run. */
 function signalMap(report) {
   const map = new Map();
   for (const signal of report.signals ?? []) {
@@ -70,11 +65,6 @@ function signalMap(report) {
   return map;
 }
 
-/**
- * Registration assertions, built from snapshot phases taken between storage
- * writes. The sequence is causal on one host: enabled -> excluded -> restored,
- * with a second host that was never configured as the negative control.
- */
 export function registrationAssertions(report) {
   const registration = report.registration;
   if (!registration?.phases?.length) return [];
@@ -539,7 +529,6 @@ function pad(text, width) {
   return value.length >= width ? value : value + " ".repeat(width - value.length);
 }
 
-/** Human-readable table: one row per extension per scenario. */
 export function renderTable(report, assertions) {
   const lines = [];
   const headers = ["scenario", "extension", "scripts", "listenerRegistrations", "timers", "observers", "patches", "verdict"];

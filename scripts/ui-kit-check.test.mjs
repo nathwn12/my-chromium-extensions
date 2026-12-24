@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Proves each ui-kit-check predicate red for its own reason on a temp fixture.
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -38,12 +37,10 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "ui-kit-check-"));
   put(root, "packages/ui-kit/tokens.css", TOKENS);
   put(root, "packages/ui-kit/components.css", COMPONENTS);
-  // Compliant package: byte-identical copies, both kit links first, accent only.
   put(root, "packages/good/ui-kit/tokens.css", TOKENS);
   put(root, "packages/good/ui-kit/components.css", COMPONENTS);
   put(root, "packages/good/popup.html", LINKED);
   put(root, "packages/good/popup.css", ACCENT);
-  // Broken package: one fault per predicate.
   put(root, "packages/bad/ui-kit/tokens.css", TOKENS + "/* drift */\n");
   put(root, "packages/bad/ui-kit/components.css", COMPONENTS);
   put(root, "packages/bad/ui-kit/switch.js", "export {};\n");

@@ -398,7 +398,6 @@
     }
   } catch {}
 
-
   function emitDebug(event) {
     if (!state.debugMode) return;
     try {
@@ -453,11 +452,6 @@
     return status();
   }
 
-  /**
-   * Full teardown from the worker's point of view: no processing, no listeners,
-   * no timers, patched globals restored, the dispatcher deleted, and every
-   * session released for good. Nothing is kept for a later instance.
-   */
   function dispose() {
     try {
       stop();
@@ -474,16 +468,6 @@
     removeControlSurface();
   }
 
-  /**
-   * destroy/uninstall teardown: stop processing, never strand the page.
-   *
-   * Each captured source stays wired to its session's unity path
-   * (input -> output -> destination) and its context stays open. Closing the
-   * context or disconnecting the source would silence the element for the rest
-   * of the document's life, because the one MediaElementAudioSourceNode it is
-   * allowed cannot be re-created. The graphs are released from this instance so
-   * a later instance can adopt the source and process again without a reload.
-   */
   function parkSessionsForPassthrough() {
     for (const session of Array.from(sessions)) {
       try {
@@ -515,15 +499,6 @@
     } catch {}
   }
 
-  /**
-   * Release every session the hook created: detach its elements, disconnect its
-   * sources, disconnect its worklet and close its context.
-   *
-   * This is what makes a later instance start clean. It also means a captured
-   * element goes quiet for the rest of the document's life — the page's source
-   * cannot be re-created and we no longer hold a context to route it — which is
-   * exactly why the popup carries a reload notice (design cut, round 5).
-   */
   function releaseSessions() {
     for (const session of Array.from(sessions)) {
       try {
@@ -565,13 +540,6 @@
     } catch {}
   }
 
-  /**
-   * Per-element reason codes, additive to the unprocessed count so existing
-   * consumers keep working: page-owned, cors-preflight (cross-origin without
-   * CORS approval), drm (EME, never captured), unsupported (unclassifiable
-   * source), suspended (waiting on a running context), noPin (worklet URL
-   * could not be validated).
-   */
   function unprocessedBreakdown() {
     /** @type {{ pageOwned: number, corsPreflight: number, drm: number, unsupported: number, suspended: number, noPin: number }} */
     const out = { pageOwned: 0, corsPreflight: 0, drm: 0, unsupported: 0, suspended: suspendedElements.size, noPin: noPinFailures };
@@ -610,12 +578,6 @@
     };
   }
 
-  /**
-   * Remove every page-callable entrypoint. After this a page cannot restart
-   * processing: the dispatcher is gone, the listeners are gone, the routes are
-   * bypassed. `__tnDisposeV6` stays (teardown-only) so a later re-injection can
-   * dispose this instance before installing its own.
-   */
   function removeControlSurface() {
     try {
       delete globalThis.__tnHookV6;
@@ -648,7 +610,6 @@
     try { mediaElement.__tnUnprocessedReason = reason; } catch {}
     emitDebug({ type: 'capture.skip', reason });
   }
-
 
   function bindLifecycleListeners() {
     trackListener(document, 'visibilitychange', handleLifecycleEvent);
@@ -1756,7 +1717,7 @@
   /**
    * Mint a reset for a new item on this element. Only the element that owns the
    * program resets while other programs are playing, so overlapping players
-   * keep one window (SPEC_FEED F1).
+   * keep one window.
    * @param {any} mediaElement
    * @param {string} [cause]
    */
@@ -2346,22 +2307,12 @@
     reportStatus('HOOK_ERROR');
   }
 
-  /**
-   * Status is answered synchronously through the dispatcher (`status()`).
-   * Nothing is posted to the page: the old `window.postMessage` report was half
-   * of the page-reachable control channel.
-   */
   function reportStatus(type) {
     if (type === 'HOOK_STATUS') {
       updateSessionGains();
     }
   }
 
-  /**
-   * Put the page back the way it was: patched prototypes and constructors are
-   * restored, so a disposed instance leaves no half-patched globals and a
-   * re-injected instance installs on a clean page.
-   */
   function restorePatchedPrototypes() {
     unpatchHistory();
     try {
@@ -2398,13 +2349,6 @@
     return false;
   }
 
-  /**
-   * Verified processing receipt, distinct from "armed". A worklet can be
-   * routed on an empty page or when the page owns the source; neither is
-   * processing audio. A media session counts only once an element is attached
-   * and its source is routed. A context session comes from the page's own Web
-   * Audio graph, so its routed worklet is itself the receipt.
-   */
   function isHookProcessing() {
     if (!state.active) return false;
     for (const session of sessions) {

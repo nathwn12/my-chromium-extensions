@@ -32,8 +32,6 @@ function git(args, cwd) {
   );
 }
 
-// Each case runs the real CLI from a copied script tree inside a throwaway git
-// repo, so dirty-tree and commit/tag/push checks are real git state, not mocks.
 function fixture({ versions = { "audio-normalizer": "1.2.3", "slowed-reverb": "2.4.5" }, overrides = {}, eol = "\n", remote = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), "release-test-"));
   tempRoots.push(base);
@@ -82,12 +80,9 @@ function fixture({ versions = { "audio-normalizer": "1.2.3", "slowed-reverb": "2
   }
 
   assert.equal(git(["init", "-q"], dir).status, 0);
-  // Detach from the machine's global core.hooksPath: a commit-message hook must
-  // not decide whether the release CLI works.
   const noHooks = join(base, "nohooks");
   mkdirSync(noHooks, { recursive: true });
   assert.equal(git(["config", "core.hooksPath", noHooks], dir).status, 0);
-  // A CI runner has no ambient identity, and the CLI commits without -c flags.
   assert.equal(git(["config", "user.name", "Release Test"], dir).status, 0);
   assert.equal(git(["config", "user.email", "release@example.com"], dir).status, 0);
   assert.equal(git(["add", "-A"], dir).status, 0);
@@ -410,7 +405,6 @@ function zipWithManifest(version, method) {
   eocd.writeUInt16LE(local.length + name.length + data.length, 16);
   return Buffer.concat([local, name, data, central, name, eocd]);
 }
-
 
 test("CLI: the release zip readback parses the zip own manifest", () => {
   const source = readFileSync(join(SCRIPTS, "release.mjs"), "utf8");

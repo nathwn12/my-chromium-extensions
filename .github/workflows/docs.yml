@@ -1,12 +1,5 @@
 name: docs
 
-# Docs gate. Paths mirror the steps' input universe: every *.md feeds
-# docs-check + docs:lint:md; every *.json/*.yaml/*.yml feeds
-# docs:lint:yaml; scripts/** holds the checkers. A pure code change cannot
-# change any docs step output, so it skips this workflow instead of paying
-# ~40s in parallel. Pushes are main-only (like ci.yml): PR events cover
-# branches, so a branch push no longer runs docs twice (push + pull_request).
-# Runs on ubuntu: all three steps are platform-independent node/bun.
 on:
   push:
     branches: [main]

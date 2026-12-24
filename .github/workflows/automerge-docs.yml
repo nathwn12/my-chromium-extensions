@@ -1,9 +1,3 @@
-# Docs-only pull requests merge themselves once their checks are green.
-# A change that touches anything outside *.md, docs/ or LICEN[CS]E is code:
-# the check stays neutral (success), the PR is left for a human, and nothing merges.
-#
-# No checkout: the PR's code is never fetched or executed here. Only the GitHub
-# API file list is read, so a fork cannot run code with this write token.
 name: automerge-docs
 
 on:
@@ -20,7 +14,6 @@ concurrency:
 
 jobs:
   automerge-docs:
-    # Same-repository, non-draft PRs only. A fork gets no write token here.
     if: >-
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -52,8 +45,6 @@ jobs:
           gh pr edit "$PR_URL" --add-label docs-automerge
           gh pr merge --auto --squash "$PR_URL"
 
-      # A PR that stops being docs-only loses the queued merge. The label is
-      # this workflow's own marker, so a human-enabled auto-merge is untouched.
       - name: Drop a stale auto-merge when code changed
         if: steps.scope.outputs.docs_only == 'false'
         shell: bash

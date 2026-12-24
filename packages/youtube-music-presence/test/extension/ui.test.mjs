@@ -18,7 +18,6 @@ const SURFACES = ["popup", "options"];
 
 const manifest = JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8"));
 
-/** What the worker returns for one connected Music frame. */
 const CONNECTED = {
   bridgeState: "connected",
   availability: "available",
@@ -61,7 +60,6 @@ const REJECTED = {
   detail: "handshake rejected: invalid client_id 123",
   activities: { "youtube-music": null },
 };
-
 
 test("the manifest points at popup and options, and both ship as local files", () => {
   assert.equal(manifest.action.default_popup, "popup.html");
@@ -179,7 +177,6 @@ test("every id the controllers ask for exists in the shipped markup", () => {
     }
   }
 });
-
 
 test("popup renders the bridge and the Music activity", async () => {
   const chrome = createChrome({ local: { enabled: true }, status: CONNECTED });
@@ -308,7 +305,6 @@ test("popup Settings opens the options page instead of leaving the popup", async
     ui.unmount();
   }
 });
-
 
 test("options renders the bridge, desktop IPC transport and the Music activity", async () => {
   const chrome = createChrome({ local: { enabled: true }, status: CONNECTED });

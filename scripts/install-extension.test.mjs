@@ -22,10 +22,6 @@ import {
   uninstallExtension,
 } from "./install-extension.mjs";
 
-// ISOLATION: every case passes localAppData as a fresh mkdtemp root under the
-// OS temp dir, through the module option or the CLI's --local-app-data flag.
-// Nothing here writes the live %LOCALAPPDATA%, touches the registry, or spawns
-// reg.exe. The temp roots are removed in after().
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(ROOT, "scripts", "install-extension.mjs");
 const tempRoots = [];
@@ -257,10 +253,6 @@ test("an unknown package is refused before any path is built", async () => {
     /unknown package/,
   );
 });
-
-// BULK SELECTOR: `all` refreshes every package in one call. Every case below
-// uses a fresh mkdtemp localAppData through --local-app-data. No live path,
-// registry, or registration is touched.
 
 test("all: one install call refreshes all four trees and prints each path", async () => {
   const localAppData = freshLocalAppData();

@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Run a command and retain a dated Markdown receipt of its outcome:
-// date, package, command, exit code, git HEAD, and the last 80 lines of
-// combined stdout and stderr under docs/evidence/.
-// Usage: bun scripts/evidence.mjs <package> -- <command...>
-// The process exit code mirrors the command. Bad usage exits 2, and a
-// command that cannot start is recorded with exit code 127.
 
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";

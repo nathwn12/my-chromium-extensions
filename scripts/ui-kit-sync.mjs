@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Dev tool, not a bundler and not a build step. Copies the two canonical
-// stylesheets byte-for-byte into every package that already has a ui-kit dir.
-// Usage: node scripts/ui-kit-sync.mjs [--root <dir>]
 
 import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -49,7 +46,6 @@ for (const name of names) {
     written += 1;
     console.log(`wrote packages/${name}/ui-kit/${file}`);
   }
-  // switch.js was removed from canonical; a vendored leftover has no consumer.
   const stale = join(dir, "switch.js");
   if (existsSync(stale)) {
     rmSync(stale);

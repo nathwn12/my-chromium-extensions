@@ -1,24 +1,3 @@
-/**
- * Bridge status vocabulary, shared by the worker and both extension surfaces.
- *
- * Two axes, deliberately separate:
- *
- *  - AVAILABILITY: can presence reach Discord at all?
- *      unknown | available | unavailable
- *      with a reason: discord-closed | host-missing | rejected | hung
- *  - BRIDGE: what is the native port doing?
- *      idle | connecting | connected | disconnected | waiting | error
- *
- * Absence of Discord is never an error. Only a rejected application ID (and a
- * host that stays hung after bounded retries) needs the user to act. The raw
- * diagnostic string is carried in `detail`/`lastError` for logs and the options
- * diagnostics; the UI only ever renders the friendly copy below.
- *
- * This module is pure: no `chrome`, no Node, no timers. The worker imports it
- * directly; the host imports it to label a failure on the wire; popup.js and
- * options.js import the same labels so a new state cannot drift between them.
- */
-
 export const AVAILABILITY = Object.freeze({
   UNKNOWN: "unknown",
   AVAILABLE: "available",
@@ -42,7 +21,6 @@ export const REASON = Object.freeze({
   HUNG: "hung",
 });
 
-/** Friendly sentence-case copy. No pipe names, stack traces or protocol text. */
 export const REASON_COPY = Object.freeze({
   [REASON.DISCORD_CLOSED]:
     "Discord is not running — presence paused, resumes automatically.",
@@ -67,7 +45,6 @@ export const BRIDGE_LABELS = Object.freeze({
   unavailable: "Waiting",
 });
 
-/** A bounded run of pong timeouts before a hang is worth the user's attention. */
 export const HUNG_RETRY_LIMIT = 3;
 
 const PATTERNS = [
@@ -129,11 +106,6 @@ export function classifyBridgeFailure(detail, options = {}) {
   };
 }
 
-/**
- * Resolve the user-facing view of one status payload.
- * `label` is the pill text, `reason` the friendly sentence, `isError` is true
- * only for a rejected application ID or an exhausted hang.
- */
 export function presentStatus(status = {}) {
   const enabled = status.enabled !== false;
   const state = typeof status.bridgeState === "string" ? status.bridgeState : "unknown";
@@ -172,7 +144,6 @@ export function presentStatus(status = {}) {
   return { label, state, reason, isError, isWaiting };
 }
 
-/** Status payload fields the worker publishes for the surfaces. */
 export function failureStatusFields(verdict) {
   return {
     availability: verdict.availability,

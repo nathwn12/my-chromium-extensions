@@ -9,7 +9,6 @@ import { createChrome, createDocument, fireEvent, mountSurface, readSurface, set
 
 const dir = fileURLToPath(new URL("..", import.meta.url));
 
-/** Count storage reads on the real fake-chrome API without changing the harness. */
 function spyReads(chrome) {
   const reads = [];
   const local = chrome.api.storage.local;
@@ -158,7 +157,6 @@ test("popup keeps the worker answer authoritative over the stored fallback", asy
     ui.unmount();
   }
 });
-
 
 test("popup status surface exposes one accessible status contract", async () => {
   const { chrome } = fixture();

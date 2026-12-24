@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Every predicate is proved red on a temporary fixture, never on the live tree.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -35,7 +34,6 @@ function writePkg(root, pkg, version, options = {}) {
   }
 }
 
-// The workspace objects are JSONC: note the trailing commas after each entry.
 function writeLock(root, entries) {
   const body = entries.map(({ pkg, version }) =>
     `    "packages/${pkg}": {\n      "name": "${pkg}",\n` +

@@ -1,10 +1,6 @@
-// Pure release logic: no filesystem, no git. Callers pass file text in and
-// get a plan (writes + commit message + commands) back.
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 const BUMP_PARTS = { major: 0, minor: 1, patch: 2 };
 
-// The active release products. This is the one list the CLI and the release
-// body builder share; retired packages keep their code but cannot be released.
 export const PRODUCTS = ["audio-normalizer", "slowed-reverb", "presence-suite"];
 
 export class ReleaseError extends Error {
@@ -82,9 +78,6 @@ export function promoteChangelog(raw, version, date) {
 
 const RESEARCH_VERSION_ROW = /^\| *(\d{4}-\d{2}-\d{2}) *\| *The package version (?:is|was) *(\d+\.\d+\.\d+)\. *\|/;
 
-// Packages that date their version in docs/RESEARCH.md assert that row in a
-// test, so the bump records it here instead of leaving the gate red for a hand
-// edit. Returns null when the file keeps no version rows, and is idempotent.
 export function recordResearchVersion(raw, version, date) {
   const eol = eolOf(raw);
   const lines = raw.split("\n").map((line) => line.replace(/\r$/, ""));
@@ -108,7 +101,6 @@ export function latestReleasedVersion(raw) {
   return match ? match[1] : null;
 }
 
-// Split/rejoin on LF is byte-preserving: any CR before an LF stays in its line.
 function locateLockVersion(raw, pkg) {
   const lines = raw.split("\n");
   const nameRe = new RegExp(`^[ \t]*"packages/${escapeRegExp(pkg)}"[ \t]*:[ \t]*\\{`);

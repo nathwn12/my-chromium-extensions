@@ -1,23 +1,3 @@
-# nathwn12 house CI - four extensions plus a shared presence suite
-#
-# Required check on main is the JOB NAME `root-gate` - do not rename it.
-# `root-gate` runs all five package test scripts in parallel (same five
-# scripts, one install; exit codes aggregated). The duplicated per-package
-# `Tests` steps were removed: the proof kept is root-gate's parallel run.
-# Each other job keeps only its unique proof (QA, lint, typecheck, selftest,
-# native IPC e2e). Cheap checks run first in `static`; jobs stay parallel so a
-# slow audio QA does not serialize behind the root suite.
-#
-# release.yml has NO workflow_run dependency on ci job names: it is tag/dispatch
-# driven, so renaming nothing here cannot break a release.
-# Speed pass (measured 2026-12-12): scope runs on ubuntu (it only needs stdlib
-# node + git, and windows provisioning dominated its ~25s). Feed/boundary QA
-# lives in its own `audio-qa` job so it no longer queues behind the loudness
-# harness; the harness itself is sharded over four `audio-normalizer-loudness`
-# legs behind the unchanged `audio-normalizer` aggregate job (needs the legs).
-# The qa scripts import node:* only, so no audio job needs a bun install.
-# A docs-only change keeps the required check green; scope comes from scripts/affected.mjs.
-# The scope job slices the per-package proof jobs; `static` and `root-gate` still run their full suites on every non-docs-only change (main included).
 name: ci
 on:
   push:
@@ -38,7 +18,6 @@ jobs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       packages: ${{ steps.scope.outputs.packages }}
       packages_json: ${{ steps.scope.outputs.packages_json }}
-    # ubuntu: scope needs only stdlib node + git (see header comment).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,7 +47,6 @@ jobs:
           node --input-type=module <<'NODE'
           import { spawnSync } from "node:child_process";
           import { readFileSync, writeFileSync } from "node:fs";
-
 
           const path = process.env.GITHUB_OUTPUT;
           let text = "";
@@ -332,13 +310,6 @@ jobs:
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  # Loudness harness shard legs: qa/loudness-verify.cjs --shard <i>/4 partitions
-  # the 34 generated fixtures deterministically (sorted index k -> shard k % 4;
-  # sizes 9,9,8,8). Each leg runs its subset plus the synthetic sections in
-  # parallel, replacing the single ~478 s loudness pole. fail-fast: false keeps
-  # every leg's evidence visible. The `audio-normalizer` job below keeps its
-  # name and needs these legs, so any shard failure fails the aggregate job
-  # exactly as a failure in the old single run did.
   audio-normalizer-loudness:
     needs: scope
     if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')
@@ -356,13 +327,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
-      # No bun install in this job: the loudness harness imports node:* only
-      # (verified against its require list). Feed/boundary QA lives in audio-qa.
       - name: Install ffmpeg (oracle for the loudness harness)
-        # ffmpeg is NOT preinstalled on windows-2025 runners (checked against the
-        # runner-images Windows2025-Readme tool list), so it is installed here.
-        # Chocolatey is on the image; the version is pinned so the oracle cannot
-        # drift underneath the harness.
         shell: pwsh
         run: |
           choco install ffmpeg --version=7.1.1 --no-progress -y
@@ -371,22 +336,12 @@ jobs:
           if ($ffVersion -notlike '*7.1.1*') { exit 1 }
       - name: Loudness verify QA shard ${{ matrix.shard }}/4 (worklet constant drift gate)
         working-directory: packages/audio-normalizer
-        # The harness compares the worklet against an ffmpeg ebur128 oracle and pins
-        # TARGET_LUFS_DEFAULT (-16) / CEILING_DB (-1) / MAX_BOOST_DB (30) /
-        # MAX_CUT_DB (20) against documented literals. It exits 1 on a constant
-        # mismatch and 2 on any FAIL or UNTESTED in its subset,
-        # so ffmpeg must be present: an absent oracle would turn rows UNTESTED
-        # and fail the leg rather than silently pass.
         run: node qa/loudness-verify.cjs --shard ${{ matrix.shard }}/4
       - name: Scope
         if: always()
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  # Aggregate gate with the pre-shard job name and condition: it runs after
-  # the shard legs (always() so a failed leg still reaches this gate) and
-  # fails unless every leg succeeded. No check is renamed or deleted; the
-  # four legs above are additions mapped in the PR that introduced them.
   audio-normalizer:
     needs: [scope, audio-normalizer-loudness]
     if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer'))
@@ -415,9 +370,6 @@ jobs:
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  # Feed/boundary QA split out of audio-normalizer: same condition, same OS,
-  # same commands; runs in parallel with the loudness harness instead of
-  # ahead of it. The qa scripts import node:* only, so no bun install here.
   audio-qa:
     needs: scope
     if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')

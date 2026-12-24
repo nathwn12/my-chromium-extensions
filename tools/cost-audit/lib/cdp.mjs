@@ -1,4 +1,3 @@
-
 import { openWebSocket } from "./ws.mjs";
 
 export class CdpError extends Error {
@@ -90,7 +89,6 @@ export async function connect(url, { timeoutMs = 30000 } = {}) {
   };
 }
 
-/** Wait for one matching event, or resolve undefined on timeout. */
 export function waitForEvent(client, predicate, { timeoutMs = 10000 } = {}) {
   return new Promise((resolve) => {
     const off = client.on((msg) => {

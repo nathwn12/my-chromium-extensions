@@ -1,9 +1,7 @@
-
 import { PROBE_SOURCE } from "./probe.mjs";
 
 const PROBE_EXPRESSION = "JSON.stringify(window.__costProbe && window.__costProbe.installed ? window.__costProbe.read() : null)";
 
-/** A fresh tab with the probe armed before the first script of any world. */
 export async function openTab(client) {
   const { targetId } = await client.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await client.send("Target.attachToTarget", { targetId, flatten: true });
@@ -37,7 +35,6 @@ export async function closeTab(client, targetId, off) {
   }
 }
 
-/** Navigate and wait for the document to be complete, then let async work settle. */
 export async function visit(client, sessionId, url, { settleMs = 1200, timeoutMs = 15000 } = {}) {
   await client.send("Page.navigate", { url }, sessionId);
   const deadline = Date.now() + timeoutMs;
@@ -74,7 +71,6 @@ export async function readProbe(client, sessionId) {
   }
 }
 
-/** Evaluate an expression inside an extension service worker. */
 export async function evaluateInWorker(client, workerTargetId, expression, { awaitPromise = true } = {}) {
   const { sessionId } = await client.send("Target.attachToTarget", { targetId: workerTargetId, flatten: true });
   const result = await client.send(
@@ -88,7 +84,6 @@ export async function evaluateInWorker(client, workerTargetId, expression, { awa
   return result.result?.value;
 }
 
-/** Evaluate an expression inside a specific execution context (an isolated world). */
 export async function evaluateInContext(client, sessionId, contextId, expression) {
   const result = await client.send(
     "Runtime.evaluate",
@@ -101,7 +96,6 @@ export async function evaluateInContext(client, sessionId, contextId, expression
   return String(result.result?.value ?? "");
 }
 
-/** The extension's own service worker target, waking it through its extension page if lazy. */
 export async function findWorker(client, extensionId) {
   const wanted = `chrome-extension://${extensionId}/background.js`;
   let target = (await client.send("Target.getTargets")).targetInfos.find(
@@ -125,10 +119,6 @@ export async function findWorker(client, extensionId) {
   return target ?? null;
 }
 
-/**
- * Count per-extension activity out of one page read.
- * Attribution comes from the stack frame recorded at each registration.
- */
 export function aggregate({ probe, contexts }, extensions) {
   const byPackage = {};
   for (const ext of extensions) {
@@ -156,7 +146,6 @@ export function aggregate({ probe, contexts }, extensions) {
   return byPackage;
 }
 
-/** Which loaded extensions opened an isolated world on this page, by extension id. */
 export function isolatedWorlds(contexts) {
   return (contexts ?? []).filter((context) => context.type === "isolated");
 }

@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Version coherence gate. A package's version lives in four places; compare all
-// of them in one run so a release cannot ship a silently wrong version:
-//   packages/<pkg>/manifest.json#version  - reference, must be x.y.z
-//   packages/<pkg>/package.json#version   - checked only when the key exists
-//   bun.lock workspaces["packages/<pkg>"].version
-//   packages/<pkg>/CHANGELOG.md top released "## [x.y.z]" heading
-// A missing CHANGELOG.md is a warning, not a failure. Every disagreement is
-// reported; the run never stops at the first one.
-// Usage: node scripts/check-versions.mjs [--root <dir>] [--json]
-// Exit 0 = coherent, 1 = at least one disagreement, 2 = bad arguments.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -30,10 +20,6 @@ function parseJson(text) {
   }
 }
 
-// bun.lock is JSONC, not strict JSON: the workspace objects carry trailing
-// commas. Strip them outside strings, then parse only the workspaces object.
-// Extracting by brace matching keeps the rest of the lockfile (whose package
-// entries are arbitrary JSONC arrays) out of this gate entirely. No deps.
 export function parseWorkspaces(text) {
   const key = /"workspaces"\s*:\s*\{/.exec(text);
   if (!key) return null;
@@ -86,7 +72,6 @@ export function parseWorkspaces(text) {
   return null;
 }
 
-// The highest released heading, ignoring "## [Unreleased]" and any prose.
 function topReleasedHeading(changelog) {
   let best = null;
   let bestParts = null;

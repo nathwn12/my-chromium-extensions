@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Read-only corruption guard for JSON and YAML files. Parses each file, never writes.
-// JSON: built-in JSON.parse (zero dependency). YAML: pinned "yaml" package.
-// Usage: node scripts/check-yaml-json.mjs
-// Exit 0 = every file parsed; 1 = at least one read/parse failure.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// Agent/session state (.nstack) is scratch, not repository content: a parked
 // session's handoff or ledger must never turn the repository's docs gate red.
 const SKIP_DIRS = new Set(['node_modules', '.git', '.nstack']);
 const SKIP_FILES = new Set(['bun.lock', 'bun.lockb']);

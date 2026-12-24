@@ -12,9 +12,6 @@ const CEILING_LINEAR = Math.pow(10, -1 / 20);
 
 function loadProcessor(source = SRC) {
   let Captured = null;
-  // Same-realm load: the identical source runs with the same sandbox globals.
-  // A vm context deoptimizes the per-sample DSP loop ~6x (cross-realm typed
-  // arrays); outputs are bit-identical (verified against the vm loader).
   new Function('sampleRate', 'registerProcessor', 'AudioWorkletProcessor', 'console', source)(
     SR,
     (_name, cls) => { Captured = cls; },

@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Consistency gate for the vendored native layer. Exits 1 with a named reason
-// for canonical files missing, vendored files missing, or SHA-256 drift.
-// crunchy-presence's ipc.mjs and arrpc.mjs are an explicit per-package override:
-// their divergence is a separate merge decision, not drift.
-// Usage: node scripts/native-check.mjs [--root <dir>]
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -28,7 +23,6 @@ export const DEST = Object.freeze({
   "ipc.mjs": "native/ipc.mjs",
   "arrpc.mjs": "native/arrpc.mjs",
 });
-/** Per-package allowlist of files that intentionally keep their own bytes. */
 export const OVERRIDES = Object.freeze({
   "crunchy-presence": ["ipc.mjs", "arrpc.mjs"],
   "presence-suite": ["ipc.mjs"],
@@ -48,7 +42,6 @@ export function targets() {
   );
 }
 
-/** Run every predicate against root and return {kind,file,reason} findings. */
 export function runCheck(root) {
   const findings = [];
   const add = (kind, file, reason) => findings.push({ kind, file, reason });

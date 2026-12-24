@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Exit 0 only when the first x.y.z version is numerically greater than the second.
 function triple(text, label) {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(text ?? "");
   if (!match) {

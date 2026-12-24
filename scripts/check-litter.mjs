@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Untracked-litter gate. Tracked modifications are not findings: this checkout
-// is intentionally dirty with a published preview. Only files git reports as
-// untracked and not ignored are findings. No dependencies.
-// Usage: node scripts/check-litter.mjs [<repo>] [--allow <glob>] [--json] [--help]
-// Exit 0 = no untracked litter, 1 = untracked file(s), 2 = bad args/no repo.
 
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
