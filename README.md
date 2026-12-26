@@ -1,8 +1,22 @@
-# my-chromium-extensions
+<h1 align="center">my-chromium-extensions</h1>
 
-Three listed Chromium extensions: loudness normalisation, slowed reverb, and
-Discord presence for YouTube Music only plus Crunchyroll. Nothing is published
-to a store; load unpacked from this checkout or from a release zip.
+<p align="center"><strong>Three Manifest V3 Chromium extensions: per-site loudness, slowed reverb, and Discord presence.</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+  <a href="https://github.com/nathwn12/my-chromium-extensions/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/nathwn12/my-chromium-extensions/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-informational">
+</p>
+
+Normalise per-site loudness, slow YouTube Music playback with plate reverb, and publish YouTube Music and Crunchyroll playback as Discord rich presence — locally, with nothing published to a store.
+
+## Quick Start
+
+1. Open `chrome://extensions` (or the Edge/Brave equivalent), turn on Developer mode, and choose **Load unpacked** on `packages/<name>` in this checkout (or the folder holding `manifest.json` in an unzipped release).
+2. **Presence Suite only:** register its native host once — from this checkout run `node packages/presence-suite/scripts/install-host.mjs`; from an unzipped release, double-click `scripts/setup.cmd`. Details under [Install](#install).
+3. Open the extension popup and switch each site on. No build step; reload the extension after pulling changes.
+
+## Catalog
 
 | Extension | What it does | Version |
 | --- | --- | --- |
