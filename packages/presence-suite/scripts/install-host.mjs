@@ -212,19 +212,28 @@ export async function assertPinnedNode(source) {
   return hash;
 }
 
-export async function copyStableNode({ source, target, localAppData, onPhase = () => {}, created = [] }) {
+export async function copyStableNode({ source, target, localAppData, sourceHash, onPhase = () => {}, created = [] }) {
   assertContainedPath(localAppData, target, 'portable node');
-  const sourceHash = await assertPinnedNode(source);
+  const pin = sourceHash ?? await assertPinnedNode(source);
   if (path.resolve(source) === path.resolve(target)) {
     assertContainedPath(localAppData, target, 'portable node');
-    return { hash: sourceHash, created: [] };
+    return { hash: pin, created: [] };
+  }
+  if (existsSync(target)) {
+    assertContainedPath(localAppData, target, 'portable node');
+    const targetStat = lstatSync(target);
+    if (targetStat.isFile() && !targetStat.isSymbolicLink()) {
+      const targetHash = await sha256File(target);
+      assertContainedPath(localAppData, target, 'portable node');
+      if (targetHash === pin) return { hash: pin, created };
+    }
   }
   await safeWrite(localAppData, target, 'portable node', async (validated) => {
     await copyFile(source, validated);
   }, onPhase, created);
   const targetHash = await sha256File(target);
-  if (targetHash !== sourceHash) {
-    throw new Error(`copied node.exe failed hash readback (expected ${sourceHash}, got ${targetHash}): ${target}`);
+  if (targetHash !== pin) {
+    throw new Error(`copied node.exe failed hash readback (expected ${pin}, got ${targetHash}): ${target}`);
   }
   return { hash: targetHash, created };
 }
@@ -361,12 +370,12 @@ export async function installHost(options = {}) {
   const createdDirs = [];
   if (!checkOnly) {
     try {
-      await assertPinnedNode(nodeSource);
+      const sourceHash = await assertPinnedNode(nodeSource);
       await onBeforeWrite({ paths, localAppData });
       await ensureSafeDirectory(localAppData, paths.dir, 'install dir', createdDirs);
       const payload = await copyPayload({ root, dir: paths.dir, localAppData, onPhase, created: createdDirs });
       checks.push(...payload.copied);
-      const node = await copyStableNode({ source: nodeSource, target: paths.node, localAppData, onPhase, created: createdDirs });
+      const node = await copyStableNode({ source: nodeSource, target: paths.node, localAppData, sourceHash, onPhase, created: createdDirs });
       checks.push({ name: 'copy portable Node', ok: true, detail: `${paths.node} (${node.hash.slice(0, 12)})` });
       await safeWrite(localAppData, paths.cmd, 'host.cmd', async (validated) => {
         await writeFile(validated, buildHostCmd(), 'utf8');

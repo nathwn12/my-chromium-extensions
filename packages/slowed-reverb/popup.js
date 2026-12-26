@@ -45,6 +45,7 @@ let statusEpoch = 0;
 let bypassWriteEpoch = 0;
 let saveFailed = false;
 let cachedSignature = '';
+let lastCommittedSignature = '';
 
 function waitForMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -283,6 +284,9 @@ async function applyLiveSettings(settings) {
 
 async function applySettings(settings) {
   const normalized = normalizeSettings(settings);
+  const signature = JSON.stringify(normalized);
+  if (signature === lastCommittedSignature) return;
+  lastCommittedSignature = signature;
   const epoch = ++statusEpoch;
   popupState.settings = normalized;
 
@@ -303,6 +307,7 @@ async function applySettings(settings) {
     saveFailed = false;
     await refreshLiveStatus(epoch);
   } else {
+    lastCommittedSignature = '';
     saveFailed = true;
     renderStatus({ state: 'error', tone: 'error', label: 'Error', reason: 'Could not save settings' });
   }

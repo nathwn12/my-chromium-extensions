@@ -520,7 +520,6 @@
     try {
       if (typeof node.matches === 'function' && !node.matches(MEDIA_HOST_SELECTOR)) return false;
       if (typeof node.querySelector === 'function' && node.querySelector('audio,video') !== null) return true;
-      if (typeof node.querySelectorAll === 'function' && node.querySelectorAll('audio,video').length > 0) return true;
     } catch {
       return false;
     }

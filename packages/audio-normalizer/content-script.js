@@ -11,6 +11,8 @@ const METER_FRESH_MS = 150;
   const NAV_CHANNEL = 'tab-normalizer-v5';
   const NAV_SIGNAL = 'tn-spa-navigation';
   const DEBUG_SIGNAL = 'tn-debug-event';
+  const STATUS_SIGNAL = 'tn-control-status';
+  const METER_SIGNAL = 'tn-control-meter';
   const DEBUG_MODE_KEY = 'debugMode';
   const DEBUG_LOG_KEY = 'debugLog';
   const DEBUG_RING_CAP = 500;
@@ -1100,6 +1102,31 @@ const METER_FRESH_MS = 150;
 
   let statusSeq = 0;
   let appliedStatusSeq = 0;
+  let directStatusAt = 0;
+  /** @type {(() => void) | null} */
+  let directStatusRemover = null;
+
+  function armDirectStatus() {
+    if (directStatusRemover) return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function'
+      || typeof window.removeEventListener !== 'function') return;
+    const onDirectStatus = (event) => {
+      const data = event && event.data;
+      if (!data || data.channel !== NAV_CHANNEL || event.source !== window) return;
+      if (data.type !== STATUS_SIGNAL && data.type !== METER_SIGNAL) return;
+      if (!data.result || typeof data.result !== 'object') return;
+      directStatusAt = Date.now();
+      applyHookStatus(data.result);
+    };
+    window.addEventListener('message', onDirectStatus);
+    const remove = () => {
+      try { window.removeEventListener('message', onDirectStatus); } catch {}
+      directStatusRemover = null;
+      directStatusAt = 0;
+    };
+    directStatusRemover = remove;
+    listenerRemovers.push(remove);
+  }
 
   /**
    * Re-supply the pending-start attribute before every START. The hook consumes
@@ -1151,6 +1178,7 @@ const METER_FRESH_MS = 150;
       appliedStatusSeq = seq;
     }
     if (response.alive === true) {
+      armDirectStatus();
       state.injected = true;
       state.hookAlive = true;
       state.hookActive = Boolean(response.active);
@@ -1168,6 +1196,7 @@ const METER_FRESH_MS = 150;
       return;
     }
     if (response.ok === false) {
+      if (directStatusRemover) directStatusRemover();
       const wasAlive = state.hookAlive;
       state.hookAlive = false;
       state.hookActive = false;
@@ -1181,6 +1210,7 @@ const METER_FRESH_MS = 150;
   async function evaluateHookHealth() {
     if (state.excluded || state.detached) return false;
     if (!state.injected) return false;
+    if (state.hookAlive && (Date.now() - directStatusAt) < HOOK_FRESH_MS) return true;
     if (state.hookAlive && (Date.now() - state.lastStatusAt) < HOOK_FRESH_MS) return true;
     const response = await sendHookControl('status');
     return Boolean(response && response.alive);
@@ -1196,6 +1226,9 @@ const METER_FRESH_MS = 150;
 
   function ensureFreshPopupStatus() {
     if (!state.enabled || state.detached) return Promise.resolve(false);
+    if (state.hookAlive && (Date.now() - directStatusAt) < HOOK_FRESH_MS && !meterIsStale()) {
+      return Promise.resolve(true);
+    }
     if (state.hookAlive && (Date.now() - state.lastStatusAt) < HOOK_FRESH_MS && !meterIsStale()) {
       return Promise.resolve(true);
     }

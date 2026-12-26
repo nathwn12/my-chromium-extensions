@@ -324,7 +324,9 @@
       if (sliderHit(event && event.target)) postVolume('slider');
     }, true);
     if (state.volumePollTimer === null) {
-      state.volumePollTimer = setInterval(() => postVolume('poll'), VOLUME_POLL_MS);
+      state.volumePollTimer = setInterval(() => {
+        if (!document.hidden) postVolume('poll');
+      }, VOLUME_POLL_MS);
     }
 
     document.addEventListener('videodatachange', () => postSong('videodatachange', false), true);

@@ -86,6 +86,16 @@ const SITE_SEQ_KEY = 'siteSeq';
 async function readSiteRecord(siteKey) {
   const perKey = backgroundShared.siteStorageKey(siteKey);
   const wwwPerKey = backgroundShared.wwwAliasStorageKey(siteKey);
+  if (cachedStorageSnapshot && cachedStorageGeneration === storageGeneration) {
+    const cached = cachedStorageSnapshot[perKey];
+    if (cached && typeof cached === 'object') {
+      return { record: backgroundShared.normalizeSiteRecord(cached, siteKey), fromLegacy: false };
+    }
+    const cachedWww = wwwPerKey && wwwPerKey !== perKey ? cachedStorageSnapshot[wwwPerKey] : undefined;
+    if (cachedWww && typeof cachedWww === 'object') {
+      return { record: backgroundShared.normalizeSiteRecord(cachedWww, siteKey), fromLegacy: true };
+    }
+  }
   const stored = await chrome.storage.local.get([
     perKey,
     wwwPerKey,
@@ -1213,7 +1223,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (persist && applied.enabledApplied && !applied.enabled) {
           await teardownHooksForSite(siteKey, { mode: 'stop' });
         }
-        console.log('[bg]', persist ? 'stored:' : 'transient:', siteKey, JSON.stringify(applied));
         const firstEnable = persist
           && applied.enabledApplied
           && applied.enabled

@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 
 const SOURCE = readFileSync(fileURLToPath(new URL("../sources/crunchy/content.js", import.meta.url)), "utf8");
 
-function boot({ isTop = true, withRaf = true } = {}) {
+function boot({ isTop = true, withRaf = true, invalidated = false } = {}) {
   const messages = [];
+  let sendAttempts = 0;
   const windowHandlers = {};
   const documentHandlers = {};
   const intervals = [];
@@ -44,8 +45,11 @@ function boot({ isTop = true, withRaf = true } = {}) {
 
   const chrome = {
     runtime: {
+      id: invalidated ? undefined : "ext-id",
       lastError: undefined,
       sendMessage(message, callback) {
+        sendAttempts += 1;
+        if (invalidated || !chrome.runtime.id) throw new Error("Extension context invalidated.");
         messages.push({ ...message });
         if (typeof callback === "function") callback();
       },
@@ -62,6 +66,7 @@ function boot({ isTop = true, withRaf = true } = {}) {
       MutationObserver.instances.push(this);
     }
     observe() { this.observed = true; }
+    disconnect() { this.disconnected = true; }
   }
   MutationObserver.instances = [];
 
@@ -124,7 +129,8 @@ function boot({ isTop = true, withRaf = true } = {}) {
   const makeVideo = () => ({ tagName: "VIDEO", paused: true, playbackRate: 1, duration: 100, currentTime: 0 });
 
   return {
-    messages, intervals, timeouts, rafs, queryCalls, MutationObserver,
+    messages, intervals, timeouts, rafs, queryCalls, MutationObserver, chrome,
+    sendAttempts: () => sendAttempts,
     fireWindow, fireMedia, mutate, flushRafs, flushTimeouts, setVideo, makeVideo,
   };
 }
@@ -193,4 +199,37 @@ test("continuous player mutations coalesce into one observer body per 250ms", ()
   const beforeQuiet = h.messages.length;
   h.flushTimeouts(250);
   assert.equal(h.messages.length - beforeQuiet, 0, "an unchanged URL and video publish nothing");
+});
+
+test("an orphaned extension context stops polling and observing with no further sends", () => {
+  const h = boot({ invalidated: true });
+  assert.ok(h.sendAttempts() >= 1, "the boot send detected the invalidated context");
+  assert.equal(h.intervals.filter((entry) => !entry.cleared).length, 0, "no poll left running");
+  assert.equal(h.MutationObserver.instances[0].disconnected, true, "observer disconnected");
+  assert.equal(h.timeouts.filter((entry) => !entry.cleared && !entry.fired).length, 0, "no observer flush pending");
+
+  const before = h.sendAttempts();
+  h.mutate(2);
+  h.flushTimeouts(250);
+  h.fireMedia("play");
+  h.fireWindow("pageshow");
+  h.fireWindow("pagehide");
+  assert.equal(h.sendAttempts(), before, "no further sendMessage attempts");
+  assert.equal(h.messages.length, 0, "no messages delivered");
+
+  const live = boot();
+  assert.equal(live.intervals.filter((entry) => !entry.cleared).length, 1, "poll is live before invalidation");
+  live.chrome.runtime.id = undefined;
+  live.setVideo(live.makeVideo());
+  live.intervals[0].fn();
+  assert.equal(live.intervals[0].cleared, true, "poll stopped when runtime.id disappeared");
+  assert.equal(live.MutationObserver.instances[0].disconnected, true, "observer disconnected");
+  const liveAttempts = live.sendAttempts();
+  live.intervals[0].fn();
+  live.mutate(2);
+  live.flushTimeouts(250);
+  live.fireMedia("play");
+  live.fireWindow("pageshow");
+  live.fireWindow("pagehide");
+  assert.equal(live.sendAttempts(), liveAttempts, "no further sendMessage attempts after orphaning");
 });

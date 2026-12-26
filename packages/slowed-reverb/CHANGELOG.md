@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.19] - 2026-12-27
+
+- Change: deduped duplicate slider commits and skipped hidden-tab volume polling.
+- Change: single-querySelector media detection and hoisted worklet wetAlpha.
+- Change: 75% fewer denormal flush scans; skip empty tombstone `tabs.query` on session writes.
+- Change: DSP output checksum unchanged.
+
 ## [1.4.18] - 2026-12-24
 
 - Removed code comments and redundant documentation. No behaviour change.

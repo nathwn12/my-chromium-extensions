@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.12.0] - 2026-12-27
+
+- Add: "Normalize all sites" switch in Settings (`globalDefaultEnabled`) for any-site activation.
+- Change: same-frame MAIN-to-ISOLATED meter/status pushes avoid background round-trips.
+- Change: cached per-site record reads and channel-sized worklet allocation; no DSP change.
+- Change: removed hot-path logging.
+
 ## [5.11.5] - 2026-12-24
 
 - Removed code comments and redundant documentation. No behaviour change.

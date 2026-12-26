@@ -157,11 +157,9 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.kA3 = k.a3;
     this.kA4 = k.a4;
 
-    let ch;
+    this.allocatedChannels = 0;
     this.filtV = [];
-    for (ch = 0; ch < 6; ch++) this.filtV.push(new Float64Array(5));
     this.filtVLev = [];
-    for (ch = 0; ch < 6; ch++) this.filtVLev.push(new Float64Array(5));
 
     this.samples100 = Math.floor((sr + 5) / 10);
     if (this.samples100 < 1) this.samples100 = 1;
@@ -208,7 +206,6 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.bufferLength = 1;
     while (this.bufferLength < this.delayFrames + 2048) this.bufferLength <<= 1;
     this.channelBuffers = [];
-    for (ch = 0; ch < 6; ch++) this.channelBuffers.push(new Float32Array(this.bufferLength));
     this.limiterTargets = new Float32Array(this.bufferLength);
     this.limiterTargets.fill(1);
     this.writeIndex = 0;
@@ -221,14 +218,12 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.interpI = ph.idx;
     this.interpDelay = ph.delay;
     this.interpZ = [];
-    for (ch = 0; ch < 6; ch++) this.interpZ.push(new Float64Array(ph.delay));
     this.interpZi = 0;
     this.outInterpZ = [];
-    for (ch = 0; ch < 6; ch++) this.outInterpZ.push(new Float64Array(ph.delay));
     this.outInterpZi = 0;
     this.inInterpZ = [];
-    for (ch = 0; ch < 6; ch++) this.inInterpZ.push(new Float64Array(ph.delay));
     this.inInterpZi = 0;
+    this.ensureChannels(2);
     this.inputPeakTrack = 0;
     this.headroomLimitDb = Infinity;
     this.appliedTotalDb = 0;
@@ -370,7 +365,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
 
   clearProgramState() {
     let ch;
-    for (ch = 0; ch < 6; ch++) {
+    for (ch = 0; ch < this.allocatedChannels; ch++) {
       const v = this.filtV[ch];
       v[0] = 0; v[1] = 0; v[2] = 0; v[3] = 0; v[4] = 0;
       const vL = this.filtVLev[ch];
@@ -452,6 +447,21 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.meterMsg.mode = this.mode;
   }
 
+  ensureChannels(count) {
+    const target = Math.max(1, count | 0);
+    if (target <= this.allocatedChannels) return;
+    const grow = (arr, make) => {
+      while (arr.length < target) arr.push(make());
+    };
+    grow(this.filtV, () => new Float64Array(5));
+    grow(this.filtVLev, () => new Float64Array(5));
+    grow(this.channelBuffers, () => new Float32Array(this.bufferLength));
+    grow(this.interpZ, () => new Float64Array(this.interpDelay));
+    grow(this.outInterpZ, () => new Float64Array(this.interpDelay));
+    grow(this.inInterpZ, () => new Float64Array(this.interpDelay));
+    this.allocatedChannels = target;
+  }
+
   resetMeter() {
     this.clearMeasurementState();
     let ch, i;
@@ -464,13 +474,13 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.trimCurrentDb = this.trimTargetDb;
     this.appliedGainDb = 0;
     this.appliedTotalDb = 0;
-    for (ch = 0; ch < 6; ch++) this.channelBuffers[ch].fill(0);
+    for (ch = 0; ch < this.allocatedChannels; ch++) this.channelBuffers[ch].fill(0);
     for (i = 0; i < this.bufferLength; i++) this.limiterTargets[i] = 1;
     this.writeIndex = 0;
     this.currentLimiterGain = 1;
-    for (ch = 0; ch < 6; ch++) this.interpZ[ch].fill(0);
+    for (ch = 0; ch < this.allocatedChannels; ch++) this.interpZ[ch].fill(0);
     this.interpZi = 0;
-    for (ch = 0; ch < 6; ch++) this.outInterpZ[ch].fill(0);
+    for (ch = 0; ch < this.allocatedChannels; ch++) this.outInterpZ[ch].fill(0);
     this.outInterpZi = 0;
     this.meterCounter = 0;
     this.rawScratch.fill(0);
@@ -698,6 +708,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     if (inCh > 6) inCh = 6;
     let outCh = output.length;
     if (outCh > 6) outCh = 6;
+    this.ensureChannels(Math.max(inCh, outCh));
 
     const sr = this.sr;
     const agcAttackCoeff = Math.exp(-1 / (sr * AGC_ATTACK_TC_SECONDS));

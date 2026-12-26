@@ -9,6 +9,7 @@
   const NAV_CHANNEL = 'tab-normalizer-v5';
   const NAV_SIGNAL = 'tn-spa-navigation';
   const DEBUG_SIGNAL = 'tn-debug-event';
+  const METER_SIGNAL = 'tn-control-meter';
   const RECOVERY_BURST_MS = 250;
   const RECOVERY_BURST_COUNT = 6;
   const HOOK_GUARD_TIMEOUT_MS = 1500;
@@ -419,7 +420,13 @@
     return 'ERROR';
   }
 
-  function tnDispatch(action, payload) {
+  function pushControlSignal(type, result) {
+    try {
+      window.postMessage({ channel: NAV_CHANNEL, type, result }, '*');
+    } catch {}
+  }
+
+  function tnDispatchCore(action, payload) {
     if (action === 'start') {
       start(payload || null);
       return status();
@@ -450,6 +457,10 @@
       return { ok: true, alive: false, active: false, error: '' };
     }
     return status();
+  }
+
+  function tnDispatch(action, payload) {
+    return tnDispatchCore(action, payload);
   }
 
   function dispose() {
@@ -1638,6 +1649,7 @@
     const meter = normalizeMeter(event && event.data);
     if (!meter) return;
     latestMeter = meter;
+    pushControlSignal(METER_SIGNAL, status());
   }
 
   /** @param {any} mediaElement */

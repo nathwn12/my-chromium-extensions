@@ -4,6 +4,13 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.21] - 2026-12-27
+
+- Change: parallel startup hydration preserving restore-before-audible-tabs ordering.
+- Change: avoid full `timing.jsonl` debug-log read unless timing debug is enabled.
+- Change: explicit Refresh still requests the full `timing.jsonl` debug log.
+- Fix: Crunchyroll content script detects orphaned extension contexts and stops polling/observing.
+
 ## [1.4.20] - 2026-12-24
 
 - Removed code comments and redundant documentation. No behaviour change.

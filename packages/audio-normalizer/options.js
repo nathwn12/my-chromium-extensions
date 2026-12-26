@@ -1,8 +1,12 @@
 'use strict';
 
 const toggleEl = /** @type {HTMLInputElement} */ (document.getElementById('debug-toggle'));
+const anysiteToggleEl = /** @type {HTMLInputElement} */ (document.getElementById('anysite-toggle'));
 const logEl = /** @type {HTMLTextAreaElement} */ (document.getElementById('debug-log'));
 const copyBtnEl = /** @type {HTMLButtonElement} */ (document.getElementById('copy-log'));
+const GLOBAL_DEFAULT_KEY = globalThis.TabNormalizerShared
+  ? globalThis.TabNormalizerShared.GLOBAL_DEFAULT_KEY
+  : 'globalDefaultEnabled';
 const DEBUG_MODE_KEY = 'debugMode';
 const DEBUG_LOG_KEY = 'debugLog';
 const MAX_LINES = 200;
@@ -20,10 +24,16 @@ function formatLog(entries) {
 }
 
 async function render() {
-  const stored = await chrome.storage.local.get([DEBUG_MODE_KEY, DEBUG_LOG_KEY]);
+  const stored = await chrome.storage.local.get([GLOBAL_DEFAULT_KEY, DEBUG_MODE_KEY, DEBUG_LOG_KEY]);
+  anysiteToggleEl.checked = Boolean(stored[GLOBAL_DEFAULT_KEY]);
   toggleEl.checked = Boolean(stored[DEBUG_MODE_KEY]);
   logEl.value = formatLog(stored[DEBUG_LOG_KEY]);
 }
+
+anysiteToggleEl.addEventListener('change', async () => {
+  const enabled = anysiteToggleEl.checked;
+  await chrome.storage.local.set({ [GLOBAL_DEFAULT_KEY]: enabled });
+});
 
 toggleEl.addEventListener('change', async () => {
   const enabled = toggleEl.checked;
@@ -44,7 +54,8 @@ copyBtnEl.addEventListener('click', async () => {
 
 chrome.storage.onChanged?.addListener?.((changes, area) => {
   if (area !== 'local') return;
-  if (Object.prototype.hasOwnProperty.call(changes, DEBUG_MODE_KEY)
+  if (Object.prototype.hasOwnProperty.call(changes, GLOBAL_DEFAULT_KEY)
+    || Object.prototype.hasOwnProperty.call(changes, DEBUG_MODE_KEY)
     || Object.prototype.hasOwnProperty.call(changes, DEBUG_LOG_KEY)) {
     void render();
   }

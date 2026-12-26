@@ -214,7 +214,7 @@ async function load() {
   const live = await ask({ t: "presence-get-status" });
   status = live || statusForDisplay(storedStatus);
   render();
-  void requestDebugLog();
+  if (debugTiming) void requestDebugLog();
 }
 
 for (const [source, toggle] of toggles) {
@@ -315,7 +315,7 @@ if (debugToggle) {
 if (debugCopy) debugCopy.addEventListener("click", () => { void copyDebugLog(); });
 
 const refresh = el("refresh");
-if (refresh) refresh.addEventListener("click", () => { void load(); });
+if (refresh) refresh.addEventListener("click", () => { void load().then(() => requestDebugLog()); });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;

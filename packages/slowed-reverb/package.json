@@ -1,6 +1,6 @@
 {
   "name": "slowed-reverb",
-  "version": "1.4.18",
+  "version": "1.4.19",
   "license": "MIT",
   "scripts": {
     "lint": "eslint . --cache",

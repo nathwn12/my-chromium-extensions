@@ -36,10 +36,13 @@ function Get-PackageSlug {
 }
 
 function Get-RuntimeClosure {
-  param([string]$PackageDir, [string[]]$Roots)
+  param([string]$PackageDir, [string[]]$Roots, [string[]]$Exclude = @())
+  $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($rel in $Exclude) { [void]$excluded.Add($rel.Replace('\', '/')) }
   $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   $queue = New-Object 'System.Collections.Generic.Queue[string]'
   foreach ($rel in $Roots) {
+    if ($excluded.Contains($rel)) { continue }
     if (-not (Test-Path -LiteralPath (Combine-Relative $PackageDir $rel) -PathType Leaf)) { continue }
     if ($seen.Add($rel)) { $queue.Enqueue($rel) }
   }
@@ -57,6 +60,7 @@ function Get-RuntimeClosure {
         throw "missing local module import '$($match.Groups[1].Value)' in $rel (expected $target)"
       }
       $relative = $target.Substring($base.Length + 1).Replace('\', '/')
+      if ($excluded.Contains($relative)) { continue }
       if ($seen.Add($relative)) { $queue.Enqueue($relative) }
     }
   }
@@ -138,7 +142,7 @@ function Get-NodeBundle {
       if ($actual -ne $script:ExpectedNodeSha256) {
         throw "SHA256 mismatch for bundled node.exe (expected $script:ExpectedNodeSha256, got $actual): $candidate"
       }
-      return $candidate
+      return @{ Path = $candidate; Sha256 = $actual }
     }
     $next = [IO.Path]::GetDirectoryName($search)
     if ([string]::IsNullOrEmpty($next) -or $next -eq $search) { break }
@@ -148,15 +152,35 @@ function Get-NodeBundle {
 }
 
 function Install-PortableNode {
-  param([string]$Source, [string]$Target)
-  $actual = Get-Sha256Lower $Source
-  if ($actual -ne $script:ExpectedNodeSha256) {
-    throw "SHA256 mismatch for bundled node.exe (expected $script:ExpectedNodeSha256, got $actual): $Source"
+  param([string]$Source, [string]$Target, [string]$SourceSha256, [string]$Root)
+  if ($SourceSha256 -ne $script:ExpectedNodeSha256) {
+    throw "SHA256 mismatch for bundled node.exe (expected $script:ExpectedNodeSha256, got $SourceSha256): $Source"
+  }
+  if (-not (Test-ChildPath $Target $Root)) { throw "installed runtime path escapes LocalAppData: $Target" }
+  $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+  $rootReal = $rootFull
+  try { $rootReal = (Resolve-Path -LiteralPath $rootFull -ErrorAction Stop).Path.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) } catch { }
+  $relative = [IO.Path]::GetFullPath($Target).Substring($rootFull.Length + 1)
+  $cursor = $rootReal
+  foreach ($segment in ($relative -split '[\\/]')) {
+    $cursor = [IO.Path]::Combine($cursor, $segment)
+    $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
+    if (-not $item) { break }
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "installed runtime uses a reparse point: $cursor" }
+    $real = (Resolve-Path -LiteralPath $cursor -ErrorAction Stop).Path
+    if (-not $real.StartsWith($rootReal + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+      throw "installed runtime escapes LocalAppData via realpath: $cursor -> $real"
+    }
+  }
+  $existing = Get-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue
+  if ($existing -and -not $existing.PSIsContainer -and (Get-Sha256Lower $Target) -eq $script:ExpectedNodeSha256) {
+    return $false
   }
   $destDir = [IO.Path]::GetDirectoryName($Target)
   if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
   Copy-Item -LiteralPath $Source -Destination $Target -Force
   if ((Get-Sha256Lower $Target) -ne $script:ExpectedNodeSha256) { throw "copied node.exe failed hash readback: $Target" }
+  return $true
 }
 
 function Assert-SafeSegment {
@@ -315,28 +339,30 @@ try {
     $source = Combine-Relative $pkgDir $rel
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "missing host payload $source" }
   }
-  $payload = @(Get-RuntimeClosure -PackageDir $pkgDir -Roots $payloadRoots | Sort-Object)
+  $payload = @(Get-RuntimeClosure -PackageDir $pkgDir -Roots $payloadRoots -Exclude @('native/selftest.mjs') | Sort-Object)
   if ($payload.Count -eq 0) { throw "host payload resolved to no files under $pkgDir" }
 
   Write-Step 'PASS' 'package' "$Package ($pkgDir)"
   Write-Step 'PASS' 'manifest key' $extensionId
 
-  $nodeSource = $null
+  $nodeBundle = $null
   try {
-    $nodeSource = Get-NodeBundle -PackageDir $pkgDir
+    $nodeBundle = Get-NodeBundle -PackageDir $pkgDir
   } catch {
     Write-Step 'FAIL' 'node bundle' $_.Exception.Message
     exit 1
   }
-  if (-not $nodeSource) {
+  if (-not $nodeBundle) {
     Write-Step 'FAIL' 'node bundle' "no bundled runtime/node.exe under $pkgDir or its parents; unzip the release folder intact"
     exit 1
   }
+  $nodeSource = $nodeBundle.Path
   $bundled = Get-NodeVersion $nodeSource
   if (-not $bundled -or $bundled.Major -lt 22) {
     Write-Step 'FAIL' 'node bundle' "bundled node.exe is not Node 22+ ($nodeSource)"
     exit 1
   }
+  $bundled.Sha256 = $nodeBundle.Sha256
   $nodePath = $nodeSource
   $nodeReady = $true
   if ($Check) {
@@ -351,23 +377,16 @@ try {
       if ($installedHash -ne $script:ExpectedNodeSha256) {
         Write-Step 'FAIL' 'node installed' "SHA256 mismatch for installed node.exe (expected $script:ExpectedNodeSha256, got $installedHash): $portableNode"
       } else {
-        $installedVersion = Get-NodeVersion $portableNode
-        if (-not $installedVersion -or $installedVersion.Major -lt 22) {
-          Write-Step 'FAIL' 'node installed' "installed node.exe is not Node 22+ ($portableNode)"
-        } else {
-          Write-Step 'PASS' 'node installed' "$($installedVersion.Version) ($portableNode)"
-        }
+        Write-Step 'PASS' 'node installed' "$($bundled.Version) ($portableNode)"
       }
     }
   } elseif ($DryRun) {
     Write-Step 'PLAN' 'node bundle' "copy $nodeSource -> $portableNode"
   } else {
     try {
-      Install-PortableNode -Source $nodeSource -Target $portableNode
-      $installed = Get-NodeVersion $portableNode
-      if (-not $installed -or $installed.Major -lt 22) { throw "installed node.exe is not Node 22+ ($portableNode)" }
+      Install-PortableNode -Source $nodeSource -Target $portableNode -SourceSha256 $bundled.Sha256 -Root $localAppData | Out-Null
       $nodePath = $portableNode
-      Write-Step 'PASS' 'node portable' "$($installed.Version) ($nodePath)"
+      Write-Step 'PASS' 'node portable' "$($bundled.Version) ($nodePath)"
     } catch {
       Write-Step 'FAIL' 'node' "portable Node install failed: $($_.Exception.Message)"
       exit 1
@@ -462,25 +481,11 @@ await writeFile(statePath, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
 process.stdout.write(`${JSON.stringify({ ok: true, files: files.length })}\n`);
 '@
 
-  $preflightOk = $false
   $extensionCount = 0
-  if ($nodeReady) {
-    $preflight = Invoke-ExtensionResolver -Node $nodePath -Code $resolverCode -Resolver $resolverPath -Mode 'preflight' -PackageDir $pkgDir -Destination $extensionDir -PackageName $Package -DirectoryName $extensionDirName
-    if ($preflight.ExitCode -eq 0 -and $preflight.Data -and $preflight.Data.ok -eq $true) {
-      $preflightOk = $true
-      $extensionCount = [int]$preflight.Data.files
-    } else {
-      $detail = $preflight.Message
-      if ([string]::IsNullOrWhiteSpace($detail)) { $detail = "resolver exited $($preflight.ExitCode)" }
-      Write-Step 'FAIL' 'extension payload' $detail
-      if (-not $Check -and -not $DryRun) { exit 1 }
-    }
-  }
-
   if ($Check) {
     if (-not $nodeReady) {
       Write-Step 'FAIL' 'extension payload' "cannot verify $extensionDir without Node 22+"
-    } elseif ($preflightOk) {
+    } else {
       $result = Invoke-ExtensionResolver -Node $nodePath -Code $resolverCode -Resolver $resolverPath -Mode 'check' -PackageDir $pkgDir -Destination $extensionDir -PackageName $Package -DirectoryName $extensionDirName
       if ($result.ExitCode -ne 0 -or -not $result.Data) {
         $detail = $result.Message
@@ -496,10 +501,18 @@ process.stdout.write(`${JSON.stringify({ ok: true, files: files.length })}\n`);
       }
     }
   } elseif ($DryRun) {
-    if ($preflightOk) {
-      Write-Step 'PLAN' 'extension payload' "$extensionDir (would copy $extensionCount files)"
-    } elseif (-not $nodeReady) {
+    if (-not $nodeReady) {
       Write-Step 'PLAN' 'extension payload' "$extensionDir (node 22+ required to validate the payload)"
+    } else {
+      $preflight = Invoke-ExtensionResolver -Node $nodePath -Code $resolverCode -Resolver $resolverPath -Mode 'preflight' -PackageDir $pkgDir -Destination $extensionDir -PackageName $Package -DirectoryName $extensionDirName
+      if ($preflight.ExitCode -eq 0 -and $preflight.Data -and $preflight.Data.ok -eq $true) {
+        $extensionCount = [int]$preflight.Data.files
+        Write-Step 'PLAN' 'extension payload' "$extensionDir (would copy $extensionCount files)"
+      } else {
+        $detail = $preflight.Message
+        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = "resolver exited $($preflight.ExitCode)" }
+        Write-Step 'FAIL' 'extension payload' $detail
+      }
     }
   } else {
     $result = Invoke-ExtensionResolver -Node $nodePath -Code $resolverCode -Resolver $resolverPath -Mode 'install' -PackageDir $pkgDir -Destination $extensionDir -PackageName $Package -DirectoryName $extensionDirName

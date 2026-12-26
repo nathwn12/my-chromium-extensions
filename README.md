@@ -8,7 +8,7 @@
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-informational">
 </p>
 
-Normalise per-site loudness, slow YouTube Music playback with plate reverb, and publish YouTube Music and Crunchyroll playback as Discord rich presence — locally, with nothing published to a store.
+Three listed Chromium extensions: per-site loudness, slowed reverb, and Discord rich presence for YouTube Music only plus Crunchyroll. Nothing is published to a store; load unpacked from this checkout or from a release zip.
 
 ## Quick Start
 

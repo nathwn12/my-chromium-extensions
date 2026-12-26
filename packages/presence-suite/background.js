@@ -1554,34 +1554,28 @@ export function createWorker({
   }
 
   async function start() {
-    await loadConfig();
-    if (api.tabs?.query && activeTabId === null) {
-      try {
-        const activeTabs = await api.tabs.query({ active: true, currentWindow: true });
-        if (Array.isArray(activeTabs) && activeTabs.length && Number.isInteger(activeTabs[0].id)) {
-          activeTabId = activeTabs[0].id;
-        }
-      } catch (_) {}
-    }
+    const queries = api.tabs?.query
+      ? [api.tabs.query({ active: true, currentWindow: true }).catch(() => []), api.tabs.query({}).catch(() => [])]
+      : [];
+    const config = loadConfig();
+    const hydration = Promise.all([loadTotals(), restore(), loadListenSession()]);
+    await config;
     armWatchdog();
     if (SOURCES.some((source) => enabled[source])) ensurePort();
-    await loadTotals();
-    await restore();
-    if (api.tabs?.query) {
-      try {
-        const allTabs = await api.tabs.query({});
-        if (Array.isArray(allTabs)) {
-          for (const tab of allTabs) {
-            const id = tab && tab.id;
-            if (!Number.isInteger(id)) continue;
-            if (SOURCES.some((source) => tabs.get(source).has(id))) {
-              audibleTabs.set(id, tab.audible === true);
-            }
-          }
-        }
-      } catch (_) {}
+    await hydration;
+    const [activeTabs, allTabs] = await Promise.all(queries);
+    if (activeTabId === null && Array.isArray(activeTabs) && activeTabs.length && Number.isInteger(activeTabs[0].id)) {
+      activeTabId = activeTabs[0].id;
     }
-    await loadListenSession();
+    if (Array.isArray(allTabs)) {
+      for (const tab of allTabs) {
+        const id = tab && tab.id;
+        if (!Number.isInteger(id)) continue;
+        if (SOURCES.some((source) => tabs.get(source).has(id))) {
+          audibleTabs.set(id, tab.audible === true);
+        }
+      }
+    }
     hydrated = true;
     recompute();
   }

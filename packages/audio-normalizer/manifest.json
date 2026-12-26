@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Audio Suite",
   "short_name": "Audio Suite",
-  "version": "5.11.5",
+  "version": "5.12.0",
   "description": "Per-site loudness levelling with output trim, loudness target and limiter ceiling controls, computed locally.",
   "icons": {
     "16": "icons/icon16.png",

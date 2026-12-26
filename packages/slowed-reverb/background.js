@@ -459,6 +459,7 @@ async function readPersistedTabSessions() {
 }
 
 async function pruneTabSessionDeletedIds(deletedByKey) {
+  if (deletedByKey.size === 0) return [];
   let retained = [...deletedByKey.values()];
   let liveIds = null;
   try {

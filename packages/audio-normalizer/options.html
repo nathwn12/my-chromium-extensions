@@ -33,6 +33,14 @@
       <h2>About</h2>
       <p class="detail">Audio is normalized locally. Site choices stay in this browser.</p>
     </section>
+    <section class="card">
+      <h2>Anysite</h2>
+      <p class="detail">Normalize every site immediately. Per-site Exclude still wins.</p>
+      <label class="toggle" for="anysite-toggle">
+        <input type="checkbox" id="anysite-toggle" role="switch">
+        <span>Normalize all sites</span>
+      </label>
+    </section>
     <section class="card diagnostics">
       <h2>Diagnostics</h2>
       <p class="detail">Debug mode is off by default. It records the last 500 events.</p>
@@ -46,6 +54,7 @@
       </div>
     </section>
   </main>
+  <script src="shared.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

@@ -29,6 +29,9 @@
   let enabledKnown = false;
   let debugTiming = false;
   let bootReported = false;
+  let orphaned = false;
+  let observer = null;
+  let observerFlushTimer = null;
   try {
     chrome.storage?.local?.get?.(["enabled"], (stored) => {
       enabledKnown = true;
@@ -51,7 +54,7 @@
   watchDebug();
 
   function startPoll() {
-    if (!enabledKnown || !enabled || pollTimer !== null) return;
+    if (orphaned || !enabledKnown || !enabled || pollTimer !== null) return;
     pollTimer = setInterval(tick, URL_POLL_MS);
   }
 
@@ -61,7 +64,22 @@
     pollTimer = null;
   }
 
+  function stopObserver() {
+    if (observerFlushTimer !== null) {
+      clearTimeout(observerFlushTimer);
+      observerFlushTimer = null;
+    }
+    if (observer) {
+      try {
+        observer.disconnect();
+      } catch {
+      }
+      observer = null;
+    }
+  }
+
   function setEnabled(next) {
+    if (orphaned) return;
     const value = next !== false;
     if (value === enabled) return;
     enabled = value;
@@ -75,13 +93,14 @@
   }
 
   function debugReport(result, cmd) {
-    if (!debugTiming) return;
+    if (!debugTiming || orphaned) return;
     try {
       chrome.runtime.sendMessage({
         t: "presence-debug-report",
         entry: { ts: Date.now(), hop: "content.report", cmd, ok: result === "sent", result },
       }, () => void chrome.runtime.lastError);
-    } catch {
+    } catch (error) {
+      noteSendFailure(error);
     }
   }
 
@@ -99,11 +118,34 @@
     }
   }
 
+  function noteSendFailure(error) {
+    let runtimeId = null;
+    try {
+      runtimeId = chrome.runtime ? chrome.runtime.id : null;
+    } catch {
+      runtimeId = null;
+    }
+    const text = String((error && error.message) || error);
+    if (typeof runtimeId === "string" && runtimeId && !/context invalidated/i.test(text)) return;
+    orphaned = true;
+    stopPoll();
+    stopObserver();
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  }
+
   function send(message) {
+    if (orphaned) return false;
     debugReport("sent", message && message.t);
+    if (orphaned) return false;
     try {
       chrome.runtime.sendMessage(message, () => void chrome.runtime.lastError);
-    } catch {
+      return true;
+    } catch (error) {
+      noteSendFailure(error);
+      return false;
     }
   }
 
@@ -136,7 +178,7 @@
   }
 
   function report(isKeepalive = false) {
-    if (!enabled || settleTimer !== null) return;
+    if (!enabled || orphaned || settleTimer !== null) return;
     const state = extract();
     if (!informative(state)) {
       debugReport("no-track", "presence-state");
@@ -159,7 +201,7 @@
   }
 
   function onMediaEvent(event) {
-    if (!enabled) return;
+    if (!enabled || orphaned) return;
     const target = event.target;
     if (!target || target.tagName !== "VIDEO") return;
     report(false);
@@ -170,21 +212,24 @@
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!enabled) return;
+    if (!enabled || orphaned) return;
     report(false);
   });
 
   window.addEventListener("popstate", () => {
+    if (orphaned) return;
     lastHref = "";
     checkUrl();
   });
 
   window.addEventListener("hashchange", () => {
+    if (orphaned) return;
     lastHref = "";
     checkUrl();
   });
 
   window.addEventListener("pagehide", () => {
+    if (orphaned) return;
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -198,6 +243,7 @@
   });
 
   window.addEventListener("pageshow", () => {
+    if (orphaned) return;
     lastHref = location.href;
     if (!enabledKnown || !enabled) return;
     report(false);
@@ -205,7 +251,7 @@
   });
 
   function checkUrl() {
-    if (location.href === lastHref) return false;
+    if (orphaned || location.href === lastHref) return false;
     lastHref = location.href;
     lastInformative = false;
     send({ t: "presence-gone", source: "crunchy", scope: "frame" });
@@ -221,7 +267,7 @@
   startPoll();
 
   function tick() {
-    if (!enabled) return;
+    if (!enabled || orphaned) return;
     checkUrl();
     const video = document.querySelector("video");
     if (video && video !== lastVideo) report(false);
@@ -235,7 +281,8 @@
     let scheduled = false;
     const flush = () => {
       scheduled = false;
-      if (!enabled) return;
+      observerFlushTimer = null;
+      if (!enabled || orphaned) return;
       checkUrl();
       const video = document.querySelector("video");
       if (video) {
@@ -244,19 +291,22 @@
       }
     };
     const schedule = () => {
-      if (scheduled) return;
+      if (orphaned || scheduled) return;
       scheduled = true;
-      setTimeout(flush, OBSERVER_FLUSH_MS);
+      observerFlushTimer = setTimeout(flush, OBSERVER_FLUSH_MS);
     };
-    const observer = new MutationObserver(schedule);
+    observer = new MutationObserver(schedule);
     if (target && typeof observer.observe === "function") {
       observer.observe(target, { childList: true, subtree: true });
+    } else {
+      observer = null;
     }
+    if (orphaned) stopObserver();
   } catch {
   }
 
   function initialReport() {
-    if (!enabledKnown || !enabled || bootReported) return;
+    if (!enabledKnown || !enabled || orphaned || bootReported) return;
     bootReported = true;
     report();
   }

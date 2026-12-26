@@ -123,6 +123,7 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     this.lpfCoeff = 1 - Math.exp((-2 * Math.PI * lpfFc) / this.sr);
     this.damping = [0, 0];
     this.wetLpf = [0, 0];
+    this.wetAlpha = 1 - Math.exp(-1 / (0.005 * this.sr));
     this.preBuf = new Float32Array(Math.ceil(sampleRate * 0.1));
     this.histBuf = new Float32Array(Math.ceil(sampleRate));
     this.inDiff = INPUT_DIFF_MS.map((ms) => this.allpassLine(ms));
@@ -350,14 +351,14 @@ class DattorroReverbProcessor extends AudioWorkletProcessor {
     const n = outL.length;
     const outR = out.length > 1 ? out[1] : out[0];
     const sr = this.sr;
-    const wetAlpha = 1 - Math.exp(-1 / (0.005 * sr));
+    const wetAlpha = this.wetAlpha;
     const pdFloat = Math.min(this.preBuf.length - 1, Math.max(0, this.predelay * sr * 0.1));
     const lpfCoeff = this.lpfCoeff;
     const dry = this.wetGain === 0 && this.wetTarget === 0;
 
     this.flushCount += 1;
     if (!dry) {
-      if (this.flushCount % 64 === 0) this.flushDenormals();
+      if (this.flushCount % 256 === 0) this.flushDenormals();
     } else if (!this.wasDry) {
       this.flushDenormals();
     }
