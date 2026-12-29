@@ -1,7 +1,7 @@
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 const BUMP_PARTS = { major: 0, minor: 1, patch: 2 };
 
-export const PRODUCTS = ["audio-normalizer", "slowed-reverb", "presence-suite"];
+export const PRODUCTS = ["audio-suite", "slowed-reverb", "presence-suite"];
 
 export class ReleaseError extends Error {
   constructor(message) {

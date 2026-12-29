@@ -25,7 +25,7 @@ const GLYPHS = {
     path: "M8.25 6.103 A4.5 4.5 0 0 1 8.25 13.897 M10.25 2.639 A8.5 8.5 0 0 1 10.25 17.361",
     dots: [[6, 10, 1.5]],
   },
-  "audio-normalizer": {
+  "audio-suite": {
     accent: [0xf0, 0xa6, 0x3c],
     hex: "#F0A63C",
     path: "M5 7 L5 13 M10 3 L10 17 M15 5.5 L15 14.5",

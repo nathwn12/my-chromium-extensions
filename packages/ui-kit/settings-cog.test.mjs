@@ -61,7 +61,7 @@ test("palette and accent map match the signature", () => {
   for (const [name, hex] of [
     ["slowed-reverb", "#FF7A9C"],
     ["presence-suite", "#5B6CFF"],
-    ["audio-normalizer", "#F0A63C"],
+    ["audio-suite", "#F0A63C"],
   ]) {
     assert.ok(signature.includes(name), name + " missing from signature.md");
     assert.ok(signature.includes(hex), hex + " missing from signature.md");

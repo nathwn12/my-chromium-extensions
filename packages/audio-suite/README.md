@@ -6,7 +6,7 @@
 
 ## Install
 
-Load `packages/audio-normalizer` unpacked in `chrome://extensions` with
+Load `packages/audio-suite` unpacked in `chrome://extensions` with
 Developer mode on, or load the `manifest.json` folder from an unzipped
 release. See the [root install guide](../../README.md#install). There is no
 build step. Permissions are declared in [manifest.json](manifest.json).
@@ -47,7 +47,7 @@ bun run typecheck
 
 Keep every site at one comfortable loudness in Chrome and Brave.
 
-Package: `audio-normalizer`
+Package: `audio-suite`
 
 ### Commands
 

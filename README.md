@@ -20,7 +20,7 @@ Three listed Chromium extensions: per-site loudness, slowed reverb, and Discord 
 
 | Extension | What it does | Version |
 | --- | --- | --- |
-| [Audio Suite](packages/audio-normalizer) | Brings each enabled site to one target loudness through a local audio graph. | [manifest](packages/audio-normalizer/manifest.json) |
+| [Audio Suite](packages/audio-suite) | Brings each enabled site to one target loudness through a local audio graph. | [manifest](packages/audio-suite/manifest.json) |
 | [Slowed Reverb](packages/slowed-reverb) | Slows YouTube Music playback and adds plate reverb locally. | [manifest](packages/slowed-reverb/manifest.json) |
 | [Presence Suite](packages/presence-suite) | Publishes YouTube Music and Crunchyroll playback as Discord rich presence through one native host and per-site switches. | [manifest](packages/presence-suite/manifest.json) |
 

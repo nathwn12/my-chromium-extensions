@@ -24,7 +24,7 @@ The updater is a `.cmd` file outside the extensions. It adds no extension permis
   4. `git reset --hard origin/main`.
   5. Print that stashed edits remain recoverable via `git stash list` and `_pre-update-backup`.
   6. Gate: `bun run check`. On failure, `git reset --hard _pre-update-backup`, do not drop any stash, and exit 3.
-  7. On success, read `version` from the `audio-normalizer`, `slowed-reverb`, and `presence-suite` manifests and print `Next: chrome://extensions -> Reload`.
+  7. On success, read `version` from the `audio-suite`, `slowed-reverb`, and `presence-suite` manifests and print `Next: chrome://extensions -> Reload`.
   8. If `MY_CHROMIUM_EXTENSIONS_CDP` is set and reachable, an inline `node -e` snippet calls `/json/list` and sends `Page.reload` to the `chrome://extensions` tab over CDP. No extra files or dependencies; no browser is ever launched.
 - Scheduled task: `MyChromiumExtensionsSelfUpdate`, daily at 03:00, pointing at `update.cmd` in this checkout. Installed with `schtasks /Create ... /F`, removed with `schtasks /Delete ... /F`.
 - Exit codes: `0` success (or check completed), `1` Git or tool failure, `2` bad argument, `3` gate failure with rollback, `4` scheduled-task failure.

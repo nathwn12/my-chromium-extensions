@@ -9,9 +9,9 @@
         "yaml": "2.9.1",
       },
     },
-    "packages/audio-normalizer": {
-      "name": "audio-normalizer",
-      "version": "5.12.0",
+    "packages/audio-suite": {
+      "name": "audio-suite",
+      "version": "5.12.1",
       "devDependencies": {
         "@types/chrome": "~0.3.10",
         "typescript": "^7.1.2",
@@ -163,7 +163,7 @@
 
     "argparse": ["argparse@3.0.4", "", {}, "sha512-fwWK3Zq22l4XJJjx5mcBHGikIk+hJqO+32dPm0Jur7+rtG5x1scOjSfdT9ZKeWHPpsya/l0HHK4tDImBkTrtvA=="],
 
-    "audio-normalizer": ["audio-normalizer@workspace:packages/audio-normalizer"],
+    "audio-suite": ["audio-suite@workspace:packages/audio-suite"],
 
     "balanced-match": ["balanced-match@4.0.4", "", {}, "sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA=="],
 

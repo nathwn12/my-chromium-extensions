@@ -32,7 +32,7 @@ test("release workflow builds and publishes only the selected product", () => {
   assert.ok(workflow.includes('unzip -l "dist/\$PRODUCT.zip"'));
   assert.ok(workflow.includes('publish "\$PRODUCT"'));
   assert.ok(workflow.includes('gh release view "\$PRODUCT"'));
-  assert.doesNotMatch(workflow, /publish audio-normalizer audio-normalizer/);
+  assert.doesNotMatch(workflow, /publish audio-suite audio-suite/);
   assert.doesNotMatch(workflow, /publish slowed-reverb slowed-reverb/);
   assert.doesNotMatch(workflow, /crunchy-presence|youtube-music-presence/, "retired packages are not dispatchable products");
 });

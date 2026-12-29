@@ -15,8 +15,12 @@ const MAX_CUT_DB = 20;
 const RISE_SLEW_DB_PER_SECOND = 20;
 const UP_TC_SECONDS = 3.0;
 const DOWN_TC_SECONDS = 0.6;
+const LIVE_DOWN_TC_SECONDS = 1.2;
 const FAST_ONSET_SECONDS = 0.05;
 const FAST_ONSET_TC_SECONDS = 0.08;
+const COLD_GATED_BLOCKS = 30;
+const DWELL_SECONDS = 0.5;
+const DWELL_GATED_BLOCKS = 5;
 
 const CEILING_DB = -1;
 const CEILING_LINEAR = Math.pow(10, CEILING_DB / 20);
@@ -243,6 +247,11 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     this.carriedBlockCount = 0;
     this.programCold = true;
     this.coldRise = true;
+    this.programLive = false;
+    this.lastResetFrames = null;
+    this.lastResetGainDb = null;
+    this.flingSnapshotDb = null;
+    this.flingFrozen = false;
     this.warm = false;
     this.momentaryLufs = -Infinity;
     this.shortTermLufs = -Infinity;
@@ -330,6 +339,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
           if (gen <= self.lastAppliedResetGeneration) return;
           self.lastAppliedResetGeneration = gen;
         }
+        self.programLive = data.live === true;
         self.resetProgram();
       }
     };
@@ -415,9 +425,22 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
   }
 
   resetProgram() {
+    const dwellFrames = Math.round(this.sr * DWELL_SECONDS);
+    const resetGapFrames = this.lastResetFrames === null
+      ? Infinity : (this.totalFrames - this.lastResetFrames);
     let folded = this.currentLoudnessDb + this.currentAgcDb;
     if (!Number.isFinite(folded)) folded = 0;
-    if (folded > 0) folded = 0;
+    const preResetGainDb = Math.max(-MAX_CUT_DB, Math.min(MAX_BOOST_DB, folded));
+    const enteringFling = resetGapFrames < dwellFrames && !this.flingFrozen;
+    if (enteringFling && this.lastResetGainDb !== null) {
+      this.flingSnapshotDb = this.lastResetGainDb;
+    }
+    this.flingFrozen = resetGapFrames < dwellFrames;
+    this.lastResetFrames = this.totalFrames;
+    this.lastResetGainDb = preResetGainDb;
+    if (this.flingFrozen && this.flingSnapshotDb !== null) folded = this.flingSnapshotDb;
+    else if (folded > 0) folded = 0;
+    if (folded > MAX_BOOST_DB) folded = MAX_BOOST_DB;
     if (folded < -MAX_CUT_DB) folded = -MAX_CUT_DB;
     this.currentLoudnessDb = folded;
     this.currentAgcDb = 0;
@@ -427,6 +450,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     }
     this.clearProgramState();
     this.clearIntegratedMeasurement();
+    this.inputPeakTrack = 0;
+    this.headroomLimitDb = Infinity;
     this.appliedGainDb = this.currentLoudnessDb;
     this.appliedTotalDb = this.currentLoudnessDb;
     this.telemetry.normGainDb = this.currentLoudnessDb;
@@ -713,7 +738,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     const sr = this.sr;
     const agcAttackCoeff = Math.exp(-1 / (sr * AGC_ATTACK_TC_SECONDS));
     const agcReleaseCoeff = Math.exp(-1 / (sr * AGC_RELEASE_TC_SECONDS));
-    const agcSlewPerSampleDb = AGC_SLEW_DB_PER_QUANTUM / 128;
+    const agcSlewPerSampleDb = (AGC_SLEW_DB_PER_QUANTUM / 128) * (this.programLive ? 0.25 : 1);
     const declaredMarginLin = dbToGain(-TP_DETECTOR_MARGIN_DB);
     const effCeilingFactor = Math.max(declaredMarginLin, dbToGain(-TP_DETECTOR_GUARD_DB));
     const ceilingStartDb = this.ceilingDbActive;
@@ -763,6 +788,11 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       return true;
     }
 
+    if (this.flingFrozen && this.blockCountLev >= DWELL_GATED_BLOCKS) {
+      this.flingFrozen = false;
+      this.flingSnapshotDb = null;
+    }
+    const frozen = this.flingFrozen === true;
     const wantWarmLev = this.totalFrames >= Math.round(sr * WARM_SECONDS) && !this.programCold && this.hasGatedLev;
     let coldDesired = this.currentLoudnessDb;
     if (this.programCold && this.fastCount >= this.fastWindow) {
@@ -778,9 +808,17 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       if (coldDesired < 0) this.onsetCutDb = coldDesired;
       else this.onsetCutDb = 0;
     }
+    const inExtendedCold = !this.programLive
+      && this.blockCountLev > 0 && this.blockCountLev < COLD_GATED_BLOCKS;
     let desiredLoudnessDb = 0;
     if (wantWarmLev) {
-      var need = this.targetLufsDb - this.integratedLufsLev;
+      let basisLufs = this.integratedLufsLev;
+      if (inExtendedCold && this.pCount >= this.blockSize && this.sumShortLev > 0) {
+        const shortDenLev = this.pCount < this.shortWin ? this.pCount : this.shortWin;
+        const stLevLufs = energyToLoudness(this.sumShortLev / shortDenLev);
+        if (Number.isFinite(stLevLufs)) basisLufs = stLevLufs;
+      }
+      var need = this.targetLufsDb - basisLufs;
       const normMax = MAX_BOOST_DB - this.currentAgcDb;
       const normMin = -MAX_CUT_DB - this.currentAgcDb;
       if (need > normMax) need = normMax;
@@ -803,8 +841,9 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
       const capDb = positiveCap > 0 ? positiveCap : 0;
       if (desiredLoudnessDb > capDb) desiredLoudnessDb = capDb;
     }
+    if (frozen) desiredLoudnessDb = this.currentLoudnessDb;
     const prevLoudnessDb = this.currentLoudnessDb;
-    if (desiredLoudnessDb > this.currentLoudnessDb && this.coldRise) {
+    if (desiredLoudnessDb > this.currentLoudnessDb && !this.programLive && (this.coldRise || inExtendedCold)) {
       const maxRiseDb = RISE_SLEW_DB_PER_SECOND * frameCount / sr;
       const gapDb = desiredLoudnessDb - this.currentLoudnessDb;
       this.currentLoudnessDb = gapDb > maxRiseDb ? this.currentLoudnessDb + maxRiseDb : desiredLoudnessDb;
@@ -812,7 +851,8 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
     } else {
       const tc = desiredLoudnessDb > this.currentLoudnessDb
         ? UP_TC_SECONDS
-        : ((this.programCold || boostWithheld) ? FAST_ONSET_TC_SECONDS : DOWN_TC_SECONDS);
+        : ((this.programCold || inExtendedCold) ? FAST_ONSET_TC_SECONDS
+          : (this.programLive ? LIVE_DOWN_TC_SECONDS : DOWN_TC_SECONDS));
       const smooth = Math.exp(-frameCount / (sr * tc));
       this.currentLoudnessDb = desiredLoudnessDb + (this.currentLoudnessDb - desiredLoudnessDb) * smooth;
     }
@@ -873,6 +913,7 @@ class LoudnessNormalizerProcessor extends AudioWorkletProcessor {
           agcTargetDb = this.currentAgcDb;
         }
       }
+      if (frozen) agcTargetDb = this.currentAgcDb;
       const agcCapMax = MAX_BOOST_DB - this.currentLoudnessDb;
       const agcCapMin = -MAX_CUT_DB - this.currentLoudnessDb;
       if (agcTargetDb > agcCapMax) agcTargetDb = agcCapMax;

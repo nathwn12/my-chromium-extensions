@@ -301,18 +301,18 @@ jobs:
         if: needs.scope.outputs.docs_only != 'true'
         working-directory: packages/slowed-reverb
         run: bun run lint
-      - name: Typecheck (audio-normalizer)
+      - name: Typecheck (audio-suite)
         if: needs.scope.outputs.docs_only != 'true'
-        working-directory: packages/audio-normalizer
+        working-directory: packages/audio-suite
         run: bun run typecheck
       - name: Scope
         if: always()
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  audio-normalizer-loudness:
+  audio-suite-loudness:
     needs: scope
-    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-suite')
     runs-on: windows-2025
     timeout-minutes: 20
     strategy:
@@ -335,16 +335,16 @@ jobs:
           Write-Host $ffVersion
           if ($ffVersion -notlike '*7.1.1*') { exit 1 }
       - name: Loudness verify QA shard ${{ matrix.shard }}/4 (worklet constant drift gate)
-        working-directory: packages/audio-normalizer
+        working-directory: packages/audio-suite
         run: node qa/loudness-verify.cjs --shard ${{ matrix.shard }}/4
       - name: Scope
         if: always()
         run: |
           echo "scope: all=${{ needs.scope.outputs.all }} packages=${{ needs.scope.outputs.packages }} root=${{ needs.scope.outputs.root }} docs_only=${{ needs.scope.outputs.docs_only }}"
 
-  audio-normalizer:
-    needs: [scope, audio-normalizer-loudness]
-    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer'))
+  audio-suite:
+    needs: [scope, audio-suite-loudness]
+    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-suite'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -358,11 +358,11 @@ jobs:
         if: needs.scope.result == 'success'
         shell: bash
         env:
-          LOUDNESS_RESULT: ${{ needs.audio-normalizer-loudness.result }}
+          LOUDNESS_RESULT: ${{ needs.audio-suite-loudness.result }}
         run: |
-          echo "audio-normalizer-loudness legs: $LOUDNESS_RESULT"
+          echo "audio-suite-loudness legs: $LOUDNESS_RESULT"
           if [ "$LOUDNESS_RESULT" != "success" ]; then
-            echo "a loudness shard leg did not succeed; failing the aggregate audio-normalizer job"
+            echo "a loudness shard leg did not succeed; failing the aggregate audio-suite job"
             exit 1
           fi
       - name: Scope
@@ -372,7 +372,7 @@ jobs:
 
   audio-qa:
     needs: scope
-    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-normalizer')
+    if: needs.scope.outputs.all == 'true' || contains(fromJSON(needs.scope.outputs.packages_json), 'audio-suite')
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -384,10 +384,10 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Feed transition QA
-        working-directory: packages/audio-normalizer
+        working-directory: packages/audio-suite
         run: node qa/feed-transition-qa.cjs
       - name: Program boundary QA
-        working-directory: packages/audio-normalizer
+        working-directory: packages/audio-suite
         run: node qa/program-boundary-qa.cjs
       - name: Scope
         if: always()
@@ -536,7 +536,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          pkgs=(audio-normalizer crunchy-presence presence-suite slowed-reverb youtube-music-presence)
+          pkgs=(audio-suite crunchy-presence presence-suite slowed-reverb youtube-music-presence)
           pids=()
           logs=()
           for pkg in "${pkgs[@]}"; do

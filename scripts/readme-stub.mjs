@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGES = [
-  "audio-normalizer",
+  "audio-suite",
   "crunchy-presence",
   "slowed-reverb",
   "youtube-music-presence",
@@ -33,7 +33,7 @@ const HELP = [
   "",
   "  --check   write nothing; exit 1 if any stub is stale or missing",
   "",
-  "Covers audio-normalizer, crunchy-presence, slowed-reverb,",
+  "Covers audio-suite, crunchy-presence, slowed-reverb,",
   "youtube-music-presence and presence-suite. Hand-written content",
   "outside the readme-stub markers is preserved.",
   "Exit 0 current/written, 1 stale or missing (--check), 2 error.",
