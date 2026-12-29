@@ -80,7 +80,7 @@ function expectedFor(product) {
 test("all active products get the exact documented byte shape", () => {
   assert.deepEqual(
     [...PRODUCTS].sort(),
-    ["audio-normalizer", "slowed-reverb", "presence-suite"].sort()
+    ["audio-suite", "slowed-reverb", "presence-suite"].sort()
   );
   for (const product of PRODUCTS) {
     assert.equal(releaseBody(product), expectedFor(product), product);
@@ -272,7 +272,7 @@ test("only directory-rooted or shipped-type tokens are asserted as zip paths", (
   const mixed = bodyPaths("use `missing/file.js`, `icons/logo.svg` and `1.4.1` and `notes.txt`.");
   assert.deepEqual([...mixed].sort(), ["icons/logo.svg", "missing/file.js", "notes.txt"]);
 
-  const audio = bodyPaths(releaseBody("audio-normalizer"));
+  const audio = bodyPaths(releaseBody("audio-suite"));
   assert.equal(audio.has("co.uk"), false, "the released bullet names co.uk as prose");
   assert.deepEqual([...audio].sort(), ["manifest.json"]);
 });
@@ -280,9 +280,9 @@ test("only directory-rooted or shipped-type tokens are asserted as zip paths", (
 test("the asset check keeps prose out of paths and fails a missing native path", () => {
   const dir = mkdtempSync(join(tmpdir(), "asset-check-"));
   try {
-    const good = join(dir, "audio-normalizer.zip");
+    const good = join(dir, "audio-suite.zip");
     writeFileSync(good, storedZip({ "manifest.json": JSON.stringify({ version: "5.9.1" }) }));
-    const passed = checkAsset(good, "audio-normalizer");
+    const passed = checkAsset(good, "audio-suite");
     assert.equal(passed.status, 0, `${passed.stdout}${passed.stderr}`);
     assert.equal(passed.stdout.includes("co.uk"), false, passed.stdout);
     assert.match(passed.stdout, /^OK manifest\.json$/m, passed.stdout);
@@ -342,7 +342,7 @@ test("the runtime hash seam reads the exact bytes and rejects a corrupted exe", 
 test("non-native products never require runtime files in the asset check", () => {
   const dir = mkdtempSync(join(tmpdir(), "asset-non-native-"));
   try {
-    for (const product of ["audio-normalizer", "slowed-reverb"]) {
+    for (const product of ["audio-suite", "slowed-reverb"]) {
       const zip = join(dir, product + ".zip");
       writeFileSync(zip, storedZip({ "manifest.json": JSON.stringify({ version: "1.0.0" }) }));
       const result = checkAsset(zip, product);
@@ -378,9 +378,9 @@ test("the asset check requires setup.cmd only for native products", () => {
     assert.equal(reported.stdout.includes("MISSING scripts/setup.cmd"), false, reported.stdout);
     assert.match(reported.stdout, /^MISSING runtime\/node\.exe$/m, reported.stdout);
 
-    const audio = join(dir, "audio-normalizer.zip");
+    const audio = join(dir, "audio-suite.zip");
     writeFileSync(audio, storedZip({ "manifest.json": JSON.stringify({ version: "1.0.0" }) }));
-    const passed = checkAsset(audio, "audio-normalizer");
+    const passed = checkAsset(audio, "audio-suite");
     assert.equal(passed.status, 0, `${passed.stdout}${passed.stderr}`);
     assert.equal(passed.stdout.includes("setup.cmd"), false, passed.stdout);
     assert.equal(passed.stdout.includes("setup.ps1"), false, passed.stdout);

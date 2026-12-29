@@ -36,14 +36,14 @@ const REPO_ROOT = resolve(HERE, "..", "..");
 const SCRATCH = "C:\\Users\\nathan\\AppData\\Local\\Temp\\opencode\\cx";
 
 const PACKAGES = [
-  { name: "audio-normalizer", dir: join(REPO_ROOT, "packages", "audio-normalizer") },
+  { name: "audio-suite", dir: join(REPO_ROOT, "packages", "audio-suite") },
   { name: "slowed-reverb", dir: join(REPO_ROOT, "packages", "slowed-reverb") },
   { name: "youtube-music-presence", dir: join(REPO_ROOT, "packages", "youtube-music-presence") },
   { name: "crunchy-presence", dir: join(REPO_ROOT, "packages", "crunchy-presence") },
 ];
 
 const MARKERS = {
-  "audio-normalizer": ["__tabNormalizerHookV5"],
+  "audio-suite": ["__tabNormalizerHookV5"],
   "slowed-reverb": ["__slowedReverbAudioPageHook"],
 };
 
@@ -95,7 +95,7 @@ function usage() {
     "",
     "  --assert          exit 1 when any assertion fails",
     "  --json <path>     write the full report to <path>",
-    "  --package <name>  load only this extension (audio-normalizer, slowed-reverb,",
+    "  --package <name>  load only this extension (audio-suite, slowed-reverb,",
     "                    youtube-music-presence, crunchy-presence); repeatable",
     "  --settle <ms>     extra wait after each page load (default 1400)",
     "  --silent-check    verify every launch argv is muted and headless, then exit",
@@ -104,7 +104,7 @@ function usage() {
 }
 
 function seedItems(pkg, { host, excluded = false, seen = false }) {
-  if (pkg === "audio-normalizer") {
+  if (pkg === "audio-suite") {
     const record = { enabled: !seen, gainDb: 0, seq: 1, mirror: !seen };
     if (seen) record.seen = true;
     if (excluded) record.excluded = true;
@@ -304,11 +304,11 @@ async function main() {
     report.foreignExtensions = allExtensions.filter((ext) => !report.extensions.some((mine) => mine.id === ext.id));
 
     const byName = new Map(report.extensions.map((ext) => [ext.package, ext]));
-    const audio = byName.get("audio-normalizer");
+    const audio = byName.get("audio-suite");
     if (audio) report.hostAccess = await readHostAccess(client, audio);
     if (audio && !(report.hostAccess?.origins ?? []).some((origin) => origin === "<all_urls>" || origin === "http://*/*")) {
       throw Object.assign(
-        new Error(`audio-normalizer does not hold host access on all sites (origins: ${JSON.stringify(report.hostAccess?.origins ?? [])})`),
+        new Error(`audio-suite does not hold host access on all sites (origins: ${JSON.stringify(report.hostAccess?.origins ?? [])})`),
         { exitCode: 2 },
       );
     }
@@ -401,22 +401,22 @@ async function main() {
       };
     };
     const scriptsOn = (scenarioId) =>
-      Number(report.scenarios.find((s) => s.id === scenarioId)?.extensions?.["audio-normalizer"]?.scripts ?? -1);
+      Number(report.scenarios.find((s) => s.id === scenarioId)?.extensions?.["audio-suite"]?.scripts ?? -1);
 
     await runScenario({ id: "control", label: "control host, never opted in", url: urlFor(LOCAL_HOST), host: LOCAL_HOST });
 
     if (audio) {
       const phases = [];
 
-      await seed(client, audio, "audio-normalizer", {
-        ...seedItems("audio-normalizer", { host: A }),
-        ...seedItems("audio-normalizer", { host: S }),
-        ...seedItems("audio-normalizer", { host: OTHER_ENABLED_HOST }),
+      await seed(client, audio, "audio-suite", {
+        ...seedItems("audio-suite", { host: A }),
+        ...seedItems("audio-suite", { host: S }),
+        ...seedItems("audio-suite", { host: OTHER_ENABLED_HOST }),
       });
       await runScenario({
         id: "enabled",
         kind: "signal",
-        expectInject: "audio-normalizer",
+        expectInject: "audio-suite",
         label: `${A} opted in (positive control)`,
         url: urlFor(A),
         host: A,
@@ -425,7 +425,7 @@ async function main() {
       await runScenario({
         id: "subdomain-enabled",
         kind: "signal",
-        expectInject: "audio-normalizer",
+        expectInject: "audio-suite",
         label: `${S} opted in (so the parent key's exclusion has a live subject)`,
         url: urlFor(S),
         host: S,
@@ -433,7 +433,7 @@ async function main() {
       });
       phases.push(await snapshotRegistration("A-enabled", A, "covers-host", "enabled", scriptsOn("enabled")));
 
-      await seed(client, audio, "audio-normalizer", seedItems("audio-normalizer", { host: A, excluded: true }));
+      await seed(client, audio, "audio-suite", seedItems("audio-suite", { host: A, excluded: true }));
       await runScenario({
         id: "A-excluded",
         label: `${A} excluded while still enabled`,
@@ -448,7 +448,7 @@ async function main() {
       });
       phases.push(await snapshotRegistration("A-excluded", A, "host-excluded", "A-excluded", scriptsOn("A-excluded")));
 
-      await seed(client, audio, "audio-normalizer", {
+      await seed(client, audio, "audio-suite", {
         [`site:${A}`]: { enabled: true, gainDb: 0, seq: 2, mirror: true, excluded: false },
       });
       await runScenario({
@@ -471,7 +471,7 @@ async function main() {
         await snapshotRegistration("B-never-configured", B, "host-unknown", "B-never-configured", scriptsOn("B-never-configured")),
       );
 
-      await seed(client, audio, "audio-normalizer", seedItems("audio-normalizer", { host: SEEN_OFF_HOST, seen: true }));
+      await seed(client, audio, "audio-suite", seedItems("audio-suite", { host: SEEN_OFF_HOST, seen: true }));
       await runScenario({
         id: "seen-off",
         kind: "seen-off",
@@ -479,13 +479,13 @@ async function main() {
         url: urlFor(SEEN_OFF_HOST),
         host: SEEN_OFF_HOST,
         expectInert: false,
-        expectInject: "audio-normalizer",
+        expectInject: "audio-suite",
       });
       phases.push(
         await snapshotRegistration("seen-off", SEEN_OFF_HOST, "covers-host", "seen-off", scriptsOn("seen-off")),
       );
 
-      await seed(client, audio, "audio-normalizer", {
+      await seed(client, audio, "audio-suite", {
         [`site:${A}`]: { enabled: false, gainDb: 0, seq: 3, mirror: false },
         [`site:${S}`]: { enabled: false, gainDb: 0, seq: 2, mirror: false },
         [`site:${OTHER_ENABLED_HOST}`]: { enabled: false, gainDb: 0, seq: 2, mirror: false },
@@ -494,7 +494,7 @@ async function main() {
       phases.push(await snapshotRegistration("nothing-enabled", A, "no-registration", "(no page load)", 0));
 
       report.registration = {
-        package: "audio-normalizer",
+        package: "audio-suite",
         name: audio.name,
         source: sourceGrep(audio.dir, "registerContentScripts"),
         derived: sourceGrep(audio.dir, "deriveContentScriptRegistration"),
@@ -503,7 +503,7 @@ async function main() {
       };
     }
 
-    const coexistencePackages = ["audio-normalizer", "slowed-reverb", "youtube-music-presence"].filter((pkg) => byName.has(pkg));
+    const coexistencePackages = ["audio-suite", "slowed-reverb", "youtube-music-presence"].filter((pkg) => byName.has(pkg));
     if (servers.httpsPort) {
       for (const pkg of coexistencePackages) {
         const ext = byName.get(pkg);
@@ -517,7 +517,7 @@ async function main() {
         url: `${servers.httpsUrl}/watch`,
         host: "music.youtube.com",
         expectInert: false,
-        graphExpected: ["audio-normalizer", "slowed-reverb"].filter((pkg) => byName.has(pkg)),
+        graphExpected: ["audio-suite", "slowed-reverb"].filter((pkg) => byName.has(pkg)),
         inspect: async ({ client: cdp, tab, scenario }) => {
           const out = {};
           const slowed = byName.get("slowed-reverb");

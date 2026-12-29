@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const PACKAGES = Object.freeze([
-  "audio-normalizer",
+  "audio-suite",
   "slowed-reverb",
   "crunchy-presence",
   "youtube-music-presence",

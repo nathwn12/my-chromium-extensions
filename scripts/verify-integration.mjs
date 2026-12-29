@@ -413,7 +413,7 @@ function loadContext() {
 function brokenContext() {
   const retained = ["crunchy-presence", WDR];
   return {
-    rootPkg: { workspaces: ["packages/audio-normalizer"], scripts: { test: "exit 0" } },
+    rootPkg: { workspaces: ["packages/audio-suite"], scripts: { test: "exit 0" } },
     packages: retained.map((name) => ({
       name, version: "0.0.0", manifest: {}, pkg: null,
     })),
@@ -486,7 +486,7 @@ if (process.argv.includes("--prove-red")) {
           walked: 4,
           files: 3,
           failures: [
-            { path: "packages/audio-normalizer/locked", reason: "EACCES" },
+            { path: "packages/audio-suite/locked", reason: "EACCES" },
           ],
         },
       };
@@ -499,10 +499,10 @@ if (process.argv.includes("--prove-red")) {
           "",
           "| Extension | What it does | Version |",
           "| --- | --- | --- |",
-          "| [Audio Normalizer](packages/audio-normalizer) | loudness | 5.4.3 |",
+          "| [Audio Normalizer](packages/audio-suite) | loudness | 5.4.3 |",
           "",
         ].join("\n"),
-        active: ["audio-normalizer", "presence-suite"],
+        active: ["audio-suite", "presence-suite"],
       };
     }
     if (name === "README names each active product with its manifest") {

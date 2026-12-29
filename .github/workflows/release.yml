@@ -10,7 +10,7 @@ on:
         required: true
         type: choice
         options:
-          - audio-normalizer
+          - audio-suite
           - slowed-reverb
           - presence-suite
       sha:
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           product="$INPUT_PRODUCT"
           case "$product" in
-            audio-normalizer|slowed-reverb|presence-suite) ;;
+            audio-suite|slowed-reverb|presence-suite) ;;
             *) echo "Unsupported product: $product" >&2; exit 1 ;;
           esac
           echo "product=$product" >> "$GITHUB_OUTPUT"
@@ -204,10 +204,10 @@ jobs:
           rm -rf dist && mkdir -p dist
           node scripts/payload.mjs --normalize "$PRODUCT"
           case "$PRODUCT" in
-            audio-normalizer)
-              payload=$(node scripts/payload.mjs audio-normalizer)
+            audio-suite)
+              payload=$(node scripts/payload.mjs audio-suite)
               read -r -a files <<< "$payload"
-              (cd packages/audio-normalizer && zip -r ../../dist/audio-normalizer.zip "${files[@]}")
+              (cd packages/audio-suite && zip -r ../../dist/audio-suite.zip "${files[@]}")
               ;;
             slowed-reverb)
               payload=$(node scripts/payload.mjs slowed-reverb)
@@ -242,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$PRODUCT" in
-            audio-normalizer|slowed-reverb|presence-suite) ;;
+            audio-suite|slowed-reverb|presence-suite) ;;
             *) echo "Unsupported product: $PRODUCT" >&2; exit 1 ;;
           esac
 

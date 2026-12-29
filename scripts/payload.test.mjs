@@ -12,7 +12,7 @@ import {
 } from "./payload.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const PRODUCTS = ["audio-normalizer", "slowed-reverb", "presence-suite"];
+const PRODUCTS = ["audio-suite", "slowed-reverb", "presence-suite"];
 const NATIVE = ["presence-suite"];
 
 function manifestOf(product) {
@@ -122,7 +122,7 @@ test("the root setup.cmd is shipped by presence-suite only", () => {
   const suite = shippedFiles("presence-suite");
   assert.ok(suite.includes("setup.cmd"), "presence-suite must ship a ZIP-root launcher");
   assert.ok(suite.includes("scripts/setup.cmd"), "the script-path launcher stays available");
-  for (const product of ["slowed-reverb", "audio-normalizer"]) {
+  for (const product of ["slowed-reverb", "audio-suite"]) {
     assert.equal(shippedFiles(product).includes("setup.cmd"), false, `${product} must not ship the root launcher`);
   }
 });
@@ -145,7 +145,7 @@ test("packaging normalizes .cmd payload entries to CRLF", () => {
   assert.equal(toCrLf("a\nb\r\nc\rd"), "a\r\nb\r\nc\r\nd");
   const normalized = normalizeCmdPayload("presence-suite");
   assert.deepEqual(normalized, ["scripts/setup.cmd", "setup.cmd"]);
-  for (const product of ["presence-suite", "slowed-reverb", "audio-normalizer"]) {
+  for (const product of ["presence-suite", "slowed-reverb", "audio-suite"]) {
     for (const rel of shippedFiles(product).filter((entry) => /\.cmd$/i.test(entry))) {
       const bytes = readFileSync(join(ROOT, "packages", product, ...rel.split("/")));
       const lf = [...bytes].filter((byte) => byte === 10).length;

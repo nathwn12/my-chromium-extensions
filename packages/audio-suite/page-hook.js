@@ -370,6 +370,59 @@
   /** @type {ReturnType<typeof trackTimeout> | null} */
   let programSwitchTimer = null;
 
+  /** @param {any} mediaElement */
+  function isAudibleProgramElement(mediaElement) {
+    if (!mediaElement) return false;
+    try {
+      if (mediaElement.__tnInPiP !== true && mediaElement.__tnIntersecting === false) return false;
+      const guardMutedOurs = mediaElement.__tnGuardMuted === true
+        && mediaElement.__tnGuardPrevMuted === false;
+      if (mediaElement.muted && !guardMutedOurs) return false;
+      if (typeof mediaElement.volume === 'number' && mediaElement.volume === 0) return false;
+    } catch {
+      return true;
+    }
+    return true;
+  }
+
+  /** @param {any} mediaElement */
+  function audibleGateTarget(mediaElement) {
+    try {
+      const entry = elementSources.get(mediaElement);
+      const source = (entry && entry.source) || (entry && typeof entry.connect === 'function' ? entry : null)
+        || mediaElement.__tnSource;
+      if (!source) return null;
+      if (entry && entry.session && entry.session.inputNode) {
+        return { source, inputNode: entry.session.inputNode };
+      }
+      for (const session of sessions) {
+        if (session && session.inputNode && session.mediaElements
+          && session.mediaElements.has(mediaElement)) {
+          return { source, inputNode: session.inputNode };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  /** @param {any} mediaElement */
+  function updateAudibleGate(mediaElement) {
+    if (!mediaElement) return;
+    const link = audibleGateTarget(mediaElement);
+    if (!link || !link.source || typeof link.source.connect !== 'function') return;
+    const audible = isAudibleProgramElement(mediaElement);
+    const connected = mediaElement.__tnGateConnected === true;
+    try {
+      if (audible && !connected) {
+        link.source.connect(link.inputNode);
+        mediaElement.__tnGateConnected = true;
+      } else if (!audible && connected) {
+        try { link.source.disconnect(link.inputNode); } catch { link.source.disconnect(); }
+        mediaElement.__tnGateConnected = false;
+      }
+    } catch {}
+  }
+
   /** @type {{ active: boolean, observer: (MutationObserver|null), recovering: boolean, internalWiring: boolean, creatingContext: boolean, gainDb: number, targetLufs: number, ceilingDb: number, lastError: string, stopped: boolean, debugMode: boolean }} */
   const state = {
     active: false,
@@ -1687,6 +1740,24 @@
         noteItemBoundary(mediaElement, 'metadata');
       });
       trackElementListener(mediaElement, 'timeupdate', () => maybeRewindBoundary(mediaElement));
+      trackElementListener(mediaElement, 'volumechange', () => {
+        updateAudibleGate(mediaElement);
+        if (!isAudibleProgramElement(mediaElement)) {
+          activeProgramElements.delete(mediaElement);
+          return;
+        }
+        let playing = false;
+        try { playing = mediaElement.paused === false && mediaElement.__tnAttached === true; } catch {}
+        if (playing) handleElementPlaybackStart(mediaElement, true);
+      });
+      trackElementListener(mediaElement, 'enterpictureinpicture', () => {
+        try { mediaElement.__tnInPiP = true; } catch {}
+        updateAudibleGate(mediaElement);
+      });
+      trackElementListener(mediaElement, 'leavepictureinpicture', () => {
+        try { mediaElement.__tnInPiP = false; } catch {}
+        updateAudibleGate(mediaElement);
+      });
     } catch {}
     observeVisibility(mediaElement);
   }
@@ -1726,6 +1797,79 @@
     }
   }
 
+  const programElementIds = new WeakMap();
+  let nextProgramElementId = 1;
+
+  /** @param {any} mediaElement */
+  function programElementKey(mediaElement) {
+    try {
+      let id = programElementIds.get(mediaElement);
+      if (!id) {
+        id = nextProgramElementId;
+        nextProgramElementId += 1;
+        programElementIds.set(mediaElement, id);
+      }
+      return 'el' + id;
+    } catch {
+      return 'el?';
+    }
+  }
+
+  /** @param {any} mediaElement */
+  function feedAncestorKey(mediaElement) {
+    try {
+      let node = mediaElement.parentElement || null;
+      let depth = 0;
+      while (node && depth < 8) {
+        const parts = [];
+        if (node.id) parts.push('id=' + node.id);
+        const ds = node.dataset || {};
+        for (const key of ['itemId', 'feedItemId', 'videoId', 'index']) {
+          if (ds[key] !== undefined) parts.push(key + '=' + ds[key]);
+        }
+        if (typeof node.getAttribute === 'function') {
+          if (!node.id) {
+            const dataId = node.getAttribute('data-id');
+            if (dataId) parts.push('data-id=' + dataId);
+          }
+          const pos = node.getAttribute('aria-posinset');
+          if (pos) parts.push('pos=' + pos);
+        }
+        if (parts.length > 0) return depth + ':' + parts.join(',');
+        node = node.parentElement || null;
+        depth += 1;
+      }
+    } catch {}
+    return '';
+  }
+
+  /** @param {any} mediaElement */
+  function durationClass(mediaElement) {
+    try {
+      const d = Number(mediaElement.duration);
+      if (d === Infinity) return 'live';
+      if (!Number.isFinite(d)) return 'unknown';
+      return d <= 70 ? 'short' : 'long';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /** @param {any} mediaElement */
+  function isLiveProgramElement(mediaElement) {
+    try { return !!mediaElement && mediaElement.duration === Infinity; } catch { return false; }
+  }
+
+  /** @param {any} mediaElement */
+  function programFingerprint(mediaElement) {
+    return [
+      programElementKey(mediaElement),
+      itemKey(mediaElement),
+      feedAncestorKey(mediaElement),
+      durationClass(mediaElement),
+    ].join('|');
+  }
+
   /**
    * Mint a reset for a new item on this element. Only the element that owns the
    * program resets while other programs are playing, so overlapping players
@@ -1736,7 +1880,7 @@
   function noteItemBoundary(mediaElement, cause) {
     if (!mediaElement) return;
     markProgramDirty(mediaElement);
-    const key = itemKey(mediaElement);
+    const key = programFingerprint(mediaElement);
     const changed = key !== mediaElement.__tnItemKey;
     mediaElement.__tnItemKey = key;
     if (!changed) {
@@ -1749,6 +1893,7 @@
   /** @param {any} mediaElement */
   function requestProgramReset(mediaElement) {
     if (!state.active || !mediaElement) return;
+    if (!isAudibleProgramElement(mediaElement)) return;
     if (pendingProgramSwitch) return;
     if (!activeProgramElements.has(mediaElement) && activeProgramElements.size > 0) return;
     try { mediaElement.__tnPlaying = true; } catch {}
@@ -1767,10 +1912,17 @@
       if (!visibilityObserver) {
         visibilityObserver = new IntersectionObserver((entries) => {
           for (const entry of entries || []) {
-            if (!entry || !entry.isIntersecting) continue;
+            if (!entry) continue;
             const el = entry.target;
             if (!isMediaElement(el)) continue;
+            try { /** @type {any} */ (el).__tnIntersecting = entry.isIntersecting === true; } catch {}
+            if (!entry.isIntersecting) {
+              activeProgramElements.delete(el);
+              updateAudibleGate(el);
+              continue;
+            }
             if (state.active) void attachMediaElement(el);
+            updateAudibleGate(el);
             noteItemBoundary(el, 'visibility');
           }
         }, { threshold: 0.25 });
@@ -1818,10 +1970,16 @@
   }
 
   /** @param {any} mediaElement */
-  function handleElementPlaybackStart(mediaElement) {
+  function handleElementPlaybackStart(mediaElement, takeover = false) {
     if (!state.active || !mediaElement) return;
     if (mediaElement.__tnWebAudio && !mediaElement.__tnAttached) return;
-    const wasPlayingElsewhere = activeProgramElements.size > 0 && !activeProgramElements.has(mediaElement);
+    if (!isAudibleProgramElement(mediaElement)) {
+      updateAudibleGate(mediaElement);
+      return;
+    }
+    updateAudibleGate(mediaElement);
+    const wasPlayingElsewhere = !takeover
+      && activeProgramElements.size > 0 && !activeProgramElements.has(mediaElement);
     activeProgramElements.add(mediaElement);
     let isNewProgram = false;
     try {
@@ -1876,7 +2034,9 @@
     if (!session || session.lastResetGeneration === generation) return;
     if (session.workletNode?.port) {
       try {
-        session.workletNode.port.postMessage({ type: 'reset-program', generation });
+        session.workletNode.port.postMessage({
+          type: 'reset-program', generation, live: isLiveProgramElement(activeProgramElement),
+        });
         session.lastResetGeneration = generation;
         if (session.pendingResetGeneration === generation) session.pendingResetGeneration = null;
       } catch {}
@@ -1898,7 +2058,9 @@
       return;
     }
     try {
-      session.workletNode.port.postMessage({ type: 'reset-program', generation: target });
+      session.workletNode.port.postMessage({
+        type: 'reset-program', generation: target, live: isLiveProgramElement(activeProgramElement),
+      });
       session.lastResetGeneration = target;
     } catch {}
     session.pendingResetGeneration = null;
@@ -1985,6 +2147,7 @@
     }
     try {
       mediaElement.__tnAttached = false;
+      mediaElement.__tnGateConnected = false;
     } catch {}
     try {
       deferredCaptureElements.delete(mediaElement);
@@ -2114,6 +2277,7 @@
         const target = (owner && owner.inputNode) || (session && session.inputNode);
         if (target && (!target.context || target.context.state !== 'closed')) {
           try { cachedSource.connect(target); } catch {}
+          try { /** @type {any} */ (mediaElement).__tnGateConnected = true; } catch {}
         } else {
           teardownSession(session);
         }
@@ -2125,6 +2289,7 @@
         } catch {}
         restoreHookGuard(mediaElement);
         mediaElement.__tnAttached = true;
+        updateAudibleGate(mediaElement);
         ensureAttachedResumeListeners();
         console.log('[hook] media element attached:', mediaElement.tagName, mediaElement.src?.slice(0, 60));
         reportStatus('HOOK_STATUS');
@@ -2177,6 +2342,7 @@
         }
         if (canWireSession(session)) {
           try { source.connect(session.inputNode); } catch {}
+          try { /** @type {any} */ (mediaElement).__tnGateConnected = true; } catch {}
         } else {
           try { source.disconnect(); } catch {}
           teardownSession(session);
@@ -2194,6 +2360,7 @@
       mediaElement.__tnAttached = true;
       suspendedElements.delete(mediaElement);
       session.mediaElements.add(mediaElement);
+      updateAudibleGate(mediaElement);
       ensureAttachedResumeListeners();
       console.log('[hook] media element attached:', mediaElement.tagName, mediaElement.src?.slice(0, 60));
       reportStatus('HOOK_STATUS');

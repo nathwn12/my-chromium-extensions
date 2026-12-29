@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.12.1] - 2026-12-30
+
+- Rename: package `audio-normalizer` renamed to `audio-suite` (folder, package name, filters, workflows, docs); manifest display name was already Audio Suite. Load `packages/audio-suite` unpacked under the new extension ID (sliders reset to defaults).
+- Fix: loudness target now converges within seconds on short content (extended fast onset window using the levelled short-term basis, both boost and cut, bounded by the existing trim/limiter chain).
+- Fix: only the audible program drives measurement: muted, zero-volume, or offscreen elements are gated out of the shared input and never mint a program reset; an audible program takes over immediately from a muted preview. Live/long programs keep the slow warm adaptation.
+
 ## [5.12.0] - 2026-12-27
 
 - Add: "Normalize all sites" switch in Settings (`globalDefaultEnabled`) for any-site activation.

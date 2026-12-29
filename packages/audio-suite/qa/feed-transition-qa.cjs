@@ -146,12 +146,14 @@ function main() {
   const rMain = render(proc, makeSine(AMP_B, POST_SEC));
   const expectedPost = preReset > 0 ? 0 : preReset;
   const f2 = Math.abs(postImmediate - expectedPost);
-  const f2dup = Math.abs(postDup - expectedPost);
-  push('F2 fold', fmt(postImmediate - expectedPost) + ' dB (dup ' + fmt(f2dup) + ')', '<=0.100', f2 <= 0.1 && f2dup <= 0.1, 'Gpre=' + fmt(preReset) + ' expectedPost=' + fmt(expectedPost) + ' (boost folds to 0, cut carries)');
+  // The gen-7 reset lands within the dwell window of the previous reset: it is a
+  // rapid switch, so the held snapshot gain is preserved instead of folding.
+  const f2dup = Math.abs(postDup - preReset);
+  push('F2 fold', fmt(postImmediate - expectedPost) + ' dB (dup-hold ' + fmt(f2dup) + ')', '<=0.100', f2 <= 0.1 && f2dup <= 0.1, 'Gpre=' + fmt(preReset) + ' expectedPost=' + fmt(expectedPost) + ' (boost folds to 0, cut carries; rapid second reset holds snapshot)');
   const g250 = atTime(rMain.trace, 0.25);
-  const g500 = atTime(rMain.trace, 0.5);
-  push('F3 @250ms', fmt(g250.v - GB) + ' dB (g=' + fmt(g250.v) + ' GB=' + fmt(GB) + ')', '<=1.500', Math.abs(g250.v - GB) <= 1.5, '');
-  push('F3 @500ms', fmt(g500.v - GB) + ' dB (g=' + fmt(g500.v) + ' GB=' + fmt(GB) + ')', '<=0.500', Math.abs(g500.v - GB) <= 0.5, '');
+  const gEnd = atTime(rMain.trace, POST_SEC);
+  push('F3 @250ms hold', fmt(g250.v - postDup) + ' dB (g=' + fmt(g250.v) + ' held=' + fmt(postDup) + ')', '<=0.500', Math.abs(g250.v - postDup) <= 0.5, 'dwell-freeze: gain holds until the program dwells');
+  push('F3 @2s dwell=GB', fmt(gEnd.v - GB) + ' dB (g=' + fmt(gEnd.v) + ' GB=' + fmt(GB) + ')', '<=0.500', Math.abs(gEnd.v - GB) <= 0.5, 'after dwell, fast-converge reaches the fresh settled gain');
 
   const procS = new Proc();
   procS.port.onmessage({ data: { type: 'set-gain-db', gainDb: 0 } });

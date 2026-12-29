@@ -10,7 +10,7 @@
   },
   "scripts": {
     "check": "node scripts/verify-integration.mjs && bun run check:worktrees && bun run check:litter && bun run check:version-bump && bun run check:ui-kit && bun run check:native && bun run test && bun run test:versions && bun run test:installer && bun run test:scripts && bun run lint && bun run typecheck && bun run docs:lint",
-    "test": "bun run --filter audio-normalizer --filter crunchy-presence --filter presence-suite --filter slowed-reverb --filter youtube-music-presence test",
+    "test": "bun run --filter audio-suite --filter crunchy-presence --filter presence-suite --filter slowed-reverb --filter youtube-music-presence test",
     "test:retired": "bun run --filter crunchy-presence --filter youtube-music-presence test",
     "test:versions": "node scripts/check-versions.mjs",
     "check:worktrees": "node scripts/check-worktrees.mjs",
@@ -26,7 +26,7 @@
     "test:affected:all": "node scripts/affected.mjs --run --all",
     "ship:prep": "bun run test:affected && node scripts/release.mjs",
     "lint": "bun run --filter slowed-reverb lint",
-    "typecheck": "bun run --filter audio-normalizer typecheck",
+    "typecheck": "bun run --filter audio-suite typecheck",
     "docs:check": "node scripts/docs-check.mjs --strict",
     "docs:lint:md": "markdownlint-cli2 \"**/*.md\" \"#node_modules\" \"#packages/*/node_modules\"",
     "docs:lint:yaml": "node scripts/check-yaml-json.mjs",

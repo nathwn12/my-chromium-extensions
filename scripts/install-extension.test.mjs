@@ -22,6 +22,9 @@ import {
   uninstallExtension,
 } from "./install-extension.mjs";
 
+// RELEASE_IDS keeps the pre-rename stable dir for audio-suite payloads.
+const stableDirName = (pkg) => (pkg === "audio-suite" ? "audio-normalizer" : pkg);
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(ROOT, "scripts", "install-extension.mjs");
 const tempRoots = [];
@@ -44,8 +47,8 @@ for (const pkg of PACKAGES) {
   test(`${pkg}: installs the payload to the stable dir and checks green`, async () => {
     const localAppData = freshLocalAppData();
     const result = await installExtension({ root: ROOT, pkg, localAppData });
-    assert.equal(result.name, pkg, "manifest name yields the existing install-dir name");
-    assert.equal(path.basename(path.dirname(result.dir)), pkg);
+    assert.equal(result.name, stableDirName(pkg), "manifest name yields the existing install-dir name");
+    assert.equal(path.basename(path.dirname(result.dir)), stableDirName(pkg));
     assert.ok(result.files.includes("manifest.json"));
     assert.ok(existsSync(path.join(result.dir, "manifest.json")));
 
@@ -56,7 +59,7 @@ for (const pkg of PACKAGES) {
 
 test("the payload follows real imports, not only the manifest", () => {
   const expected = {
-    "audio-normalizer": [
+    "audio-suite": [
       "background.js", "shared.js", "content-script.js", "page-hook.js",
       "audio/normalizer-worklet.js", "popup.html", "popup.css", "popup.js",
       "icons/icon128.png",
@@ -113,24 +116,24 @@ test("an optional import joins the payload only when the file exists", () => {
 
 test("--check goes red when one payload file is deleted", async () => {
   const localAppData = freshLocalAppData();
-  await installExtension({ root: ROOT, pkg: "audio-normalizer", localAppData });
+  await installExtension({ root: ROOT, pkg: "audio-suite", localAppData });
   const dir = path.join(localAppData, "audio-normalizer", "extension");
   const victim = path.join(dir, "popup.js");
   assert.ok(existsSync(victim));
   rmSync(victim);
 
-  const checked = checkExtension({ root: ROOT, pkg: "audio-normalizer", localAppData });
+  const checked = checkExtension({ root: ROOT, pkg: "audio-suite", localAppData });
   assert.equal(checked.ok, false);
   assert.ok(checked.checks.some((c) => !c.ok && c.name === "payload popup.js"));
 });
 
 test("--check goes red when one installed byte changes", async () => {
   const localAppData = freshLocalAppData();
-  await installExtension({ root: ROOT, pkg: "audio-normalizer", localAppData });
+  await installExtension({ root: ROOT, pkg: "audio-suite", localAppData });
   const victim = path.join(localAppData, "audio-normalizer", "extension", "popup.js");
   writeFileSync(victim, `${readFileSync(victim, "utf8")}\n`);
 
-  const checked = checkExtension({ root: ROOT, pkg: "audio-normalizer", localAppData });
+  const checked = checkExtension({ root: ROOT, pkg: "audio-suite", localAppData });
   assert.equal(checked.ok, false);
   const failure = checked.checks.find((c) => !c.ok && c.name === "payload popup.js");
   assert.ok(failure, "the modified payload file is named");
@@ -157,9 +160,9 @@ test("--check goes red and names an added file, including in a nested folder", a
 
 test("--check --json returns one parseable verdict", async () => {
   const localAppData = freshLocalAppData();
-  await installExtension({ root: ROOT, pkg: "audio-normalizer", localAppData });
+  await installExtension({ root: ROOT, pkg: "audio-suite", localAppData });
   const run = runCli([
-    "audio-normalizer", "--check", "--json", "--local-app-data", localAppData,
+    "audio-suite", "--check", "--json", "--local-app-data", localAppData,
   ]);
   assert.equal(run.status, 0, run.stderr);
   const parsed = JSON.parse(run.stdout);
@@ -249,7 +252,7 @@ test("installs from an unzipped release root, not only from the repo", async () 
 test("an unknown package is refused before any path is built", async () => {
   const localAppData = freshLocalAppData();
   await assert.rejects(
-    installExtension({ root: ROOT, pkg: "../audio-normalizer", localAppData }),
+    installExtension({ root: ROOT, pkg: "../audio-suite", localAppData }),
     /unknown package/,
   );
 });
@@ -260,7 +263,7 @@ test("all: one install call refreshes all four trees and prints each path", asyn
   assert.equal(run.status, 0, run.stderr);
   const paths = [];
   for (const pkg of PACKAGES) {
-    const dir = path.join(localAppData, pkg, "extension");
+    const dir = path.join(localAppData, stableDirName(pkg), "extension");
     paths.push(dir);
     assert.ok(run.stdout.includes(`Load unpacked: ${dir}`), run.stdout);
     assert.ok(existsSync(path.join(dir, "manifest.json")));
@@ -275,7 +278,7 @@ test("all --check: aggregate exit 0 when every tree is green", async () => {
   for (const pkg of PACKAGES) await installExtension({ root: ROOT, pkg, localAppData });
   const run = runCli(["all", "--check", "--local-app-data", localAppData]);
   assert.equal(run.status, 0, run.stderr);
-  for (const pkg of PACKAGES) assert.ok(run.stdout.includes(pkg), run.stdout);
+  for (const pkg of PACKAGES) assert.ok(run.stdout.includes(stableDirName(pkg)), run.stdout);
 });
 
 test("all --check: aggregate exit 1 and names the tree when one is tampered", async () => {

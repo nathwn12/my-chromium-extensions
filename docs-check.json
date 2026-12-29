@@ -1,10 +1,10 @@
 {
   "versions": [
     {
-      "name": "audio-normalizer",
+      "name": "audio-suite",
       "sources": [
-        "packages/audio-normalizer/manifest.json#version",
-        "packages/audio-normalizer/package.json#version"
+        "packages/audio-suite/manifest.json#version",
+        "packages/audio-suite/package.json#version"
       ]
     },
     {

@@ -166,7 +166,7 @@ exit /b 3
 
 :print_versions
 echo [self-update] Installed manifest versions:
-call :version audio-normalizer || exit /b 1
+call :version audio-suite || exit /b 1
 call :version slowed-reverb || exit /b 1
 call :version presence-suite || exit /b 1
 exit /b 0

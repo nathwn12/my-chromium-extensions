@@ -21,7 +21,7 @@ byte-for-byte. `preview.html` is the demo page and never ships.
 | --- | --- |
 | slowed-reverb | `#FF7A9C` (light `#D94A75`) |
 | presence-suite | `#5B6CFF` |
-| audio-normalizer | `#F0A63C` |
+| audio-suite | `#F0A63C` |
 
 An extension sets only `--accent` on `:root` in its own stylesheet, loaded
 after `tokens.css`. The kit default is the presence value.
@@ -96,7 +96,7 @@ body {
 
 Evidence: no local package stylesheet sets \`width: 320px\`. The only other
 mentions are historical changelog prose: \`packages/slowed-reverb/CHANGELOG.md:276\`
-and \`packages/audio-normalizer/CHANGELOG.md:165\` say "320px grid". Decision:
+and \`packages/audio-suite/CHANGELOG.md:165\` say "320px grid". Decision:
 canonical stays 360px. A package that needs 320px must declare
 \`body { width: 320px }\` in its own \`popup.css\` or \`options.css\`. The
 override never goes in the vendored copy.
@@ -114,7 +114,7 @@ Vendored context:
 }
 \`\`\`
 
-Evidence: \`packages/audio-normalizer/popup.js:654\` sets
+Evidence: \`packages/audio-suite/popup.js:654\` sets
 \`dataset.state = 'connected'\`; \`packages/presence-suite/test/options.test.mjs:93\`
 asserts \`onHost.dataset.state === "connected"\`;
 \`packages/youtube-music-presence/options.css:35\` styles
@@ -184,8 +184,8 @@ Vendored context:
 Evidence: all five \`popup.html\` files declare
 \`<meta name="color-scheme" content="light dark">\`. Four extensions set
 \`--accent\` as a \`light-dark()\` pair.
-\`packages/audio-normalizer/CHANGELOG.md:76\` says the pair keeps contrast in
-both schemes. \`packages/audio-normalizer/options.html:6\` forces dark locally.
+\`packages/audio-suite/CHANGELOG.md:76\` says the pair keeps contrast in
+both schemes. \`packages/audio-suite/options.html:6\` forces dark locally.
 Light mode is real. Canonical \`tokens.css\` now declares \`light dark\` and
 gives \`--bg\`, \`--surface\`, \`--line\`, \`--text\`, \`--muted\`, \`--danger\`
 and \`--accent\` \`light-dark()\` pairs. The dark values remain the Console

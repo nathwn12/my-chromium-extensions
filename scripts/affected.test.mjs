@@ -24,7 +24,7 @@ import {
 const SCRIPT = fileURLToPath(new URL("./affected.mjs", import.meta.url));
 const REPO_ROOT = dirname(dirname(SCRIPT));
 const WS = [
-  { dir: "packages/audio-normalizer", name: "audio-normalizer" },
+  { dir: "packages/audio-suite", name: "audio-suite" },
   { dir: "packages/youtube-music-presence", name: "youtube-music-presence" },
   { dir: "packages/slowed-reverb", name: "slowed-reverb" },
 ];
@@ -38,7 +38,7 @@ const cleanEnv = () => {
 };
 
 const ZERO_SHA = "0".repeat(40);
-const WORKSPACE_NAMES = ["audio-normalizer", "crunchy-presence", "presence-suite", "slowed-reverb", "youtube-music-presence"];
+const WORKSPACE_NAMES = ["audio-suite", "crunchy-presence", "presence-suite", "slowed-reverb", "youtube-music-presence"];
 
 const selectionOf = (files) => select(files);
 
@@ -48,10 +48,10 @@ function makeGitFixture() {
   assert.equal(git(["init", "-q"]).status, 0);
   assert.equal(git(["config", "user.name", "fixture"]).status, 0);
   assert.equal(git(["config", "user.email", "fixture@example.test"]).status, 0);
-  mkdirSync(join(fixture, "packages", "audio-normalizer"), { recursive: true });
+  mkdirSync(join(fixture, "packages", "audio-suite"), { recursive: true });
   writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
-  writeFileSync(join(fixture, "packages", "audio-normalizer", "package.json"), JSON.stringify({ name: "audio-normalizer" }));
-  writeFileSync(join(fixture, "packages", "audio-normalizer", "background.js"), "one\n");
+  writeFileSync(join(fixture, "packages", "audio-suite", "package.json"), JSON.stringify({ name: "audio-suite" }));
+  writeFileSync(join(fixture, "packages", "audio-suite", "background.js"), "one\n");
   writeFileSync(join(fixture, "README.md"), "# fixture\n");
   assert.equal(git(["add", "-A"]).status, 0);
   assert.equal(git(["commit", "-qm", "init"]).status, 0);
@@ -75,8 +75,8 @@ test("docs-only files select nothing to run", () => {
 });
 
 test("one package file selects only that package", () => {
-  const found = select(["packages/audio-normalizer/background.js"]);
-  assert.deepEqual(found.packages, ["audio-normalizer"]);
+  const found = select(["packages/audio-suite/background.js"]);
+  assert.deepEqual(found.packages, ["audio-suite"]);
   assert.equal(found.all, false);
   assert.equal(found.docsOnly, false);
 });
@@ -109,7 +109,7 @@ test("a music-style subdir still maps to its parent package", () => {
 });
 
 test("backslash paths normalize before mapping", () => {
-  assert.equal(normalizePath("packages\\audio-normalizer\\background.js"), "packages/audio-normalizer/background.js");
+  assert.equal(normalizePath("packages\\audio-suite\\background.js"), "packages/audio-suite/background.js");
   assert.deepEqual(select(["packages\\slowed-reverb\\src\\index.js"]).packages, ["slowed-reverb"]);
 });
 
@@ -120,7 +120,7 @@ test("an empty diff selects nothing", () => {
 
 test("workspace discovery reads the root package.json globs", () => {
   const found = discoverWorkspaces(REPO_ROOT);
-  assert.ok(found.some((entry) => entry.name === "audio-normalizer"));
+  assert.ok(found.some((entry) => entry.name === "audio-suite"));
   assert.ok(found.some((entry) => entry.name === "slowed-reverb"));
 });
 
@@ -131,13 +131,13 @@ test("CLI emits testable JSON for a changed package in a throwaway repo", () => 
     assert.equal(git(["init", "-q"]).status, 0);
     assert.equal(git(["config", "user.name", "fixture"]).status, 0);
     assert.equal(git(["config", "user.email", "fixture@example.test"]).status, 0);
-    mkdirSync(join(fixture, "packages", "audio-normalizer"), { recursive: true });
+    mkdirSync(join(fixture, "packages", "audio-suite"), { recursive: true });
     writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
-    writeFileSync(join(fixture, "packages", "audio-normalizer", "package.json"), JSON.stringify({ name: "audio-normalizer" }));
-    writeFileSync(join(fixture, "packages", "audio-normalizer", "background.js"), "one\n");
+    writeFileSync(join(fixture, "packages", "audio-suite", "package.json"), JSON.stringify({ name: "audio-suite" }));
+    writeFileSync(join(fixture, "packages", "audio-suite", "background.js"), "one\n");
     assert.equal(git(["add", "-A"]).status, 0);
     assert.equal(git(["commit", "-qm", "init"]).status, 0);
-    writeFileSync(join(fixture, "packages", "audio-normalizer", "background.js"), "two\n");
+    writeFileSync(join(fixture, "packages", "audio-suite", "background.js"), "two\n");
 
     const run = spawnSync(process.execPath, [SCRIPT, "--base", "HEAD", "--github-output"], {
       cwd: fixture,
@@ -146,11 +146,11 @@ test("CLI emits testable JSON for a changed package in a throwaway repo", () => 
     });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), {
-      packages: "audio-normalizer",
+      packages: "audio-suite",
       all: "false",
       root: "false",
       docs_only: "false",
-      packages_json: '["audio-normalizer"]',
+      packages_json: '["audio-suite"]',
     });
   } finally {
     rmSync(fixture, { recursive: true, force: true });
@@ -193,8 +193,8 @@ test("buildCommands runs the root scripts lane for root-only selections", () => 
 
 test("buildCommands runs one filter lane for a single package", () => {
   assert.deepEqual(
-    buildCommands({ all: false, root: false, docsOnly: false, packages: ["audio-normalizer"] }),
-    [["bun", ["run", "--filter", "audio-normalizer", "test"]]],
+    buildCommands({ all: false, root: false, docsOnly: false, packages: ["audio-suite"] }),
+    [["bun", ["run", "--filter", "audio-suite", "test"]]],
   );
 });
 
@@ -294,7 +294,7 @@ test("packages_json in \$GITHUB_OUTPUT lists the full workspace set for --all", 
 
 test("an empty selection is recognised as empty", () => {
   assert.equal(isEmptySelection(select([])), true);
-  assert.equal(isEmptySelection(select(["packages/audio-normalizer/background.js"])), false);
+  assert.equal(isEmptySelection(select(["packages/audio-suite/background.js"])), false);
   assert.equal(isEmptySelection(select(["scripts/affected.mjs"])), false);
   assert.equal(isEmptySelection(select(["README.md"])), false);
 });
@@ -313,11 +313,11 @@ test("github output fails open to all when no files changed", () => {
 
 test("github output keeps a non-empty selection untouched", () => {
   const real = discoverWorkspaces(REPO_ROOT);
-  const found = selectFromFiles(["packages/audio-normalizer/background.js"], real);
+  const found = selectFromFiles(["packages/audio-suite/background.js"], real);
   const resolved = githubSelection(found, real);
   assert.equal(resolved.message, "");
   assert.deepEqual(resolved.selection, found);
-  assert.deepEqual(JSON.parse(selectionOutput(resolved.selection).packages_json), ["audio-normalizer"]);
+  assert.deepEqual(JSON.parse(selectionOutput(resolved.selection).packages_json), ["audio-suite"]);
 });
 
 test("the all selection carries every workspace name", () => {
@@ -331,14 +331,14 @@ test("the all selection carries every workspace name", () => {
 test("T1 deletion of a package file selects that package", () => {
   const { fixture, git } = makeGitFixture();
   try {
-    assert.equal(git(["rm", "-q", "packages/audio-normalizer/background.js"]).status, 0);
+    assert.equal(git(["rm", "-q", "packages/audio-suite/background.js"]).status, 0);
     assert.equal(git(["commit", "-qm", "delete package file"]).status, 0);
     const run = runCli(["--base", "HEAD~1", "--github-output"], fixture);
     assert.equal(run.status, 0, run.stderr);
     const parsed = JSON.parse(run.stdout);
     assert.equal(parsed.docs_only, "false");
-    assert.equal(parsed.packages, "audio-normalizer");
-    assert.deepEqual(JSON.parse(parsed.packages_json), ["audio-normalizer"]);
+    assert.equal(parsed.packages, "audio-suite");
+    assert.deepEqual(JSON.parse(parsed.packages_json), ["audio-suite"]);
 
     assert.equal(git(["rm", "-q", "README.md"]).status, 0);
     assert.equal(git(["commit", "-qm", "delete docs"]).status, 0);
@@ -355,7 +355,7 @@ test("T1 deletion of a package file selects that package", () => {
 test("T2 deletion plus docs edit is not docs-only and selects the package", () => {
   const { fixture, git } = makeGitFixture();
   try {
-    assert.equal(git(["rm", "-q", "packages/audio-normalizer/background.js"]).status, 0);
+    assert.equal(git(["rm", "-q", "packages/audio-suite/background.js"]).status, 0);
     writeFileSync(join(fixture, "README.md"), "# fixture changed\n");
     assert.equal(git(["add", "-A"]).status, 0);
     assert.equal(git(["commit", "-qm", "delete package file and edit docs"]).status, 0);
@@ -363,7 +363,7 @@ test("T2 deletion plus docs edit is not docs-only and selects the package", () =
     assert.equal(run.status, 0, run.stderr);
     const parsed = JSON.parse(run.stdout);
     assert.equal(parsed.docs_only, "false");
-    assert.deepEqual(JSON.parse(parsed.packages_json), ["audio-normalizer"]);
+    assert.deepEqual(JSON.parse(parsed.packages_json), ["audio-suite"]);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

@@ -33,7 +33,7 @@ const CASES = [
   },
   {
     name: 'audio',
-    product: 'audio-normalizer',
+    product: 'audio-suite',
     settings: 'options.html',
     source: ':root { --accent: #F0A63C; }',
     accent: '#F0A63C',
