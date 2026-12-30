@@ -151,6 +151,7 @@ export class DiscordPipeClient {
     this.backoffStart = options.backoffStart ?? 250;
     this.backoffMax = options.backoffMax ?? 5_000;
     this.replyTimeoutMs = options.replyTimeoutMs ?? 5_000;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 15_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 2_000;
 
     this.socket = null;
@@ -351,7 +352,7 @@ export class DiscordPipeClient {
         if (!this._readyWaiter) return;
         this._readyWaiter = null;
         reject(new ProtocolError('discord ipc handshake timed out'));
-      }, this.replyTimeoutMs);
+      }, this.handshakeTimeoutMs);
 
       this._readyWaiter = {
         resolve: (ready) => {

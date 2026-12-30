@@ -199,6 +199,7 @@ function makeClient(pipePath, extra = {}) {
 
 
 test('handshake reaches READY and SET_ACTIVITY is echoed back', async (t) => {
+  assert.equal(new DiscordPipeClient({ clientId: '123456789012345678' }).handshakeTimeoutMs, 15_000, 'handshake window beats slow Discord cold-start latency');
   const mock = await startMockPipe();
   const { client } = makeClient(mock.name);
   t.after(() => client.close());

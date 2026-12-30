@@ -267,20 +267,38 @@ export class Host {
     try {
       await this.client.connect();
     } catch (error) {
-      if (this.preference !== 'auto' || this.transport !== 'discord-ipc') throw error;
-      if (!this.arrpcWired()) throw error;
-      this.log(`discord ipc unavailable (${error.message}); trying arrpc`);
-      const fallback = this.makeArrpc(clientId);
-      try {
-        await fallback.connect();
-      } catch (secondary) {
-        fallback.close();
-        this.log(`arrpc unavailable (${secondary.message})`);
-        throw error;
+      if (this.transport === 'discord-ipc' && this.preference === 'auto') {
+        if (!this.arrpcWired()) throw error;
+        this.log(`discord ipc unavailable (${error.message}); trying arrpc`);
+        const fallback = this.makeArrpc(clientId);
+        try {
+          await fallback.connect();
+        } catch (secondary) {
+          fallback.close();
+          this.log(`arrpc unavailable (${secondary.message})`);
+          throw error;
+        }
+        this.client.close();
+        this.client = fallback;
+        this.transport = 'arrpc';
+        return;
       }
-      this.client.close();
-      this.client = fallback;
-      this.transport = 'arrpc';
+      if (this.transport === 'arrpc' && this.preference === 'arrpc') {
+        this.log(`arrpc unavailable (${error.message}); trying discord ipc`);
+        const fallback = this.makeClient(clientId);
+        try {
+          await fallback.connect();
+        } catch (secondary) {
+          fallback.close();
+          this.log(`discord ipc unavailable (${secondary.message})`);
+          throw error;
+        }
+        this.client.close();
+        this.client = fallback;
+        this.transport = 'discord-ipc';
+        return;
+      }
+      throw error;
     }
   }
 
@@ -318,7 +336,13 @@ export class Host {
       this.enqueue(async () => {
         if (!this.client || this.client.ready) return;
         try {
-          await this.client.connect();
+          if (this.preference === 'auto' && this.transport === 'arrpc') {
+            this.log('retrying the discord ipc primary instead of the arrpc fallback');
+            this.client.close();
+            this.client = this.makeClient(this.currentClientId);
+            this.transport = 'discord-ipc';
+          }
+          await this.connectClient(this.currentClientId);
         } catch (error) {
           this.emitFailure(error);
           if (error && error.fatal) {
@@ -730,12 +754,20 @@ export async function selftest() {
 
   const strictArrpc = await transportRun('arrpc', { arrpcFails: true });
   record(
-    'transport-arrpc-never-falls-back',
-    strictArrpc.status?.state === 'waiting' &&
-      strictArrpc.status?.reason === 'arrpc-closed' &&
-      strictArrpc.status?.transport === 'arrpc' &&
-      !strictArrpc.created.includes('ipc.create'),
+    'transport-arrpc-falls-through-to-ipc',
+    strictArrpc.status?.state === 'connected' &&
+      strictArrpc.status?.transport === 'discord-ipc' &&
+      strictArrpc.created.includes('ipc.create'),
     JSON.stringify(strictArrpc.status ?? null),
+  );
+
+  const strictArrpcNone = await transportRun('arrpc', { arrpcFails: true, ipcFails: true });
+  record(
+    'transport-arrpc-both-down-waits',
+    strictArrpcNone.status?.state === 'waiting' &&
+      strictArrpcNone.status?.reason === 'arrpc-closed' &&
+      strictArrpcNone.status?.transport === 'arrpc',
+    JSON.stringify(strictArrpcNone.status ?? null),
   );
 
   const explicitIpc = await transportRun('ipc');

@@ -174,7 +174,7 @@ test('auto with neither transport reports the primary absence, not an arRPC one'
   assert.equal(statuses(capture).some((message) => message.state === 'error'), false);
 });
 
-test('transport arrpc never falls back and reports the absence as waiting', async (t) => {
+test('transport arrpc falls through to IPC when arRPC is unavailable', async (t) => {
   const log = [];
   const { host, capture } = makeHost({
     log,
@@ -185,15 +185,72 @@ test('transport arrpc never falls back and reports the absence as waiting', asyn
   await host.handle({ t: 'hello', clientId: CLIENT_ID, transport: 'arrpc' });
 
   const status = lastStatus(capture);
-  assert.equal(status.state, 'waiting');
-  assert.equal(status.transport, 'arrpc');
-  assert.equal(status.reason, 'arrpc-closed');
-  assert.ok(!log.includes('ipc.create'), 'arrpc never constructs the IPC client');
-  assert.equal(statuses(capture).some((message) => message.state === 'error'), false);
+  assert.equal(status.state, 'connected');
+  assert.equal(status.transport, 'discord-ipc');
+  assert.ok(log.includes('ipc.create'), 'the fallthrough builds the IPC client');
 
   await host.handle({ t: 'activity', id: 'n3', activity: ACTIVITY });
   const ack = capture.decode().find((message) => message.t === 'ack' && message.id === 'n3');
+  assert.equal(ack.ok, true, 'activity acks over the IPC fallthrough');
+});
+
+test('transport arrpc with both transports down reports the absence as waiting', async (t) => {
+  const log = [];
+  const { host, capture } = makeHost({
+    log,
+    arrpc: fakeArRpc(log, { fail: 'arrpc is not listening' }),
+    ipc: fakeIpc(log, { fail: 'connect ENOENT \\\\.\\pipe\\discord-ipc-0' }),
+  });
+  t.after(() => host.shutdown(0));
+
+  await host.handle({ t: 'hello', clientId: CLIENT_ID, transport: 'arrpc' });
+
+  const status = lastStatus(capture);
+  assert.equal(status.state, 'waiting');
+  assert.equal(status.transport, 'arrpc');
+  assert.equal(status.reason, 'arrpc-closed');
+  assert.match(status.detail, /arrpc is not listening/);
+  assert.equal(statuses(capture).some((message) => message.state === 'error'), false);
+
+  await host.handle({ t: 'activity', id: 'n3b', activity: ACTIVITY });
+  const ack = capture.decode().find((message) => message.t === 'ack' && message.id === 'n3b');
   assert.equal(ack.ok, false, 'an absent transport acks honestly');
+});
+
+test('a connect retry after an arRPC fallback rebuilds the IPC primary', async (t) => {
+  const log = [];
+  const capture = new Capture();
+  const scenario = { ipcFail: true };
+  const host = new Host({
+    stdout: capture,
+    stderr: { write: () => {} },
+    onExit: () => {},
+    makeClient: () => {
+      log.push('ipc.create');
+      return fakeIpc(log, { fail: scenario.ipcFail ? 'connect ENOENT \\\\.\\pipe\\discord-ipc-0' : null });
+    },
+    makeArrpc: () => {
+      log.push('arrpc.create');
+      return fakeArRpc(log);
+    },
+  });
+  t.after(() => host.shutdown(0));
+
+  await host.handle({ t: 'hello', clientId: CLIENT_ID });
+  assert.equal(lastStatus(capture).transport, 'arrpc');
+
+  scenario.ipcFail = false;
+  host.client.ready = false;
+  host.scheduleConnectRetry();
+
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && lastStatus(capture)?.transport !== 'discord-ipc') {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(log.filter((entry) => entry === 'ipc.create').length, 2, 'the retry builds a fresh IPC client');
+  assert.equal(lastStatus(capture).transport, 'discord-ipc', 'the retry prefers the IPC primary');
 });
 
 test('transport ipc keeps today\'s path and never touches arRPC', async (t) => {

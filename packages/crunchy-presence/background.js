@@ -680,7 +680,7 @@ export function nextAckRetryDelay(attempt) {
 
 export const BOOT_SUPPRESS_MS = 60000;
 
-export const PONG_TIMEOUT_MS = 10000;
+export const PONG_TIMEOUT_MS = 20000;
 
 export function isPongOverdue(lastPingAt, lastPongAt, now = Date.now(), timeoutMs = PONG_TIMEOUT_MS) {
   if (!Number.isFinite(lastPingAt) || lastPingAt <= 0) return false;

@@ -26,6 +26,7 @@ const {
   clampText,
   isPongOverdue,
   isTrustedFrameUrl,
+  PONG_TIMEOUT_MS,
 } = worker;
 
 import {
@@ -109,8 +110,9 @@ test("5: pong overdue is bounded and pure", () => {
   assert.equal(typeof isPongOverdue, "function");
   const now = 1_700_000_000_000;
   assert.equal(isPongOverdue(0, 0, now), false, "no ping yet");
+  assert.equal(PONG_TIMEOUT_MS, 20000, "pong window beats slow Discord cold-start latency");
   assert.equal(isPongOverdue(now - 5000, 0, now), false, "within window");
-  assert.equal(isPongOverdue(now - 11000, 0, now), true, "overdue marks disconnected");
+  assert.equal(isPongOverdue(now - PONG_TIMEOUT_MS - 1000, 0, now), true, "overdue marks disconnected");
   assert.equal(isPongOverdue(now - 30000, now - 1000, now), false, "pong arrived");
   assert.match(bgSource, /PONG_TIMEOUT_MS/, "bounded pong window");
   assert.match(bgSource, /pong timeout/i, "overdue triggers reconnect");
