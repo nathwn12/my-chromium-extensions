@@ -261,7 +261,7 @@ test("a forced ipc never falls back to arRPC", async () => {
   host.close();
 });
 
-test("a forced arrpc never builds ipc and reports arrpc-closed with the client's detail", async () => {
+test("a forced arrpc falls through to IPC when arRPC is unavailable", async () => {
   const fakes = makeFakes();
   fakes.scenario.arrpcFail = "no arRPC server answered on ports 6463-6472";
   const { host, frames } = makeHost(fakes);
@@ -269,12 +269,49 @@ test("a forced arrpc never builds ipc and reports arrpc-closed with the client's
   await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "arrpc" });
   await host.handle({ t: "activity", source: "youtube-music", id: "a5", activity: ACTIVITY });
 
-  assert.equal(fakes.ipcClients.length, 0);
-  assert.equal(ackOf(frames, "a5").error, "arrpc-unavailable");
+  assert.equal(ackOf(frames, "a5").ok, true, "activity acks over the IPC fallthrough");
+  assert.equal(fakes.ipcClients.length, 1, "the fallthrough builds the IPC client");
+  assert.deepEqual(fakes.ipcClients[0].sent, [ACTIVITY]);
+  assert.equal(statusOf(frames, "connected").transport, "discord-ipc");
+  host.close();
+});
+
+test("a forced arrpc with both transports down reports arrpc-closed with the client's detail", async () => {
+  const fakes = makeFakes();
+  fakes.scenario.arrpcFail = "no arRPC server answered on ports 6463-6472";
+  fakes.scenario.ipcFail = "connect ENOENT \\\\.\\pipe\\discord-ipc-0";
+  const { host, frames } = makeHost(fakes);
+
+  await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "arrpc" });
+  await host.handle({ t: "activity", source: "youtube-music", id: "a6", activity: ACTIVITY });
+
+  assert.equal(ackOf(frames, "a6").error, "arrpc-unavailable");
   const waiting = statusOf(frames, "waiting");
   assert.equal(waiting.transport, "arrpc");
   assert.equal(waiting.reason, "arrpc-closed");
   assert.equal(waiting.detail, "no arRPC server answered on ports 6463-6472");
+  host.close();
+});
+
+test("auto retries the IPC primary after an arRPC fallback drops, never sticking on arRPC", async () => {
+  const fakes = makeFakes();
+  fakes.scenario.ipcFail = "connect ENOENT \\\\.\\pipe\\discord-ipc-0";
+  const { host, frames, timers } = makeHost(fakes);
+
+  await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "auto" });
+  await host.handle({ t: "activity", source: "youtube-music", id: "r1", activity: ACTIVITY });
+  assert.equal(statusOf(frames, "connected").transport, "arrpc");
+
+  fakes.scenario.ipcFail = null;
+  const dropped = fakes.arrpcClients[0];
+  dropped.ready = false;
+  dropped.options.onClose?.({ reason: "arrpc-closed" });
+  assert.equal(timers.size(), 1, "a reconnect is armed");
+  timers.fire();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.ok(fakes.ipcClients.length >= 2, "the reconnect builds a fresh IPC client for the primary");
+  assert.equal(statusOf(frames, "connected").transport, "discord-ipc", "IPC is retried first on reconnect");
   host.close();
 });
 
@@ -498,7 +535,7 @@ test("YTMP_DISCORD_PIPES reaches the spawned host's IPC probe", async () => {  c
 
 test("YTMP_ARRPC_PORTS reaches the spawned host's arRPC probe", async () => {
   const { frames, stdoutError, code } = await spawnHost({
-    env: { YTMP_ARRPC_PORTS: "6471" },
+    env: { YTMP_ARRPC_PORTS: "6471", YTMP_DISCORD_PIPES: "\\\\.\\pipe\\ytmp-nonexistent-transport-override" },
     messages: [
       { t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "arrpc" },
       { t: "activity", source: "youtube-music", id: "env-arrpc", activity: ACTIVITY },

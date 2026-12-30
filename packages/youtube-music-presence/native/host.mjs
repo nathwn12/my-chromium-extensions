@@ -131,7 +131,8 @@ export function createHost({
   }
 
   function transportPlan() {
-    if (preference === null || preference === TRANSPORTS.ARRPC) return [TRANSPORT.ARRPC];
+    if (preference === null) return [TRANSPORT.ARRPC];
+    if (preference === TRANSPORTS.ARRPC) return [TRANSPORT.ARRPC, TRANSPORT.IPC];
     if (preference === TRANSPORTS.IPC) return [TRANSPORT.IPC];
     return preferred === TRANSPORT.ARRPC
       ? [TRANSPORT.ARRPC, TRANSPORT.IPC]
@@ -190,7 +191,6 @@ export function createHost({
         entry.state = "connected";
         entry.transport = transport;
         entry.reconnectDelay = reconnectDelayMs;
-        preferred ??= transport;
         clearReconnect(entry);
         publish(null);
         return { ok: true };

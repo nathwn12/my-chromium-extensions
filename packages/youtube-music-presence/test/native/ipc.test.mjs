@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 import {
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
   DiscordFrameDecoder,
   DiscordIpcClient,
   MAX_DISCORD_FRAME,
@@ -233,8 +234,9 @@ test("no answering pipe is returned as an absence, not thrown", async (t) => {
 });
 
 test("a silent handshake times out and is destroyed, not left open", async (t) => {
+  assert.equal(DEFAULT_HANDSHAKE_TIMEOUT_MS, 15000, "handshake window beats slow Discord cold-start latency");
   const mock = await startMockDiscord({ silent: true });
-  const client = makeClient(mock.path, { replyTimeoutMs: 100 });
+  const client = makeClient(mock.path, { handshakeTimeoutMs: 100 });
   t.after(() => client.close());
   t.after(() => mock.close());
 
