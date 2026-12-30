@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { DEFAULT_CLIENT_ID } from "../config.js";
 import { REPLAY_MAX_AGE_MS, createHost, isReplayable } from "../native/host.mjs";
+import { DEFAULT_HANDSHAKE_TIMEOUT_MS } from "../native/ipc.mjs";
 
 const NOW = 1_700_000_000_000;
 const NOW_SEC = Math.floor(NOW / 1000);
@@ -512,4 +513,36 @@ test("GEN-2 reconnect stale clear success retains newer pendingClear and retries
   assert.equal(rig.timers.size, 0, "gen2 confirmed clear ends the retry");
   assert.equal(rig.nulls(), 4, "gen1 delivery, reconnect gen1, gen2 and gen2 retry clears attempted");
   rig.host.close();
+});
+
+test("host falls through from arRPC to IPC when arRPC is unavailable", async () => {
+  assert.equal(DEFAULT_HANDSHAKE_TIMEOUT_MS, 15000, "handshake window beats slow Discord IPC latency");
+  const frames = [];
+  const ipcClients = [];
+  const makeIpc = (options) => {
+    const client = {
+      options,
+      ready: false,
+      sent: [],
+      async connect() { this.ready = true; return { ok: true }; },
+      async setActivity(activity) { this.sent.push(activity); return { ok: true }; },
+      close() { this.ready = false; },
+    };
+    ipcClients.push(client);
+    return client;
+  };
+  const makeArrpc = (options) => ({
+    options,
+    ready: false,
+    async connect() { return { ok: false, error: "arrpc-unavailable", detail: "absent" }; },
+    async setActivity() { return { ok: false, error: "arrpc-unavailable" }; },
+    close() {},
+  });
+  const host = createHost({ send: (m) => frames.push(m), createClient: makeArrpc, createIpcClient: makeIpc });
+  await host.handle({ t: "hello", clientId: DEFAULT_CLIENT_ID, version: 1, transport: "arrpc" });
+  await host.handle({ t: "activity", source: "youtube-music", id: "fb-1", activity: { details: "Song" } });
+  const ackFrame = frames.find((m) => m.t === "ack" && m.id === "fb-1");
+  assert.equal(ackFrame?.ok, true, "activity acks over the IPC fallthrough");
+  assert.ok(ipcClients.some((c) => c.options.source === "youtube-music" && c.sent.some((a) => a?.details === "Song")), "IPC client received the activity");
+  host.close();
 });

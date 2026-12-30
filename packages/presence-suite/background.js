@@ -51,7 +51,7 @@ export const ALARM_PERIOD_MINUTES = 0.5;
 export const TAB_TTL_MS = 30 * 60 * 1000;
 export const RESTORED_TTL_MS = 5 * 60 * 1000;
 export const WINNER_FRESH_MS = 1500;
-export const PONG_TIMEOUT_MS = 10000;
+export const PONG_TIMEOUT_MS = 20000;
 export const HELLO_FALLBACK_MS = PONG_TIMEOUT_MS;
 export const STATUS_TOUCH_MS = 20000;
 export const MAX_UPDATES = 5;
@@ -309,7 +309,6 @@ export function createWorker({
   let helloTimer = null;
   let helloSentAt = 0;
   let helloProgress = false;
-  let helloFallbackSent = false;
   let hostSources = {};
   let hungCount = 0;
   let backoffMs = BACKOFF_MIN_MS;
@@ -340,7 +339,7 @@ export function createWorker({
   }
 
   function transportMatchesHello(transport) {
-    return helloTransport === "arrpc" ? transport === "arrpc" : transport === "discord-ipc";
+    return transport === "discord-ipc";
   }
 
   function clearHelloTimer() {
@@ -349,8 +348,7 @@ export function createWorker({
 
   function armHelloTimer(owner) {
     clearHelloTimer();
-    if (helloTransport !== DEFAULT_TRANSPORT) return;
-    const handle = schedule(() => { helloTimer = null; retryHelloArRpc(owner, true); }, HELLO_FALLBACK_MS);
+    const handle = schedule(() => { helloTimer = null; retryHello(owner); }, HELLO_FALLBACK_MS);
     if (handle && typeof handle.unref === "function") handle.unref();
     helloTimer = handle ?? null;
   }
@@ -358,23 +356,17 @@ export function createWorker({
   function postHello(owner = port) {
     helloSentAt = now();
     helloProgress = false;
-    if (helloTransport === DEFAULT_TRANSPORT) helloFallbackSent = false;
     const ok = post(helloMessage());
     if (ok) armHelloTimer(owner);
     return ok;
   }
 
-  function retryHelloArRpc(owner = port, force = false) {
+  function retryHello(owner = port) {
     if (!port || port !== owner) return;
     if (bridgeState === BRIDGE.CONNECTED) return;
-    if (helloTransport !== DEFAULT_TRANSPORT) return;
-    if (helloFallbackSent || helloProgress || !helloSentAt) return;
-    if (!force && now() - helloSentAt < HELLO_FALLBACK_MS) return;
-    helloFallbackSent = true;
-    helloTransport = "arrpc";
-    helloSentAt = now();
-    clearHelloTimer();
-    post(helloMessage());
+    if (helloProgress || !helloSentAt) return;
+    if (now() - helloSentAt < HELLO_FALLBACK_MS) return;
+    postHello(owner);
     persist();
   }
 
@@ -584,7 +576,6 @@ export function createWorker({
     helloTransport = DEFAULT_TRANSPORT;
     helloSentAt = 0;
     helloProgress = false;
-    helloFallbackSent = false;
     hostSources = {};
     clearHelloTimer();
     try { dying.onMessage.removeListener(onNativeMessage); } catch (_) {}
@@ -644,7 +635,6 @@ export function createWorker({
       return;
     }
     if (message.t === "status") {
-      if (helloTransport === "arrpc" && message.transport === "discord-ipc") return;
       if (message.sources && typeof message.sources === "object") hostSources = message.sources;
       const next = bridgeStatusOf(
         { bridgeState, lastError: detail, availability, reason, reasonKind, transport: chosenTransport },
@@ -1429,7 +1419,7 @@ export function createWorker({
         lastPingAt = now();
       }
     }
-    retryHelloArRpc(port, false);
+    retryHello(port);
     if (hydrated) recompute();
     } finally {
       touchStatusPersist = false;

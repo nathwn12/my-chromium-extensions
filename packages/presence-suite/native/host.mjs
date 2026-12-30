@@ -138,7 +138,8 @@ export function createHost({
   }
 
   function transportPlan() {
-    if (preference === null || preference === TRANSPORTS.ARRPC) return [TRANSPORT.ARRPC];
+    if (preference === null) return [TRANSPORT.ARRPC];
+    if (preference === TRANSPORTS.ARRPC) return [TRANSPORT.ARRPC, TRANSPORT.IPC];
     if (preference === TRANSPORTS.IPC) return [TRANSPORT.IPC];
     return preferred === TRANSPORT.ARRPC
       ? [TRANSPORT.ARRPC, TRANSPORT.IPC]

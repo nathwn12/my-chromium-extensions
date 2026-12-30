@@ -12,6 +12,7 @@ export const DISCORD_PIPES = Object.freeze(
 export const MAX_DISCORD_FRAME = 8 * 1024 * 1024;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 2000;
 export const DEFAULT_REPLY_TIMEOUT_MS = 5000;
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
 
 const localAppData = typeof process.env.LOCALAPPDATA === "string" && process.env.LOCALAPPDATA
   ? process.env.LOCALAPPDATA
@@ -213,6 +214,7 @@ export class DiscordIpcClient {
   #rateWindowMs;
   #connectTimeoutMs;
   #replyTimeoutMs;
+  #handshakeTimeoutMs;
   #timers;
   #onClose;
   #timing;
@@ -243,6 +245,7 @@ export class DiscordIpcClient {
     rateWindowMs = 20_000,
     connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
     replyTimeoutMs = DEFAULT_REPLY_TIMEOUT_MS,
+    handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     timers = defaultTimers,
     onClose = null,
     timing = noTiming,
@@ -267,6 +270,7 @@ export class DiscordIpcClient {
     this.#rateWindowMs = rateWindowMs;
     this.#connectTimeoutMs = connectTimeoutMs;
     this.#replyTimeoutMs = replyTimeoutMs;
+    this.#handshakeTimeoutMs = handshakeTimeoutMs;
     this.#timers = timers;
     this.#onClose = typeof onClose === "function" ? onClose : null;
     this.#timing = timing ?? noTiming;
@@ -481,7 +485,7 @@ export class DiscordIpcClient {
         if (!this.#readyWaiter) return;
         this.#readyWaiter = null;
         reject(new Error("discord ipc handshake timed out"));
-      }, this.#replyTimeoutMs);
+      }, this.#handshakeTimeoutMs);
       timer?.unref?.();
 
       this.#readyWaiter = {

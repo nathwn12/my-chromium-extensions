@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 import {
   ALARM_NAME,
+  HELLO_FALLBACK_MS,
+  PONG_TIMEOUT_MS,
   createWorker,
   isPongOverdue,
   pickBestYoutubeTab,
@@ -149,8 +151,8 @@ test("presence-get-status answers with the shared status payload", () => {
 });
 
 test("pure worker helpers keep their contracts", () => {
-  assert.equal(isPongOverdue(1000, 0, 11000), true);
-  assert.equal(isPongOverdue(1000, 1000, 11000), false);
+  assert.equal(isPongOverdue(1000, 0, 1000 + PONG_TIMEOUT_MS), true);
+  assert.equal(isPongOverdue(1000, 1000, 1000 + PONG_TIMEOUT_MS), false);
   assert.equal(pickBestYoutubeTab([]), null);
   const best = pickBestYoutubeTab([
     { at: 1, state: { title: "Paused", paused: true } },
@@ -414,7 +416,7 @@ test("P0-2 a state report before hydration does not overwrite the stored listen 
   assert.equal(chrome.state.local[LISTEN_SESSION_KEY].anchorMs, anchorMs);
 });
 
-test("P2-1 an IPC hello with no connected ack retries hello over arRPC on the watchdog", async () => {
+test("P2-1 an IPC hello with no connected ack retries hello over IPC on the watchdog, indefinitely", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
@@ -422,13 +424,21 @@ test("P2-1 an IPC hello with no connected ack retries hello over arRPC on the wa
   const hellos = () => chrome.port.posts.filter((message) => message.t === "hello");
   assert.equal(hellos().length, 1);
   assert.equal(hellos()[0].transport, "ipc");
+  assert.equal(HELLO_FALLBACK_MS, 20000, "hello window beats slow Discord IPC handshake latency");
+  assert.equal(PONG_TIMEOUT_MS, 20000);
 
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
   assert.equal(hellos().length, 2, "the watchdog retries the hello");
-  assert.equal(hellos()[1].transport, "arrpc");
+  assert.equal(hellos()[1].transport, "ipc", "retry returns to IPC, never sticks on arRPC");
   assert.equal(worker.status().transport, null, "chosen transport waits for host confirmation");
-  assert.equal(worker.status().transportPreference, "arrpc");
+  assert.equal(worker.status().transportPreference, "ipc");
+
+  clock += HELLO_FALLBACK_MS + 1000;
+  worker.handleAlarm({ name: ALARM_NAME });
+  assert.equal(hellos().length, 3, "IPC hello keeps retrying while disconnected");
+  assert.equal(hellos()[2].transport, "ipc");
+  assert.equal(worker.status().transportPreference, "ipc");
 });
 
 test("BLOCK disabling a playing source transmits exactly one null clear", async () => {
@@ -489,39 +499,36 @@ test("minor1 a port drop clears remembered hostSources", async () => {
   assert.deepEqual(worker.status().hostSources, {}, "dead host claims are dropped on port drop");
 });
 
-test("minor2 fallback waits for host confirmation and ignores a late IPC ack", async () => {
+test("minor2 retry waits for host confirmation and accepts a late IPC ack", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
   const hellos = () => chrome.port.posts.filter((m) => m.t === "hello");
-  assert.equal(hellos().at(-1).transport, "arrpc");
-  assert.equal(worker.status().transportPreference, "arrpc");
+  assert.equal(hellos().at(-1).transport, "ipc");
+  assert.equal(worker.status().transportPreference, "ipc");
   assert.equal(worker.status().transport, null, "transport is not chosen before host ack");
   for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
-  assert.notEqual(worker.status().bridgeState, "connected", "late IPC ack after flip is ignored");
-  assert.notEqual(worker.status().transport, "discord-ipc");
-  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "arrpc", sources: {} });
-  assert.equal(worker.status().bridgeState, "connected");
-  assert.equal(worker.status().transport, "arrpc", "host ack over arRPC chooses the transport");
+  assert.equal(worker.status().bridgeState, "connected", "late IPC ack after a retry is accepted");
+  assert.equal(worker.status().transport, "discord-ipc", "host ack over IPC chooses the transport");
 });
 
-test("minor2 IPC progress since the hello blocks the arRPC fallback", async () => {
+test("minor2 IPC progress since the hello blocks the hello retry", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
   for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "waiting" } });
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
   const hellos = chrome.port.posts.filter((m) => m.t === "hello");
-  assert.equal(hellos.length, 1, "no fallback hello while IPC is progressing");
+  assert.equal(hellos.length, 1, "no retry hello while IPC is progressing");
   assert.equal(worker.status().transportPreference, "ipc");
 });
 
-test("minor2 timer plus watchdog cannot double-flip the fallback hello", async () => {
+test("minor2 timer plus watchdog cannot double-send the retry hello", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const timers = [];
@@ -532,12 +539,12 @@ test("minor2 timer plus watchdog cannot double-flip the fallback hello", async (
     cancel: () => {},
   });
   await worker.start();
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
-  for (const t of timers.filter((x) => x.ms === 10_000)) t.fn();
+  for (const t of timers.filter((x) => x.ms === HELLO_FALLBACK_MS)) t.fn();
   worker.handleAlarm({ name: ALARM_NAME });
-  const arrpcHellos = chrome.port.posts.filter((m) => m.t === "hello" && m.transport === "arrpc");
-  assert.equal(arrpcHellos.length, 1, "exactly one arRPC hello is sent");
+  const ipcHellos = chrome.port.posts.filter((m) => m.t === "hello" && m.transport === "ipc");
+  assert.equal(ipcHellos.length, 2, "exactly one retry hello is sent");
 });
 
 test("minor3 a connected status before hydration sends no activity", async () => {
@@ -615,18 +622,18 @@ test("MAJOR-1 queued card for other source survives disable of a different sourc
   assert.equal(crunchyCards(), 1, "queued crunchy card emitted without a new report");
 });
 
-test("MAJOR-3 connecting-only host statuses still engage arRPC fallback", async () => {
+test("MAJOR-3 connecting-only host statuses still engage the IPC hello retry", async () => {
   const chrome = fakeChrome();
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
   for (const listener of chrome.listeners.port) listener({ t: "status", state: "connecting", transport: "discord-ipc", sources: { [SOURCE_YOUTUBE_MUSIC]: "waiting" } });
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
   const hellos = chrome.port.posts.filter((m) => m.t === "hello");
-  assert.equal(hellos.length, 2, "connecting statuses do not gate the fallback");
-  assert.equal(hellos[1].transport, "arrpc");
-  assert.equal(worker.status().transportPreference, "arrpc");
+  assert.equal(hellos.length, 2, "connecting statuses do not gate the retry");
+  assert.equal(hellos[1].transport, "ipc");
+  assert.equal(worker.status().transportPreference, "ipc");
 });
 
 test("minor2 a changed persist stamps now and an unchanged report writes nothing", async () => {
@@ -654,15 +661,15 @@ test("minor transport-less ok ack and status echo do not set chosenTransport", a
   let clock = BASE;
   const worker = createWorker({ chrome: chrome.api, now: () => clock });
   await worker.start();
-  clock += 11_000;
+  clock += HELLO_FALLBACK_MS + 1000;
   worker.handleAlarm({ name: ALARM_NAME });
-  assert.equal(chrome.port.posts.filter((m) => m.t === "hello").at(-1).transport, "arrpc");
-  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connecting", transport: "arrpc", sources: {} });
+  assert.equal(chrome.port.posts.filter((m) => m.t === "hello").at(-1).transport, "ipc");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connecting", transport: "discord-ipc", sources: {} });
   assert.equal(worker.status().transport, null, "a connecting status echo does not choose a transport");
   for (const listener of chrome.listeners.port) listener({ t: "ack", ok: true, source: SOURCE_YOUTUBE_MUSIC, id: "a1" });
   assert.equal(worker.status().transport, null, "a transport-less ok ack does not choose a transport");
-  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "arrpc", sources: {} });
-  assert.equal(worker.status().transport, "arrpc", "a matched connected ack chooses the transport");
+  for (const listener of chrome.listeners.port) listener({ t: "status", state: "connected", transport: "discord-ipc", sources: {} });
+  assert.equal(worker.status().transport, "discord-ipc", "a matched connected ack chooses the transport");
 });
 
 test("minor reconnect firstClear emits exactly one null per source", async () => {
