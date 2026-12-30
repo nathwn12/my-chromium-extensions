@@ -4,6 +4,10 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.4.22] - 2026-12-30
+
+- Fix: retry the Discord IPC hello indefinitely and raise handshake timeouts, so a slow Discord start no longer drops the bridge.
+
 ## [1.4.21] - 2026-12-27
 
 - Change: parallel startup hydration preserving restore-before-audible-tabs ordering.

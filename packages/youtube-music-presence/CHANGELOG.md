@@ -4,6 +4,10 @@ Notable changes to this package. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-30
+
+- Fix: retry the Discord IPC primary connection and raise handshake and pong budgets.
+
 ## [1.2.7] - 2026-12-24
 
 - Removed code comments and redundant documentation. No behaviour change.

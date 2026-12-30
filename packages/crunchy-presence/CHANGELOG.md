@@ -4,6 +4,10 @@ Notable changes to this project. Dates are ISO 8601. This package is local-only 
 
 ## [Unreleased]
 
+## [1.3.9] - 2026-12-30
+
+- Fix: fall through from arRPC to IPC and raise handshake and pong budgets.
+
 ## [1.3.8] - 2026-12-24
 
 - Removed code comments and redundant documentation. No behaviour change.
