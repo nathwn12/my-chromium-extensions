@@ -8,7 +8,7 @@
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-informational">
 </p>
 
-Three listed Chromium extensions: per-site loudness, slowed reverb, and Discord rich presence for YouTube Music only plus Crunchyroll. Nothing is published to a store; load unpacked from this checkout or from a release zip.
+Load any of the three extensions unpacked from this checkout or a release zip. None is published to a browser store.
 
 ## Quick Start
 
@@ -18,7 +18,7 @@ Three listed Chromium extensions: per-site loudness, slowed reverb, and Discord 
 
 ## Catalog
 
-| Extension | What it does | Version |
+| Extension | What it does | Manifest |
 | --- | --- | --- |
 | [Audio Suite](packages/audio-suite) | Brings each enabled site to one target loudness through a local audio graph. | [manifest](packages/audio-suite/manifest.json) |
 | [Slowed Reverb](packages/slowed-reverb) | Slows YouTube Music playback and adds plate reverb locally. | [manifest](packages/slowed-reverb/manifest.json) |
