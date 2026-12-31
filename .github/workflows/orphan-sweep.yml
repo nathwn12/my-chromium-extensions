@@ -14,9 +14,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: orphan-sweep
+  cancel-in-progress: false
+
 jobs:
   report:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Report orphaned versioned tags and releases
         env:
